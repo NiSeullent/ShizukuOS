@@ -26,7 +26,7 @@ import time
 import urllib.parse
 import urllib.request
 
-ORIGIN = "https://m98.nyase.kr"
+ORIGIN = "https://m98.just-is-quote.my"
 PAGE_PATHS = ("/", "/en/", "/vnc.html", "/vnc_lite.html")
 HTML_LIMIT = 2 * 1024**2
 PROCESS_LIMIT = 3 * 1024**2
@@ -41,8 +41,8 @@ def public_url(value):
     require(isinstance(value, str) and not re.search(r"[\x00-\x20\x7f\\]", value), "unsafe URL characters")
     url = ORIGIN + value if value.startswith("/") and not value.startswith("//") else value
     parts = urllib.parse.urlsplit(url)
-    require(parts.scheme == "https" and parts.hostname == "m98.nyase.kr" and parts.netloc == "m98.nyase.kr",
-            "only certificate-verified HTTPS on m98.nyase.kr is permitted")
+    require(parts.scheme == "https" and parts.hostname == "m98.just-is-quote.my" and parts.netloc == "m98.just-is-quote.my",
+            "only certificate-verified HTTPS on m98.just-is-quote.my is permitted")
     require(not parts.username and not parts.password and not parts.query and not parts.fragment, "URL credentials, query and fragment forbidden")
     decoded = urllib.parse.unquote(parts.path)
     require(decoded.startswith("/") and not decoded.startswith("//") and "\\" not in decoded and
@@ -72,10 +72,10 @@ def public_dns():
     """Use the normal resolver, refusing a host-file override or private target."""
     for line in Path("/etc/hosts").read_text().splitlines():
         entries = line.split("#", 1)[0].split()
-        require(not any(alias.lower().rstrip(".") == "m98.nyase.kr" for alias in entries[1:]), "target hostname has a hosts-file override")
-    addresses = sorted({entry[4][0] for entry in socket.getaddrinfo("m98.nyase.kr", 443, type=socket.SOCK_STREAM)})
+        require(not any(alias.lower().rstrip(".") == "m98.just-is-quote.my" for alias in entries[1:]), "target hostname has a hosts-file override")
+    addresses = sorted({entry[4][0] for entry in socket.getaddrinfo("m98.just-is-quote.my", 443, type=socket.SOCK_STREAM)})
     require(addresses and all(ipaddress.ip_address(address).is_global for address in addresses), "normal public DNS resolved a non-public address")
-    return {"hostname": "m98.nyase.kr", "addresses": addresses, "normal_resolver_used": True, "hosts_override_absent": True}
+    return {"hostname": "m98.just-is-quote.my", "addresses": addresses, "normal_resolver_used": True, "hosts_override_absent": True}
 
 
 class HomepageParser(HTMLParser):

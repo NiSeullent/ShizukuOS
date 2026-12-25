@@ -48,7 +48,7 @@ clone failure without fallback, qualified Enter requests and strict write-counte
 validation. The DOSVMM parser/COM machine controls remain independently frozen.
 No original Windows media, guest images, COM/object binaries or private raw
 register captures belong in a GitHub source handoff. ISO artifacts remain on
-m98.nyase.kr only. Actual ShizukuDOS Windows 98 startup/GUI, native drivers,
+m98.just-is-quote.my only. Actual ShizukuDOS Windows 98 startup/GUI, native drivers,
 acceleration and all required modern applications remain unfinished gates.
 
 Run the focused host checks from the repository root:

@@ -21,7 +21,7 @@ files. Never replace it with only a publisher's fixed subset: older evidence,
 continuation pages and component downloads must be retained.
 
 The active route configuration is `/srv/m98/nginx/locations.conf`, included by
-`/srv/conf.d/nginx/conf.d/m98.nyase.kr.conf`; the nginx installation is under
+`/srv/conf.d/nginx/conf.d/m98.just-is-quote.my.conf`; the nginx installation is under
 `/srv/opt/nginx`, with `/srv/conf.d/nginx/nginx.conf`. `/etc/nginx` is unrelated.
 The route config is 2,936 bytes with SHA-256
 `e5e4cd76b9aad82264bb63101edded8fc95f29251529f89f633951a26dbb86c9`.

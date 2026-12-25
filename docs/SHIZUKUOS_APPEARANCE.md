@@ -67,7 +67,7 @@ steps. The old two-style guest probe and its verifier do not certify the new
 style or profile. They need a separate versioned native acceptance path owned
 by the shared VM/integration session.
 
-The final product is ShizukuOS 1.0.0, distributed at https://m98.nyase.kr.
+The final product is ShizukuOS 1.0.0, distributed at https://m98.just-is-quote.my.
 ShizukuDOS must replace MS-DOS in the Windows 98 installation and boot chain;
 this appearance change is not evidence for that separate kernel requirement.
 Private Windows installation media is excluded from public source and ISO.

@@ -172,7 +172,7 @@
       "command": "chrome.exe --no-sandbox --disable-gpu --disable-direct-composition --no-first-run --enable-logging=stderr --v=0 --user-data-dir=D:\\chprofile file:///D:/M2/M2.HTML"
     }
   ],
-  "publication_target": "https://m98.nyase.kr/authorship/",
+  "publication_target": "https://m98.just-is-quote.my/authorship/",
   "source_branch": "main",
   "handoff_document": "https://github.com/NiSeullent/ShizukuOS/blob/main/docs/CONTINUE_MODERN_APPS.md",
   "required_targets": [

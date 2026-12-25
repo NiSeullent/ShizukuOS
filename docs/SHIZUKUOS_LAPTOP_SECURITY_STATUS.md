@@ -22,7 +22,7 @@
 `drivers/common/README.md`, `drivers/shz_laptop/README.md`,
 `shizukudos/accounts/README.md`, `shizukudos/win64/apps/elevate/README.md`,
 `ntwddm/win98/personalization/README.md`에 실제 API와 사용 조건을 기록했다.
-정식 ISO 공개 발행은 기존 계약대로 m98.nyase.kr/nginx 담당 c957이 맡는다.
+정식 ISO 공개 발행은 기존 계약대로 m98.just-is-quote.my/nginx 담당 c957이 맡는다.
 Microsoft 설치 미디어·게스트 디스크·비밀·실제 계정 정보는 추가 ISO에 포함하지 않는다.
 
 검증 기록은 `build/`의 원본 결과와 `docs/agents/status/FD5C2_*.md`에 보존한다.

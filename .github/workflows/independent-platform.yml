@@ -217,7 +217,7 @@ jobs:
           python3 - <<'PY'
           import hashlib, json, ssl, urllib.error, urllib.parse, urllib.request
           from pathlib import Path
-          host = 'm98.nyase.kr'
+          host = 'm98.just-is-quote.my'
           class SameOrigin(urllib.request.HTTPRedirectHandler):
               def redirect_request(self, req, fp, code, msg, headers, newurl):
                   url = urllib.parse.urlsplit(newurl)

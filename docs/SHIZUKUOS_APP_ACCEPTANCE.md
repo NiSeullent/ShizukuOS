@@ -37,4 +37,4 @@ calls and account actions require an explicitly authorized test fixture; this
 audit sends nothing. Offline Office, browser, editor and media fixtures can
 proceed independently. No private credentials, original Windows media,
 application packages or generated runtime binaries are included in this source
-handoff. Final ISO distribution remains at `https://m98.nyase.kr`.
+handoff. Final ISO distribution remains at `https://m98.just-is-quote.my`.

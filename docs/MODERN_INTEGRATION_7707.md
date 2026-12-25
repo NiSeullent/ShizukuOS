@@ -155,7 +155,7 @@ It produced zero captures, started no QEMU, preserved both original sources
 and removed its temporary RAW through the canonical failure cleanup.
 The stopped result and frozen controller/inputs remain as preparation evidence.
 
-The user-authorized independent evaluation site is <https://m98.nyase.kr/>.
+The user-authorized independent evaluation site is <https://m98.just-is-quote.my/>.
 Release `M98EVAL-20261001-R2` explicitly states **독자 사이트** and
 **정품인증을 제공하지 않습니다** and records the Trident direction as pending.
 It distributes only the unchanged reviewed GOP/NPP components plus complete

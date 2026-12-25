@@ -1,6 +1,6 @@
 # 공홈 재개 묶음 게시 도구
 
-공식 홈페이지와 새 소스·Git bundle·ISO 배포는 **https://m98.nyase.kr**로
+공식 홈페이지와 새 소스·Git bundle·ISO 배포는 **https://m98.just-is-quote.my**로
 통일합니다. GitHub push·PR·release는 수행하지 않습니다. 기존 공홈 게시의
 단일 담당자가 이 절차를 실행해야 합니다. 현재 단계는 **SOURCE_ONLY / HOLD**:
 실제 `/srv/m98/current` 변경, curl 요청, nginx·서비스 변경은 수행하지 않았습니다.
@@ -78,7 +78,7 @@ python3 -B tools/publish_m98_continuation.py \
 4. 이전 릴리스·원본 산출물·매니페스트를 다시 검증하고 current symlink를 atomic
    replace합니다. 기존 릴리스와 부분 준비물은 삭제하지 않습니다.
 5. 각 새 사이트 파일을 로컬 HTTPS로 요청해 HTTP200·전체 응답 크기·SHA256을
-   검증합니다. 정확한 옵션은 `--resolve m98.nyase.kr:443:127.0.0.1`와
+   검증합니다. 정확한 옵션은 `--resolve m98.just-is-quote.my:443:127.0.0.1`와
    `--noproxy '*'`이며 redirect를 따라가지 않습니다. `--disable`로 curl의 전역
    설정 파일을 읽지 않습니다. 대용량 응답도 메모리에
    모두 쌓거나 디스크에 복제하지 않고 스트림으로 해시합니다.

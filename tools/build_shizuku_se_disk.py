@@ -221,7 +221,7 @@ def main() -> int:
     receipt = {"disk": str(disk), "bytes": disk.stat().st_size, "sha256": digest,
                "product": "ShizukuOS", "release_target": "1.0.0", "release_channel": "development",
                "boot_profile": "desktop" if args.desktop else "self-test", "boot_mode": args.boot_mode,
-               "distribution_origin": "https://m98.nyase.kr", "retired_dos01_shipped": False,
+               "distribution_origin": "https://m98.just-is-quote.my", "retired_dos01_shipped": False,
                "layout": {"part_start": PART_START, "part_type": PART_TYPE, "fs": "FAT32", "disk_signature": DISK_SIGNATURE},
                "inputs": [item.record() for item in inputs],
                "syslinux": se_media.syslinux_spec()["distribution"], "setup": setup_info,

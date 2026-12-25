@@ -1,6 +1,6 @@
 # 공식 배포용 개발 이어가기 ISO
 
-공식 홈페이지와 새 다운로드 배포처는 **https://m98.nyase.kr** 입니다. 이 작업은 GitHub push, PR, release를 만들지 않습니다.
+공식 홈페이지와 새 다운로드 배포처는 **https://m98.just-is-quote.my** 입니다. 이 작업은 GitHub push, PR, release를 만들지 않습니다.
 
 현재 상태는 **source-only 도구 준비, 실제 remaster 미실행**입니다. 실제 새 ISO 빌드·부팅·배포 완료를 주장하지 않습니다. 주 ISO 담당자의 통합 소스 확정과 작업 인계 전까지 remaster와 VM 실행을 보류합니다.
 

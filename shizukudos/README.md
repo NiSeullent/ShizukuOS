@@ -2,7 +2,7 @@
 
 ShizukuDOS는 **Windows 98을 위한 MS-DOS 대체 기반**입니다. Kernel32·Kernel64·WDDMWrapper도 이 Windows 98 통합을 위한 내장 구성요소입니다. 현재 DOS 부팅은 고정 FreeDOS ke2046·FreeCOM 소스와 기록된 패치를 사용하는 호환 부트스트랩입니다. Windows 98 GUI·커널 브리지 연결과 MS-DOS 전체 호환성이 완성됐다는 뜻은 아닙니다.
 
-현행 이미지에서 ShizukuDOS 0.1을 폐지했습니다. ISO는 <https://m98.nyase.kr/>에서 배포하고 GitHub에는 공개 소스·패치만 둡니다. 최종 제품은 자체 설치 기능을 갖춘 **ShizukuOS 1.0.0**이며, 남은 요구사항을 검증하기 전에는 개발 상태로 표시합니다.
+현행 이미지에서 ShizukuDOS 0.1을 폐지했습니다. ISO는 <https://m98.just-is-quote.my/>에서 배포하고 GitHub에는 공개 소스·패치만 둡니다. 최종 제품은 자체 설치 기능을 갖춘 **ShizukuOS 1.0.0**이며, 남은 요구사항을 검증하기 전에는 개발 상태로 표시합니다.
 
 개발 데스크톱의 실제 유저랜드에는 Classic과 ShizukuOS 테마 선택을 제공합니다.
 `F6` 또는 Theme 버튼으로 선택하며 설정은 데이터 디스크에 저장합니다.
@@ -57,4 +57,4 @@ ShizukuDOS 10 is the intended MS-DOS replacement for Windows 98. Kernel32, Kerne
 
 On a Linux build host, run `python3 shizukudos/tools/shz.py build`. The default produces `shizukudos-dos10.img`, bootable through BIOS or x64 UEFI-CSMWrap with at least two logical CPUs. AUTOEXEC automatically calls SHZSTART and returns to a permanent DOS prompt; missing/nonzero startup or SHZSAFE.TAG selects recovery. F5/F8 and RECOVER remain available.
 
-Use the bounded owned-copy tests above for keyboard-created file persistence and recovery. Their results do not establish hardware acceleration, physical USB support, complete DOS compatibility, native Windows 98 or eight-app completion. ISO distribution is exclusive to m98.nyase.kr; GitHub carries source and patches. Retired 0.1 developer inputs require an explicit historical-fixture flag and are absent from the current product medium.
+Use the bounded owned-copy tests above for keyboard-created file persistence and recovery. Their results do not establish hardware acceleration, physical USB support, complete DOS compatibility, native Windows 98 or eight-app completion. ISO distribution is exclusive to m98.just-is-quote.my; GitHub carries source and patches. Retired 0.1 developer inputs require an explicit historical-fixture flag and are absent from the current product medium.

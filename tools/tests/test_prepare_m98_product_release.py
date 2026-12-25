@@ -219,7 +219,7 @@ class ReleasePreparationTests(unittest.TestCase):
         ko = assets['index.html'].decode(); en = assets['en.html'].decode()
         self.assertIn('lang="ko"', ko); self.assertIn('lang="en"', en)
         self.assertIn('SHA256SUMS', ko); self.assertIn('SHA256SUMS', en)
-        self.assertIn('https://m98.nyase.kr/downloads/shizukuos-1.0.0-test/public_iso.iso', ko)
+        self.assertIn('https://m98.just-is-quote.my/downloads/shizukuos-1.0.0-test/public_iso.iso', ko)
         self.assertEqual(assets['SHA256SUMS'].decode(), self.artifacts['public_iso']['sha256'] + '  public_iso.iso\n')
         for data in assets.values(): self.assertNotIn(str(self.root).encode(), data)
 

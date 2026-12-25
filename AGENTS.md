@@ -68,7 +68,7 @@ architecture and scope. Original Microsoft-DOS controls, standalone kernels
 and mocked APIs do not establish full product acceptance. Pre-Beta01 is a
 finite milestone with disclosed supported conditions, not full completion.
 
-Use the project installer. ISO distribution is exclusive to https://m98.nyase.kr
+Use the project installer. ISO distribution is exclusive to https://m98.just-is-quote.my
 through nginx. GitHub receives public source/patches only. Never publish
 Microsoft media, keys, installed private disks or secrets. User-provided
 Windows98 code/media remains private; retain upstream licenses and provenance.

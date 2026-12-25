@@ -58,12 +58,12 @@ COMPONENT_INSTALLER_MANIFEST_SHA = 'ad97f8e8bee8d72dc57176028ebb83ab31618f11beba
 # separate. Re-review both bytes and producer scope before changing these pins.
 CONTINUATION_PINS = {
     'continuation/index.html': (6440, '19747185348f7e7675e01bd73cd5752b7aacc54099ba1a29f188d5a7b19e6e3c'),
-    'continuation/guide.html': (31403, '8bb10240a11d925ca191f1b3e26c1ee906670860051e89ff86f00c474bbbb160'),
+    'continuation/guide.html': (31427, 'dbee7e51a9c943b04543ba7ada1fa9c3d65778aeaf43926675c607bd1729255e'),
     'continuation/styles.css': (1380, '535bf65880d2ca123df6a6137c5c21e88c51b8d80def4a9c83d26b5f89ff1797'),
-    'continuation/downloads.json': (3154, '20488553f97a4e3d7f0f4618c07f55dcd815e62268d4832a3d0edf9ee370c838'),
-    'continuation/modern-apps-guide.md': (19961, '69b1fc3c9afdfd21ba46acdcb66fa7d26b0459f96b2528f86d891297b466013f'),
-    'continuation/environment-guide.md': (6814, '22371d3abfaf731d9cd39b60ccb5b8e8e83012317ae042eb71edf0fc47cdf060'),
-    'continuation/official-distribution.md': (2339, '16d663f0743af8eaafd9ac6ea84b2884939ffbae5cf9695abc5e771d15b165d4'),
+    'continuation/downloads.json': (3162, '546d2fa9830c917c4f75150d918c7d871647260b79b46537f68912d3eae42298'),
+    'continuation/modern-apps-guide.md': (19969, 'd7a1ad979c0b0b968efbbc247e6e8e575145388590ec8ab116a2a114166d9724'),
+    'continuation/environment-guide.md': (6830, '0f577e7d0877625207da61f7678fb8c19680fbb1fa992e1f04779e788e79347c'),
+    'continuation/official-distribution.md': (2371, '3325d07a272311f98a447622f91b484e774a625447d12b3c28ea0aba2ac81ebc'),
     'downloads/win98-modern-usb-helper.zip': (17916, 'f5492becf55ecbfea079c829d473133cbe6073dbcb1b762a94f933f5679d9e54'),
     'downloads/win98-modern-usb-helper.zip.sha256': (94, '86b77cc378c2ed69b9255fdfecd3175f482f39423c4a26df2f8835edacaa780b'),
 }
@@ -313,7 +313,7 @@ def open_iso(path, source_commit, iso_boot_evidence=None):
             'product': 'ShizukuOS',
             'release_target': '1.0.0',
             'release_channel': 'development',
-            'distribution_origin': 'https://m98.nyase.kr',
+            'distribution_origin': 'https://m98.just-is-quote.my',
             'artifact': {'path': 'downloads/shizukuos-development-' + version + '.iso',
                          'bytes': size, 'sha256': digest, 'content_type': 'application/octet-stream'},
             'source_commit': source_commit, 'source_tree_dirty': receipt['git']['dirty'],
@@ -667,7 +667,7 @@ def add_continuation_assets(assets):
     if (manifest.get('schema') != 'win98modern.official-downloads.v1'
             or manifest.get('version') != '0.9.0-dev'
             or manifest.get('publication_state') != 'helper_source_available_other_artifacts_pending'
-            or manifest.get('official_origin') != 'https://m98.nyase.kr'
+            or manifest.get('official_origin') != 'https://m98.just-is-quote.my'
             or manifest.get('source_commit') is not None
             or manifest.get('full_modern_apps_verified') is not False
             or manifest.get('native_windows98_modern_apps_verified') is not False):
@@ -878,9 +878,9 @@ def _publish(prepared):
             dest = capture / str(index)
             large = iso is not None and name == iso.name
             command = ['curl', '--silent', '--show-error', '--fail', '--noproxy', '*',
-                       '--insecure', '--resolve', 'm98.nyase.kr:443:127.0.0.1',
+                       '--insecure', '--resolve', 'm98.just-is-quote.my:443:127.0.0.1',
                        '--max-time', '180' if large else '10', '--output', str(dest),
-                       'https://m98.nyase.kr/' + name]
+                       'https://m98.just-is-quote.my/' + name]
             if large:
                 command[1:1] = ['--max-filesize', str(iso.metadata['artifact']['bytes'])]
             fetched = subprocess.run(command, capture_output=True, text=True, timeout=190 if large else 15)
@@ -901,8 +901,8 @@ def _publish(prepared):
             ranged = capture / 'iso-range.headers'
             body = capture / 'iso-range.body'
             common = ['curl', '--silent', '--show-error', '--fail', '--noproxy', '*',
-                      '--insecure', '--resolve', 'm98.nyase.kr:443:127.0.0.1', '--max-time', '10']
-            url = 'https://m98.nyase.kr/' + iso.name
+                      '--insecure', '--resolve', 'm98.just-is-quote.my:443:127.0.0.1', '--max-time', '10']
+            url = 'https://m98.just-is-quote.my/' + iso.name
             for command in (common + ['--head', '--output', str(head), url],
                             common + ['--header', 'Range: bytes=0-2047', '--max-filesize', '2048',
                                       '--dump-header', str(ranged), '--output', str(body), url]):

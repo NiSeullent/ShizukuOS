@@ -158,4 +158,4 @@ to unchanged original media and pinned source, then implement and test:
    substitute for those required application acceptance checks.
 
 Publish sources/patches only on GitHub. Any final ISO remains exclusively at
-m98.nyase.kr; this module supplies no redistributable Windows installation media.
+m98.just-is-quote.my; this module supplies no redistributable Windows installation media.

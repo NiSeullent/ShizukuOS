@@ -1,6 +1,6 @@
 # 다른 환경에서 이어서 개발하기
 
-공개 소스: <https://github.com/NiSeullent/Win98-Modern>. 제품 이름은 **ShizukuOS**이며 버전 **1.0.0 development candidate(개발 후보)**입니다. 최종 ISO는 `m98.nyase.kr`에서만 배포하고 GitHub는 소스·패치 저장소로 사용합니다. 실제 Windows 98을 위한 MS-DOS 대체 기반은 **ShizukuDOS 10**이고 Kernel32·Kernel64도 그 구성요소입니다. 이 문서는 2026-10-01 개발 상태를 기준으로 소스부터 다시 시작하는 방법을 설명합니다. `main`의 실제 커밋을 기록하고, 옛 작업 폴더의 `build/`가 있다고 가정하지 마세요.
+공개 소스: <https://github.com/NiSeullent/Win98-Modern>. 제품 이름은 **ShizukuOS**이며 버전 **1.0.0 development candidate(개발 후보)**입니다. 최종 ISO는 `m98.just-is-quote.my`에서만 배포하고 GitHub는 소스·패치 저장소로 사용합니다. 실제 Windows 98을 위한 MS-DOS 대체 기반은 **ShizukuDOS 10**이고 Kernel32·Kernel64도 그 구성요소입니다. 이 문서는 2026-10-01 개발 상태를 기준으로 소스부터 다시 시작하는 방법을 설명합니다. `main`의 실제 커밋을 기록하고, 옛 작업 폴더의 `build/`가 있다고 가정하지 마세요.
 
 ## 1. 소스와 작업 환경
 
@@ -142,11 +142,11 @@ python3 -m http.server 8080 --bind 127.0.0.1 --directory site
 
 기록 미리보기는 원본 게스트 캡처를 보여줍니다. 웹 게임 traceback은 명시적으로 예시이며 실제 OS 크래시나 Win98 VMM hook 증거가 아닙니다. 현재 연결된 라이브 VM이 있다고 표시하지 않습니다.
 
-운영 nginx 파일은 `site/deploy/m98.nyase.kr.conf`와 `m98-locations.conf`입니다. 기존 호스트는 `/srv/m98/releases/<release>/site`의 불변 릴리스와 `/srv/m98/current` 링크, `/srv/m98/nginx/locations.conf`를 사용합니다. HTML은 캐시하지 않고 옛 `/vnc.html`·`/vnc_lite.html`은 배포 페이지로 보냅니다. 옛 VM은 별도 `/legacy-console/`에 있습니다.
+운영 nginx 파일은 `site/deploy/m98.just-is-quote.my.conf`와 `m98-locations.conf`입니다. 기존 호스트는 `/srv/m98/releases/<release>/site`의 불변 릴리스와 `/srv/m98/current` 링크, `/srv/m98/nginx/locations.conf`를 사용합니다. HTML은 캐시하지 않고 옛 `/vnc.html`·`/vnc_lite.html`은 배포 페이지로 보냅니다. 옛 VM은 별도 `/legacy-console/`에 있습니다.
 
 새 nginx 호스트에서는 실제 문서 루트, 인증서, 공통 include, Cloudflare 전달 변수와 기존 console 존재 여부를 자신의 설정에 맞춥니다. 제공 vhost를 그대로 복사하면 기존 서버 전용 `/srv/conf.d/...`와 TLS 경로가 없을 수 있습니다. `site/deploy/publish_static.py`는 **이미 준비된 m98 origin**의 한정된 릴리스 교체·정확한 응답 해시 확인·롤백 도구이며 새 호스트 자동 구축기는 아닙니다. 비밀 키·로그인 정보·DNS 토큰은 커밋하지 않습니다.
 
-공개 주소는 <https://m98.nyase.kr/>와 <https://m98.nyase.kr/en/>입니다. 루프백 origin/browser 검증은 완료했지만 자동 외부 요청은 Cloudflare challenge를 받았으므로 새 환경에서는 외부 브라우저 접근을 별도로 확인합니다. 자세한 운영 설명은 [M98_HOSTING.md](M98_HOSTING.md)에 있습니다.
+공개 주소는 <https://m98.just-is-quote.my/>와 <https://m98.just-is-quote.my/en/>입니다. 루프백 origin/browser 검증은 완료했지만 자동 외부 요청은 Cloudflare challenge를 받았으므로 새 환경에서는 외부 브라우저 접근을 별도로 확인합니다. 자세한 운영 설명은 [M98_HOSTING.md](M98_HOSTING.md)에 있습니다.
 
 ## English quick start
 

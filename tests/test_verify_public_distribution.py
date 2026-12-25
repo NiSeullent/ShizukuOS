@@ -35,8 +35,8 @@ class Response(io.BytesIO):
 
 class URLTests(unittest.TestCase):
     def test_only_certified_https_same_host_paths(self):
-        self.assertEqual(checker.public_url("/en/"), "https://m98.nyase.kr/en/")
-        for value in ["http://m98.nyase.kr/", "https://evil.test/", "https://m98.nyase.kr.evil.test/", "https://a@m98.nyase.kr/", "https://m98.nyase.kr:444/", "//evil.test/", "/a/../b", "/%2e%2e/b", "/x\r\nHost: evil.test", "/x#fragment"]:
+        self.assertEqual(checker.public_url("/en/"), "https://m98.just-is-quote.my/en/")
+        for value in ["http://m98.just-is-quote.my/", "https://evil.test/", "https://m98.just-is-quote.my.evil.test/", "https://a@m98.just-is-quote.my/", "https://m98.just-is-quote.my:444/", "//evil.test/", "/a/../b", "/%2e%2e/b", "/x\r\nHost: evil.test", "/x#fragment"]:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 checker.public_url(value)
 
@@ -264,7 +264,7 @@ class BrowserAndEvidenceTests(unittest.TestCase):
         with patch.object(checker.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("127.0.0.1", 443))]), patch.object(Path, "read_text", return_value=""):
             with self.assertRaises(ValueError):
                 checker.public_dns()
-        with patch.object(Path, "read_text", return_value="1.1.1.1 m98.nyase.kr # manual override\n"):
+        with patch.object(Path, "read_text", return_value="1.1.1.1 m98.just-is-quote.my # manual override\n"):
             with self.assertRaises(ValueError):
                 checker.public_dns()
 

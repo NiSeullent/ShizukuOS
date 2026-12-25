@@ -4,7 +4,7 @@ Scope: a BIOS+UEFI candidate ISO for the existing project SHZSETUP installer
 (loader mode install, `SHZ/SETUP/INSTALL.IMG`, `shz.setup=interactive shz.noapps`).
 It is NOT final original-Windows98 / full-OS acceptance. No private Windows
 assets are included. Nothing here is released; ISO distribution is exclusively
-https://m98.nyase.kr via nginx.
+https://m98.just-is-quote.my via nginx.
 
 ## Files
 - `candidate_iso.py` - builder; reuses `tools/build_shizuku_se_iso.py` and

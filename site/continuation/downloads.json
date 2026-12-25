@@ -2,7 +2,7 @@
   "schema": "win98modern.official-downloads.v1",
   "version": "0.9.0-dev",
   "publication_state": "helper_source_available_other_artifacts_pending",
-  "official_origin": "https://m98.nyase.kr",
+  "official_origin": "https://m98.just-is-quote.my",
   "source_commit": null,
   "full_modern_apps_verified": false,
   "native_windows98_modern_apps_verified": false,
@@ -66,11 +66,11 @@
     "full_public_usb_payload_available": false
   },
   "guide_provenance": {
-    "modern_original_sha256": "69b1fc3c9afdfd21ba46acdcb66fa7d26b0459f96b2528f86d891297b466013f",
-    "modern_web_sha256": "69b1fc3c9afdfd21ba46acdcb66fa7d26b0459f96b2528f86d891297b466013f",
+    "modern_original_sha256": "d7a1ad979c0b0b968efbbc247e6e8e575145388590ec8ab116a2a114166d9724",
+    "modern_web_sha256": "d7a1ad979c0b0b968efbbc247e6e8e575145388590ec8ab116a2a114166d9724",
     "modern_web_changes": [],
-    "environment_source_sha256": "22371d3abfaf731d9cd39b60ccb5b8e8e83012317ae042eb71edf0fc47cdf060",
-    "policy_source_sha256": "16d663f0743af8eaafd9ac6ea84b2884939ffbae5cf9695abc5e771d15b165d4"
+    "environment_source_sha256": "0f577e7d0877625207da61f7678fb8c19680fbb1fa992e1f04779e788e79347c",
+    "policy_source_sha256": "3325d07a272311f98a447622f91b484e774a625447d12b3c28ea0aba2ac81ebc"
   },
   "architecture_goal": {
     "project": "ShizukuDOS for Windows98",

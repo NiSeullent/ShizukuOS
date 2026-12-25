@@ -21,8 +21,8 @@ async function fixture(fn) {
 
 test('only canonical public HTTPS ISO paths are admitted',async()=>{
   const m=await implementation();
-  assert.equal(m.publicURL('/downloads/ShizukuOS.iso'),'https://m98.nyase.kr/downloads/ShizukuOS.iso');
-  for(const u of ['http://m98.nyase.kr/a.iso','https://other.example/a.iso','//other.example/a.iso','/a.iso?token=1','/a.iso#part','/%2e%2e/a.iso','/../a.iso','https://user@m98.nyase.kr/a.iso','/a%00.iso','/a%5cb.iso']) assert.throws(()=>m.publicURL(u),undefined,u);
+  assert.equal(m.publicURL('/downloads/ShizukuOS.iso'),'https://m98.just-is-quote.my/downloads/ShizukuOS.iso');
+  for(const u of ['http://m98.just-is-quote.my/a.iso','https://other.example/a.iso','//other.example/a.iso','/a.iso?token=1','/a.iso#part','/%2e%2e/a.iso','/../a.iso','https://user@m98.just-is-quote.my/a.iso','/a%00.iso','/a%5cb.iso']) assert.throws(()=>m.publicURL(u),undefined,u);
 });
 test('Chrome launch stays headed and adds no UA or TLS/DNS/cookie bypass',async()=>{
   const m=await implementation();const args=m.chromeArguments('/owned/profile');
@@ -31,7 +31,7 @@ test('Chrome launch stays headed and adds no UA or TLS/DNS/cookie bypass',async(
   assert.ok(!args.some(a=>/headless|user-agent|ignore-certificate|host-resolver|proxy-server|cookie|extra-headers/.test(a)));
 });
 test('real rendered homepage requires trusted TLS, 200, branding and no VNC or challenge',async()=>{
-  const m=await implementation();const page={url:'https://m98.nyase.kr/',title:'ShizukuOS',text:'ShizukuOS 지금 바로 다운로드',html:'<title>ShizukuOS</title>',vnc:false,userAgent:'Mozilla/5.0 Chrome/146.0.0.0',status:200,tls:true,challenge:false};
+  const m=await implementation();const page={url:'https://m98.just-is-quote.my/',title:'ShizukuOS',text:'ShizukuOS 지금 바로 다운로드',html:'<title>ShizukuOS</title>',vnc:false,userAgent:'Mozilla/5.0 Chrome/146.0.0.0',status:200,tls:true,challenge:false};
   assert.equal(m.validateDocument(page).status,'PASS');
   for(const changed of [{status:403},{tls:false},{challenge:true},{vnc:true},{title:'noVNC'},{text:'Just a moment'},{userAgent:'HeadlessChrome/146'},{url:'https://other.example/'}]) assert.throws(()=>m.validateDocument({...page,...changed}));
 });
@@ -48,10 +48,10 @@ test('symlink downloads are rejected and deadline is enforced',async()=>{
   const m=await implementation();await fixture(async p=>{const b=iso();await writeFile(join(p,'real'),b);await symlink(join(p,'real'),join(p,'link'));await assert.rejects(m.verifyDownloadedISO(join(p,'link'),b.length,sha(b),1000));await assert.rejects(m.verifyDownloadedISO(join(p,'real'),b.length,sha(b),0));});
 });
 test('native browser completion requires one matching frame URL and exact bytes',async()=>{
-  const m=await implementation();const t=new m.DownloadTracker('https://m98.nyase.kr/a.iso','frame-1',65536);t.begin({guid:'01234567-89ab-cdef-0123-456789abcdef',frameId:'frame-1',url:'https://m98.nyase.kr/a.iso'});t.progress({guid:t.guid,totalBytes:65536,receivedBytes:1024,state:'inProgress'});t.progress({guid:t.guid,totalBytes:65536,receivedBytes:65536,state:'completed'});assert.equal(t.completed,true);
+  const m=await implementation();const t=new m.DownloadTracker('https://m98.just-is-quote.my/a.iso','frame-1',65536);t.begin({guid:'01234567-89ab-cdef-0123-456789abcdef',frameId:'frame-1',url:'https://m98.just-is-quote.my/a.iso'});t.progress({guid:t.guid,totalBytes:65536,receivedBytes:1024,state:'inProgress'});t.progress({guid:t.guid,totalBytes:65536,receivedBytes:65536,state:'completed'});assert.equal(t.completed,true);
 });
 test('canceled, foreign, duplicate and regressing downloads cannot pass',async()=>{
-  const m=await implementation();const begin={guid:'01234567-89ab-cdef-0123-456789abcdef',frameId:'frame-1',url:'https://m98.nyase.kr/a.iso'};
+  const m=await implementation();const begin={guid:'01234567-89ab-cdef-0123-456789abcdef',frameId:'frame-1',url:'https://m98.just-is-quote.my/a.iso'};
   for(const wrong of [{frameId:'foreign'},{url:'https://other.example/a.iso'},{guid:'../escape'}]) assert.throws(()=>new m.DownloadTracker(begin.url,begin.frameId,65536).begin({...begin,...wrong}));
   const t=new m.DownloadTracker(begin.url,begin.frameId,65536);t.begin(begin);assert.throws(()=>t.begin(begin));t.progress({guid:t.guid,totalBytes:65536,receivedBytes:1024,state:'inProgress'});
   for(const wrong of [{guid:'foreign'},{receivedBytes:0},{receivedBytes:65537},{receivedBytes:1.5},{state:'canceled'},{state:'completed',receivedBytes:1024}]) assert.throws(()=>t.progress({guid:t.guid,totalBytes:65536,receivedBytes:2048,state:'inProgress',...wrong}));
@@ -73,8 +73,8 @@ test('CDP rejects protocol errors, disconnects, malformed messages and silent de
 test('rendered page expression is valid JavaScript and only the main frame supplies status',async()=>{
   const m=await implementation();
   const document={title:'ShizukuOS',body:{innerText:'ShizukuOS download'},documentElement:{outerHTML:'<html>ShizukuOS</html>'},querySelectorAll:()=>[],scripts:[]};
-  assert.equal(vm.runInNewContext(m.pageExpression(),{document,location:{href:'https://m98.nyase.kr/'},navigator:{userAgent:'Chrome/146'}}).title,'ShizukuOS');
-  const r={method:'Network.responseReceived',params:{type:'Document',frameId:'main',response:{url:'https://m98.nyase.kr/',status:403}}};
+  assert.equal(vm.runInNewContext(m.pageExpression(),{document,location:{href:'https://m98.just-is-quote.my/'},navigator:{userAgent:'Chrome/146'}}).title,'ShizukuOS');
+  const r={method:'Network.responseReceived',params:{type:'Document',frameId:'main',response:{url:'https://m98.just-is-quote.my/',status:403}}};
   assert.equal(m.mainDocumentResponse(r,'main').status,403);assert.equal(m.mainDocumentResponse(r,'other'),null);
 });
 test('cleanup terminates and reaps only an actual owned process group',async()=>{

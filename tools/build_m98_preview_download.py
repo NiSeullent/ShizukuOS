@@ -34,7 +34,7 @@ Windows 98 설치본, Windows 라이선스, Notepad++ 원본은 별도로 준비
 새 설치본에서 이 ZIP만으로 설치하는 과정은 아직 검증하지 않았습니다.
 Chromium, Legcord/Discord, LibreOffice, Steam과 GPU 3D 가속은 개발 중입니다.
 
-실제 실행 화면: https://m98.nyase.kr/preview.html
+실제 실행 화면: https://m98.just-is-quote.my/preview.html
 소스: https://github.com/NiSeullent/Win98-Modern
 
 각 ZIP의 대응 소스와 개별 라이선스 고지를 함께 보관하세요.

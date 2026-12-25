@@ -19,7 +19,7 @@ import stat
 import subprocess
 
 SCOPE = 'product-ShizukuOS-1.0.0'
-ORIGIN = 'https://m98.nyase.kr'
+ORIGIN = 'https://m98.just-is-quote.my'
 FLOOR = 22_058_516_480
 RESERVE = 16 * 1024 * 1024
 ARTIFACTS = {'public_iso', 'boot_loader', 'dos_foundation', 'kernel32', 'kernel64', 'vxd', 'installer'}
@@ -423,7 +423,7 @@ def download_assets(report):
         title = 'ShizukuOS 1.0.0 installation ISO' if english else 'ShizukuOS 1.0.0 설치 ISO'
         note = ('Contains project installation code and required sources/licenses. Provide your licensed Windows 98 media locally.' if english else
                 '프로젝트 설치 코드와 필요한 소스·라이선스를 포함합니다. 정당한 라이선스의 Windows 98 매체는 로컬에서 준비하세요.')
-        page = '<!doctype html><html lang="' + lang + '"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + title + '</title><body><nav><a href="' + ORIGIN + '/">m98.nyase.kr</a> · <a href="' + ('index.html' if english else 'en.html') + '">' + ('한국어' if english else 'English') + '</a></nav><h1>' + title + '</h1><p>' + note + '</p><p><a download href="' + root + html.escape(name, quote=True) + '">' + html.escape(name) + '</a> (' + str(iso['bytes']) + ' bytes)</p><p>SHA-256: <code>' + iso['sha256'] + '</code></p><p><a href="SHA256SUMS">SHA256SUMS</a> · <a href="manifest.json">manifest.json</a></p><pre>sha256sum --check SHA256SUMS</pre></body></html>\n'
+        page = '<!doctype html><html lang="' + lang + '"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + title + '</title><body><nav><a href="' + ORIGIN + '/">m98.just-is-quote.my</a> · <a href="' + ('index.html' if english else 'en.html') + '">' + ('한국어' if english else 'English') + '</a></nav><h1>' + title + '</h1><p>' + note + '</p><p><a download href="' + root + html.escape(name, quote=True) + '">' + html.escape(name) + '</a> (' + str(iso['bytes']) + ' bytes)</p><p>SHA-256: <code>' + iso['sha256'] + '</code></p><p><a href="SHA256SUMS">SHA256SUMS</a> · <a href="manifest.json">manifest.json</a></p><pre>sha256sum --check SHA256SUMS</pre></body></html>\n'
         assets['en.html' if english else 'index.html'] = page.encode()
     return assets
 

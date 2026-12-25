@@ -6,7 +6,7 @@
 
 ## 가장 간단한 파일 복사
 
-1. [배포 페이지](https://m98.nyase.kr/)에서 실제 게시된 공개 **USB 파일 ZIP**을 받습니다. ISO를 ZIP처럼 풀어 쓰면 안 됩니다. USB ZIP은 ISO 내부의 EFI 부팅 이미지까지 풀어 준비하는 별도 결과물입니다.
+1. [배포 페이지](https://m98.just-is-quote.my/)에서 실제 게시된 공개 **USB 파일 ZIP**을 받습니다. ISO를 ZIP처럼 풀어 쓰면 안 됩니다. USB ZIP은 ISO 내부의 EFI 부팅 이미지까지 풀어 준비하는 별도 결과물입니다.
 2. 이미 준비된 **빈 FAT32 USB**를 사용합니다. ZIP 안의 모든 파일·폴더를 USB 루트에 풉니다. `EFI/BOOT/BOOTX64.EFI`와 `SHZDOS/`가 USB 루트 바로 아래에 있어야 합니다. 소스·라이선스 폴더도 함께 둡니다.
 3. 본인 소유 Windows 98 ISO는 이름을 `WIN98.ISO`로 하여 USB 루트에 추가할 수 있습니다. 이때 그 USB는 **개인용**입니다. 원본 ISO를 추가한 폴더·ZIP·통합 ISO는 공개 저장소나 다운로드에 올리지 않습니다.
 4. x64 UEFI 부팅 메뉴에서 USB를 선택합니다. 현재 부팅 구성은 Secure Boot를 끈 환경을 요구합니다. 이 경로에서 시작하는 화면은 **Windows 98용 Shizuku 구성요소 검증 데스크톱**입니다.

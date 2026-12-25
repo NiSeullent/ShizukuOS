@@ -2,7 +2,7 @@
 
 목표는 **Windows 98의 MS-DOS 기반을 ShizukuDOS로 대체**하고 Kernel32, Kernel64, 호환 라이브러리와 드라이버를 그 안에 통합하는 것입니다. Kernel32와 Kernel64도 Windows 98용 ShizukuDOS의 구성요소입니다. 현재 미디어에 담긴 별도 실행 시험을 이 통합 제품의 완성으로 계산하지 않습니다.
 
-공식 배포는 [m98.nyase.kr](https://m98.nyase.kr/)에서 받습니다. 공개 ShizukuDOS ISO 또는 USB 파일 묶음에는 프로젝트 런타임·설치 프로그램·배포 가능한 구성요소·라이선스·대응 소스가 들어갑니다. **사용자 소유 Windows 98 ISO는 USB의 `OWNMEDIA/WIN98.ISO`에 직접 복사**합니다. 이렇게 조합한 USB와 개인 통합 ISO는 개인용입니다. Windows 설치 미디어나 제품 키를 공홈에 올리지 않습니다.
+공식 배포는 [m98.just-is-quote.my](https://m98.just-is-quote.my/)에서 받습니다. 공개 ShizukuDOS ISO 또는 USB 파일 묶음에는 프로젝트 런타임·설치 프로그램·배포 가능한 구성요소·라이선스·대응 소스가 들어갑니다. **사용자 소유 Windows 98 ISO는 USB의 `OWNMEDIA/WIN98.ISO`에 직접 복사**합니다. 이렇게 조합한 USB와 개인 통합 ISO는 개인용입니다. Windows 설치 미디어나 제품 키를 공홈에 올리지 않습니다.
 
 ## 파일 복사 방식
 

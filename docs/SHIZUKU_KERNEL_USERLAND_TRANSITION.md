@@ -140,7 +140,7 @@ with equivalent user-visible proof. Neither requires permanent VMM ownership.
 This architecture change does not turn the current failed registry-recovery
 boot into a pass or remove public-media installation work. A component image
 remains a component image. Ship permitted public files/checksums at
-`m98.nyase.kr`; user's Windows98 files and installed images stay private.
+`m98.just-is-quote.my`; user's Windows98 files and installed images stay private.
 
 Documentation and a host compile do not establish this end state. Accept the
 full product only after every original requirement is true and verified under

@@ -5,7 +5,7 @@
 <p>Chromium GUI V2의 원본 기록은 잘못된 1708403 라벨을 포함합니다. 실제 패키지는 <strong>1706750 / 157.0.8079.0</strong>입니다. 원본 실패 기록은 보존하고 공개 요약에서 바로잡았습니다. 1708403 PDB를 1706750 DLL에 적용하면 안 됩니다. 기존 headless 기록은 이미지 경로로 1708403을 식별하지만 EXE/tree SHA를 기록하지 않았으므로, 최신 패키지 전체 provenance 확인 시험이 추가로 필요합니다.</p>
 <p>V43의 MinGW stdio 링크 실패도 삭제하지 않았습니다. V44의 부모/자식 시험 소스는 기존 SHZ CRT를 사용해 실제 일반 링크를 통과했습니다. post-autorun 관찰의 세 가지 실제 대조 실행 및 Legcord 재실행 성공은 이 문서의 252개 API PASS에 포함되지 않습니다.</p>
 <h3>새 작업 환경</h3>
-<p>Linux x86-64에서 시작합니다. <a href="https://m98.nyase.kr/">공식 홈페이지</a>의 해당 배포에서 소스 아카이브 또는 Git bundle과 체크섬을 받습니다. 실제 게시된 파일의 SHA-256과 source commit을 먼저 대조합니다. 소스 아카이브는 새 작업 폴더에 풀고, Git bundle을 받았다면 로컬 파일에서 복원합니다. 다음 예의 파일명은 자신이 받은 실제 bundle 이름으로 바꿉니다. 공식 페이지에 게시되지 않은 파일이 존재한다고 가정하지 않습니다.</p>
+<p>Linux x86-64에서 시작합니다. <a href="https://m98.just-is-quote.my/">공식 홈페이지</a>의 해당 배포에서 소스 아카이브 또는 Git bundle과 체크섬을 받습니다. 실제 게시된 파일의 SHA-256과 source commit을 먼저 대조합니다. 소스 아카이브는 새 작업 폴더에 풀고, Git bundle을 받았다면 로컬 파일에서 복원합니다. 다음 예의 파일명은 자신이 받은 실제 bundle 이름으로 바꿉니다. 공식 페이지에 게시되지 않은 파일이 존재한다고 가정하지 않습니다.</p>
 <pre><code data-language="sh">git clone /path/to/official-source.bundle Win98-Modern
 cd Win98-Modern
 git checkout main
@@ -73,7 +73,7 @@ python3 -B shizukudos/win64/tests/test_module_ansi_host.py \
 <p>과거 여러 작업 환경은 apps·boot/site·theme/TLS·validation·ISO 역할로 나뉘었습니다. 병합 시 최신 boot/site 소스를 오래된 apps 사본으로 덮지 않습니다. 새 에이전트도 파일·VM 소유권을 분리하고 소비 source epoch를 동결합니다. 공개 자료의 PASS는 표시된 시험 범위에만 적용하며 전체 앱 목표는 계속 유지합니다.</p>
 <h3>공개 배포를 서버 밖에서 확인</h3>
 <p>최종 ISO를 공식 페이지에 배포한 뒤 <code>tools/verify_m98_public.py</code>에 배포 manifest의 실제 파일명·SHA256·바이트 수를 전달합니다. 이 도구는 공개 DNS와 정상 HTTPS 검증으로 한국어/영어 홈페이지, 예전 VNC 주소의 홈페이지 이동, Authorship/인계 페이지 및 <strong>전체 ISO 다운로드 해시</strong>를 확인합니다. 다른 머신에서 공식 소스에 담긴 이 도구를 직접 실행할 수 있으며 GitHub 실행 환경에 의존하지 않습니다. origin 주소를 강제로 넣거나 Cloudflare 확인 화면을 성공으로 계산하지 않습니다. 일반 HTTP 응답 검증이며 실제 브라우저 렌더링·OS 부팅 검증과 구분합니다. 실패 기록도 그대로 남깁니다.</p></article><details class="download-details"><summary>별도 웹 엔진·TLS 작업 환경 자료</summary><article class="guide-copy"><h2>다른 환경에서 이어서 작업하기</h2>
-<p>공식 배포처는 <strong><a href="https://m98.nyase.kr">m98.nyase.kr</a></strong>입니다. 공홈의 소스 압축 파일 또는 <code>main</code> Git bundle로 작업을 옮길 수 있습니다. GitHub 접속은 필수가 아닙니다. 다운로드의 실제 파일명과 SHA256 목록은 공홈의 해당 배포 매니페스트를 사용하세요. 이 문서는 아직 제공되지 않은 파일의 다운로드를 완료했다고 주장하지 않습니다.</p>
+<p>공식 배포처는 <strong><a href="https://m98.just-is-quote.my">m98.just-is-quote.my</a></strong>입니다. 공홈의 소스 압축 파일 또는 <code>main</code> Git bundle로 작업을 옮길 수 있습니다. GitHub 접속은 필수가 아닙니다. 다운로드의 실제 파일명과 SHA256 목록은 공홈의 해당 배포 매니페스트를 사용하세요. 이 문서는 아직 제공되지 않은 파일의 다운로드를 완료했다고 주장하지 않습니다.</p>
 <p>공홈에서 받은 파일을 빈 작업 디렉터리에 놓고 먼저 해시를 확인하세요. 아래 파일명은 예시이며, 배포 매니페스트에 적힌 실제 이름으로 바꿔야 합니다.</p>
 <pre><code data-language="sh">sha256sum --check SHA256SUMS
 git clone --branch main ./Win98-Modern-main.bundle Win98-Modern

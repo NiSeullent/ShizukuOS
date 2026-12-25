@@ -56,4 +56,4 @@ python3 -B -W error::ResourceWarning -m unittest discover \
 Actual native Windows 98 VMX startup, VMM channels, GUI and modern apps remain
 separate required gates after these private images are prepared. Original
 MS-DOS control success cannot fulfill ShizukuDOS replacement acceptance. ISO
-artifacts remain restricted to m98.nyase.kr; GitHub contains source and patches.
+artifacts remain restricted to m98.just-is-quote.my; GitHub contains source and patches.
