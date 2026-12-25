@@ -5,6 +5,8 @@
 #include "proc_internal.h"
 #include "hardening.h"
 #include "fs.h"
+#include "gfx.h"
+#include "laptop_input_native.h"                        /* gin_hw_key: the GUI test peer types on the PS/2 path */
 
 extern void vm_set_demand_range(uint64_t lo, uint64_t hi);
 extern uint64_t demand_faults;
@@ -244,6 +246,20 @@ static void win64_observation_diagnostic(void)
     if (!st && !reaped && code == 7 && !faulted) thread_sleep_ms(11000);
 }
 
+/* T_GUI_NATIVE waits for a person: it leaves only when its window is closed (exit 7) or after 45 s (exit 3). The
+ * peer here types on the same keyboard path as the PS/2 driver once the window has the focus: Enter (the window
+ * repaints), then Alt+F4 (DefWindowProc -> WM_CLOSE -> exit 7). */
+#define WIN64_GUI_PEER_EXE "T_GUI_NATIVE.EXE"
+static void win64_gui_peer(void)
+{
+    gin_hw_key(0x1c, 0, 0, 0);                                  /* Enter */
+    gin_hw_key(0x1c, 0, 0, 1);
+    gin_hw_key(0x38, 0, 0, 0);                                  /* Alt */
+    gin_hw_key(0x3e, 0, 0, 0);                                  /* F4 */
+    gin_hw_key(0x3e, 0, 0, 1);
+    gin_hw_key(0x38, 0, 0, 1);
+}
+
 static void win64_run_others(void)
 {
     static char names[WIN64_MAX_APPS][32];
@@ -260,7 +276,8 @@ static void win64_run_others(void)
     for (c = dir->child; c; c = c->sibling) {
         const size_t len = strlen(c->name);
         if (c->is_dir || len < 7 || strncmp(c->name, "T_", 2) || strcmp(c->name + len - 4, ".EXE") ||
-            !strcmp(c->name, "T_HELLO.EXE") || !strcmp(c->name, WIN64_OBSERVATION_EXE))
+            !strcmp(c->name, "T_HELLO.EXE") || !strcmp(c->name, WIN64_OBSERVATION_EXE) ||
+            !strcmp(c->name, "T_W98W64_ECHO.EXE"))              /* needs a stdin peer: subsys64.c runs it */
             continue;
         ++found;
         if (n < WIN64_MAX_APPS && len < sizeof names[0])
@@ -291,8 +308,14 @@ static void win64_run_others(void)
         st = ldr_create_process(0, path, cmd, "C:\\SHZ\\TESTS", &p, &t);
         if (st == 0) {
             const uint64_t started = ticks_now();
-            while (!(p->terminated && p->threads_alive == 0) && ticks_now() - started < timeout_ms)
+            int typed = strcmp(names[i], WIN64_GUI_PEER_EXE) != 0;   /* nothing to type for the others */
+            while (!(p->terminated && p->threads_alive == 0) && ticks_now() - started < timeout_ms) {
+                if (!typed && gin_focus_pid() == (int)p->pid) {
+                    win64_gui_peer();
+                    typed = 1;
+                }
                 thread_sleep_ms(1);
+            }
             if (!p->terminated) {
                 kprintf("K64 win64: %s timed out after %u ms, terminating\n", names[i], timeout_ms);
                 process_terminate(p, 0x102, 1);
@@ -304,8 +327,13 @@ static void win64_run_others(void)
         kprintf("K64 win64 app: %s exit=%d faulted=%d\n", names[i], (int)code, faulted);
         memcpy(label, "Win64 app ", 10);
         memcpy(label + 10, names[i], strlen(names[i]) + 1);
-        memcpy(label + 10 + strlen(names[i]), " exits 0 without a fault", 25);
-        CHECK(label, st == 0 && reaped == 0 && code == 0 && !faulted);
+        if (!strcmp(names[i], WIN64_GUI_PEER_EXE)) {
+            CHECK("Win64 app " WIN64_GUI_PEER_EXE " takes keyboard input and closes on Alt+F4 (exit 7)",
+                  st == 0 && reaped == 0 && code == 7 && !faulted);
+        } else {
+            memcpy(label + 10 + strlen(names[i]), " exits 0 without a fault", 25);
+            CHECK(label, st == 0 && reaped == 0 && code == 0 && !faulted);
+        }
     }
 }
 

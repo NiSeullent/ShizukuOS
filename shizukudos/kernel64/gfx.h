@@ -240,6 +240,7 @@ int32_t gq_post_input(gqueue_t *q, const shz_msg_t *m, int coalesce);   /* lock 
 
 /* gfx_input.c: PS/2 keyboard and mouse (i8042), system input state, routing to queues, the pointer sprite */
 #define GFX_MAX_INPUT 256                           /* unretrieved input messages per queue; more are dropped, as on Windows */
+int gin_focus_pid(void);                             /* tests.c: process owning the focused foreground window, or 0 */
 void gin_init(void);                                /* wm_init: probe the i8042, start the input thread (standalone profile only) */
 void gin_queue_init(gqueue_t *q);                   /* lock held: a new queue starts with the system key state */
 void gin_message_removed(gqueue_t *q, const shz_msg_t *m);   /* lock held: keep q->keys in step with retrieved input */
