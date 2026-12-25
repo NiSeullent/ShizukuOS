@@ -240,6 +240,18 @@ static int backend_ready(audio_hw_info *hi)
     return be->probe(hi) == 0;
 }
 
+/* Claim and start the sound device at boot, like the storage backends: a lazily probed function looks unclaimed and a
+ * hosted NT driver can bind it before the first wave call. */
+const char *audio_boot_probe(void)
+{
+    audio_hw_info hi;
+    int ok;
+    mutex_lock(&audio_lock);
+    ok = backend_ready(&hi);
+    mutex_unlock(&audio_lock);
+    return ok ? hi.backend == SHZ_SND_BACKEND_HDA ? "HD Audio" : "AC97" : 0;
+}
+
 static int32_t op_open(process_t *cur, uint64_t uin, uint32_t in_len, uint64_t uout, uint64_t out_len, uint64_t uret)
 {
     shz_snd_open_in in;

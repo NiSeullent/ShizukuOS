@@ -14,7 +14,6 @@ intermittent boot: 4 CPU dispatch
 K64 test FAIL: Win64 app T_GUI_GDI.EXE exits 0 without a fault
 K64 test FAIL: Win64 app T_GUI_NATIVE.EXE exits 0 without a fault
 K64 test FAIL: Win64 app T_RUNTIME_ROOTS.EXE exits 0 without a fault
-K64 test FAIL: Win64 app T_U_AUDIO.EXE exits 0 without a fault
 K64 test FAIL: Win64 app T_W98W64_ECHO.EXE exits 0 without a fault
 K64 test FAIL: Win64 app T_WIN10_SHELLAPI.EXE exits 0 without a fault
 K64 test FAIL: Win64 app T_WSOCK32.EXE exits 0 without a fault

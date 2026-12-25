@@ -37,7 +37,7 @@
 
 static pci_dev_t dev;
 static uint16_t nam, nabm;
-static int ready, tried, irq_on, bus_master;
+static int ready, tried, irq_on, irq_ours, bus_master;
 static uint64_t bdl_pa;
 static uint64_t buf_pa[AUDIO_RING_SLOTS];
 static volatile uint32_t irqs;
@@ -141,9 +141,10 @@ static int ac97_irq_attach(void)
     const unsigned line = dev.irq_line;
     if (irq_on) return 0;
     if (!pci_intx_ready() || line == 0 || line >= 16 || line == 2) return -1;
-    if (irq_handler_get(standalone_irq_vector(line))) return -1;    /* never take over a line another driver owns */
+    /* Never take over a line another driver owns. After the first stream the handler on the line is our own INTx chain. */
+    if (!irq_ours && irq_handler_get(standalone_irq_vector(line))) return -1;
     if (pci_intx_attach(&dev, irq_fn, 0) < 0) return -1;
-    irq_on = 1;
+    irq_on = irq_ours = 1;
     return 0;
 }
 
@@ -162,7 +163,8 @@ static int ac97_start(unsigned lvi)
     wr32(NABM_PO_BDBAR, (uint32_t)bdl_pa);
     wr16(NABM_PO_SR, SR_W1C);
     wr8(NABM_PO_LVI, (uint8_t)lvi);
-    wr8(NABM_PO_CR, CR_RUN | CR_IOCE | CR_LVBIE | CR_FEIE);
+    /* Without a handler the engine must stay silent on the level-triggered line, or nothing ever acknowledges it. */
+    wr8(NABM_PO_CR, irq_on ? CR_RUN | CR_IOCE | CR_LVBIE | CR_FEIE : CR_RUN);
     return spin_sr(SR_DCH, 0) ? 0 : -1;
 }
 
