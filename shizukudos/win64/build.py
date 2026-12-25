@@ -278,7 +278,7 @@ def build_apps(module_libs=(), crt_obj=None):
         libs = [(f"{l}_delay" if l in delayed else l) for l in module_libs]
         cmd = [CC, *COMMON, "-nostdlib", "-Wl,--entry,ShzStart", "-Wl,--subsystem,console", "-Wl,--kill-at",
                "-Wl,--image-base,0x140000000", *(["-Wl,--disable-dynamicbase"] if name in FIXED_BASE_APPS else []),
-               "-I", W64 / "include", "-I", crt, src, crt_obj if crt_obj is not None else crt / "shzcrt.c", *extra,
+               "-I", W64 / "include", "-I", crt, "-isystem", OUT / "sdk" / "include", src, crt_obj if crt_obj is not None else crt / "shzcrt.c", *extra,
                "-L", OUT, "-lkernel32", "-lntdll", *[f"-l{l}" for l in libs], "-lgcc", "-o", exe]
         run(cmd)
         apps[name] = (exe, cmd)
@@ -313,7 +313,7 @@ def build_sys_apps(module_libs=(), crt_obj=None):
         exe = OUT / f"{d.name}.exe"
         crt = W64 / "crt"
         cmd = [CC, *COMMON, "-nostdlib", "-Wl,--entry,ShzStart", "-Wl,--subsystem,console", "-Wl,--kill-at",
-               "-Wl,--image-base,0x140000000", "-I", W64 / "include", "-I", crt, "-I", d, "-I", OUT / "sdk" / "include",
+               "-Wl,--image-base,0x140000000", "-I", W64 / "include", "-I", crt, "-I", d, "-isystem", OUT / "sdk" / "include",
                "-I", W64 / "appkit", *src,
                crt_obj if crt_obj is not None else crt / "shzcrt.c",
                version_obj(f"{d.name}.exe", f"ShizukuOS development {d.name}", verres.VFT_APP),
