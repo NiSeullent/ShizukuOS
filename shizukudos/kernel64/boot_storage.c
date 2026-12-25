@@ -32,3 +32,12 @@ int k64_boot_storage_bind(const shz_bootinfo_t *bi,int archive_loaded)
   * excluded even though fs.c presently exposes it from RAM. */
  return blk_authority_bind_boot_roles(boot,source);
 }
+int k64_boot_storage_bind_memory(const shz_bootinfo_t *bi,int archive_loaded)
+{
+ shz_storage_provenance_t bound;
+ /* Never under a Supervisor: channels mean another domain owns the hardware. */
+ if(!bi||!archive_loaded||bi->channel_count)return -1;
+ if(archive_source_origin(&bound)&&
+    archive_source_bind_memory(bi,(const uint8_t *)p2v(bi->initrd_gpa),bi->initrd_size))return -1;
+ return blk_authority_bind_memory_origin();
+}
