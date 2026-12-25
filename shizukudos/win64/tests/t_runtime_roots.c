@@ -103,7 +103,7 @@ static int verify_chain(void)
     HCERTSTORE extra = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
     PCCERT_CONTEXT certs[3] = {0}, bad = NULL;
     PCCERT_CHAIN_CONTEXT context;
-    FILETIME future;
+    FILETIME future, captured;
     SYSTEMTIME date;
     CHECK(extra != NULL, "real independent memory store for captured server intermediates");
     if (!extra) return 1;
@@ -117,7 +117,17 @@ static int verify_chain(void)
         if (i) CHECK(CertAddCertificateContextToStore(extra, certs[i], CERT_STORE_ADD_ALWAYS, NULL),
                      "actual supplied intermediate is added only to untrusted supporting store");
     }
-    context = chain(extra, certs[0], NULL);
+    {
+        /* The captured leaf has since expired, so judge the captured chain at a time it was valid: one day after the
+         * leaf was issued. The 2050 check below still proves that time validity is enforced. */
+        ULARGE_INTEGER t;
+        t.LowPart = certs[0]->pCertInfo->NotBefore.dwLowDateTime;
+        t.HighPart = certs[0]->pCertInfo->NotBefore.dwHighDateTime;
+        t.QuadPart += 864000000000ull;                       /* 24 h in FILETIME units */
+        captured.dwLowDateTime = t.LowPart;
+        captured.dwHighDateTime = t.HighPart;
+    }
+    context = chain(extra, certs[0], &captured);
     CHECK(context != NULL, "actual machine-root chain context builds");
     if (context) {
         printf("Actual captured Steam chain trust errors: 0x%08lx\n", (unsigned long)context->TrustStatus.dwErrorStatus);
