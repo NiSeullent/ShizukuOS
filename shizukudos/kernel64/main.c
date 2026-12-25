@@ -15,6 +15,7 @@
 #include "driver_inventory.h"
 #include "ntdrv.h"
 #include "install_identity.h"
+#include "hardening.h"
 
 static shz_bootinfo_t bootinfo;
 int initrd_files = -1;                          /* -1: none or rejected; read by the Win64 self-test */
@@ -270,8 +271,9 @@ static void k64_persistent_ap_component(void)
 #endif
 /* ROOT_K64_AP_CONSUMER_END */
 
-void kmain(uint64_t bootinfo_pa)
+__attribute__((no_stack_protector)) void kmain(uint64_t bootinfo_pa)
 {
+    __stack_chk_guard = arch_canary_value();        /* never returns, so its own frame needs no canary */
     const uint64_t initial_cr3=read_cr3();
     /* The boot mapping still shows physical memory at the kernel alias. */
     const shz_bootinfo_t *bi = (const shz_bootinfo_t *)(K64_VIRT_BASE + bootinfo_pa);
@@ -293,6 +295,9 @@ void kmain(uint64_t bootinfo_pa)
         shz_exit(97); /* Malformed peer handoff is a real failure. */
     arch_init();
     mem_init(&bootinfo);
+    arch_harden_cpu();                              /* after mem_init: the boot tables are gone */
+    kprintf("K64 harden: smep=%u smap=%u umip=%u, stack protector on\n", !!(read_cr4() & CR4_SMEP),
+            !!(read_cr4() & CR4_SMAP), !!(read_cr4() & CR4_UMIP));
     shz_cpu_bringup_prepare(&bootinfo,initial_cr3);
     ds_native_init();
     krandom_init(&bootinfo, sizeof bootinfo);       /* before anything that needs random bytes (ASLR, user RNG) */

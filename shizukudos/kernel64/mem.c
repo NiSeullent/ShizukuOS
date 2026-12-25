@@ -2,7 +2,7 @@
  * Kernel64 memory management.
  *
  * Address space (kernel half is shared by every process):
- *   0xFFFFFFFF80000000  kernel image alias (physical 0, first 1 GiB, 2 MiB pages)
+ *   0xFFFFFFFF80000000  kernel image alias (physical 0 .. 4 MiB, 4 KiB pages, W^X)
  *   0xFFFF800000000000  direct map of all guest-physical memory this kernel owns or may touch
  *   0x0000000000010000..0x00007FFFFFFEEFFF  user space (per process)
  * Guest-physical layout (standalone/memholes.h SHZ_K64_*, the one contract every loader checks): 0..1 MiB boot
@@ -406,6 +406,24 @@ static void map_2m(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
     t[(va >> 21) & 511] = pa | flags | PT_P | (1ull << 7);
 }
 
+/* W^X for the low 4 MiB (boot pages, kernel image, bss): text is read-only and executable through the image alias,
+ * rodata read-only, everything else writable and never executable. The direct map is a second view of the same
+ * pages, so text and rodata are read-only there too. CR0.WP makes ring 0 honour it. */
+static void map_kernel_image(uint64_t pml4)
+{
+    extern const uint8_t __text_start[], __text_end[], __rodata_end[];
+    const uint64_t text = kimage_v2p((uint64_t)__text_start), text_end = kimage_v2p((uint64_t)__text_end),
+                   ro_end = kimage_v2p((uint64_t)__rodata_end);
+    uint64_t pa;
+    for (pa = 0; pa < HEAP_PA; pa += PAGE_SIZE) {
+        const int code = pa >= text && pa < text_end, constant = pa >= text_end && pa < ro_end;
+        const uint64_t alias = code ? 0 : constant ? PT_NX : PT_W | PT_NX;
+        const uint64_t direct = code || constant ? PT_NX : PT_W | PT_NX;
+        KASSERT(vm_map(pml4, K64_VIRT_BASE + pa, pa, alias) == 0);
+        KASSERT(vm_map(pml4, DIRECT_MAP + pa, pa, direct) == 0);
+    }
+}
+
 void mem_init(const shz_bootinfo_t *bi)
 {
     uint64_t off, first_initrd_page, last_initrd_page, i;
@@ -459,9 +477,8 @@ void mem_init(const shz_bootinfo_t *bi)
      * which physical memory below 1 GiB is reachable at K64_VIRT_BASE (phys_base_va). */
     kpml4 = pmm_alloc();
     KASSERT(kpml4);
-    for (off = 0; off < ram_top && off < (1ull << 30); off += 0x200000)
-        map_2m(kpml4, K64_VIRT_BASE + off, off, PT_W);              /* kernel image alias (RWX) */
-    for (off = 0; off < ram_top; off += 0x200000)
+    map_kernel_image(kpml4);                                        /* [0, 4 MiB), 4 KiB pages */
+    for (off = HEAP_PA; off < ram_top; off += 0x200000)
         map_2m(kpml4, DIRECT_MAP + off, off, PT_W | PT_NX);         /* direct map of RAM */
     for (c = 0; c < bi->channel_count; ++c)                          /* IPC windows above RAM */
         for (off = 0; off < bi->channel[c].size; off += PAGE_SIZE)

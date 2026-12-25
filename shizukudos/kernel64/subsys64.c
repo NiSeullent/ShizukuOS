@@ -1743,7 +1743,7 @@ static void selftest(void)
         memcpy(&info, rpl, sizeof info);
         CHECK("QUERY reports ABI 1.1, subsystem 1.0, every capability, 4 slots, window 8, chunk 176",
               rc == SHZ_OK && rh.payload_length == sizeof info && info.abi_major == 1 && info.abi_minor == 1 &&
-              info.subsystem_version == SHZ_W64_SUBSYS_VERSION && info.capabilities == 31 && info.max_processes == W64_MAX_PROCS &&
+              info.subsystem_version == SHZ_W64_SUBSYS_VERSION && info.capabilities == (31u | (w64_gui_enabled() ? SHZ_W64_CAP_GUI : 0u)) && info.max_processes == W64_MAX_PROCS &&
               info.console_window == 8 && info.console_chunk == 176 && info.active_processes == 0);
     }
 
