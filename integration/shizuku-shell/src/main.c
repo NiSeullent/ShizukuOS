@@ -25,6 +25,8 @@
 #include "popup.h"
 #include "calendar.h"
 #include "winctl.h"
+#include "center.h"
+#include "layout.h"
 #include <string.h>
 
 #define SEARCH_HOTKEY 0x5348
@@ -33,10 +35,10 @@ static BOOL search_hotkey, editor_hotkey;
 
 /* Desktop-wide window and launch shortcuts. A registration the system refuses is only missing, never fatal. */
 enum { HK_SHOW_DESKTOP = 0x5360, HK_FILES, HK_RUN, HK_SEARCH, HK_SETTINGS, HK_LEFT, HK_RIGHT, HK_UP, HK_DOWN,
-       HK_SWITCH, HK_SWITCH_BACK, HK_START, HK_LWIN, HK_RWIN };
+       HK_SWITCH, HK_SWITCH_BACK, HK_START, HK_LWIN, HK_RWIN, HK_CENTER };
 static const struct { int id; UINT mods, vk; } shortcuts[] = {
     { HK_SHOW_DESKTOP, MOD_WIN, L'D' }, { HK_FILES, MOD_WIN, L'E' }, { HK_RUN, MOD_WIN, L'R' },
-    { HK_SEARCH, MOD_WIN, L'S' }, { HK_SETTINGS, MOD_WIN, L'I' },
+    { HK_SEARCH, MOD_WIN, L'S' }, { HK_SETTINGS, MOD_WIN, L'I' }, { HK_CENTER, MOD_WIN, L'A' },
     { HK_LEFT, MOD_WIN, VK_LEFT }, { HK_RIGHT, MOD_WIN, VK_RIGHT }, { HK_UP, MOD_WIN, VK_UP }, { HK_DOWN, MOD_WIN, VK_DOWN },
     { HK_SWITCH, MOD_ALT, VK_TAB }, { HK_SWITCH_BACK, MOD_ALT | MOD_SHIFT, VK_TAB }, { HK_START, MOD_CONTROL, VK_ESCAPE },
     /* the Windows key alone opens Start from any program; a following Win+key shortcut closes it again first */
@@ -79,6 +81,7 @@ static BOOL Shortcut(WPARAM id)
     case HK_SWITCH: ShzSwitcherStep(FALSE); return TRUE;
     case HK_SWITCH_BACK: ShzSwitcherStep(TRUE); return TRUE;
     case HK_START: ShzStartMenuToggle(); return TRUE;
+    case HK_CENTER: ShzStartMenuClose(); ShzCenterToggle(GetSystemMetrics(SM_CXSCREEN) - ShzPx(8), ShzPx(34)); return TRUE;
     default: return FALSE;
     }
 }
@@ -94,6 +97,8 @@ void ShzShellCleanup(void)
     ShzSwitcherDestroy();
     ShzPopupDestroy();
     ShzCalendarDestroy();
+    ShzCenterDestroy();
+    ShzLookReset();
     ShzSearchClose();
     ShzEditorCloseAll();
     ShzSoundShutdown();
@@ -125,6 +130,7 @@ int main(int argc, char **argv)
 
     /* Theme first: the external definition (persisted selection, else Slade) must be published before any window
      * paints. No hardcoded palette exists, so a missing/malformed Slade refuses to start visibly (nothing is faked). */
+    ShzLookStartup();   /* a saved dark choice applies to the very first theme publish */
     if (!ShzThemeShellStartup()) {
         MessageBoxW(NULL, g_shell.status[0] ? g_shell.status : ShzStr(IDS_ERR_THEME), ShzStr(IDS_TASKBAR), MB_OK | MB_ICONERROR);
         ShzShellCleanup();
@@ -139,7 +145,7 @@ int main(int argc, char **argv)
     }
     if (!ShzDesktopCreate() || !ShzTaskbarCreate() || !ShzStartMenuRegister() || !ShzFilesRegister() || !ShzRunDialogRegister() ||
         !ShzEditorRegister() || !ShzSearchRegister() || !ShzPopupRegister() || !ShzCalendarRegister() ||
-        !ShzSwitcherRegister()) {
+        !ShzSwitcherRegister() || !ShzCenterRegister()) {
         /* Report visibly. MessageBoxW is a real user32 export; if it fails nothing more can be done. */
         MessageBoxW(NULL, g_shell.status[0] ? g_shell.status : ShzStr(IDS_ERR_WINDOW), ShzStr(IDS_TASKBAR), MB_OK | MB_ICONERROR);
         ShzShellCleanup();      /* tray, desktop (registration), work area released before ExitProcess */
@@ -147,6 +153,7 @@ int main(int argc, char **argv)
     }
     ShzTasksRefresh();
     ShzTaskbarInvalidate();
+    ShzLookApply();     /* shadows and dark frames: the window manager takes this from the shell's process */
     ShzSoundStartup();  /* accepted async only; real playback awaits guest PCM evidence */
     search_hotkey=RegisterHotKey(NULL,SEARCH_HOTKEY,MOD_CONTROL|MOD_SHIFT|MOD_NOREPEAT,L'P');
     editor_hotkey=RegisterHotKey(NULL,EDITOR_HOTKEY,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,L'N');

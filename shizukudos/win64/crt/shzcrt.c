@@ -79,17 +79,22 @@ int shz_vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap)
     char *o = buf, *end = buf + (cap ? cap - 1 : 0);
     size_t total = 0;
     for (; *fmt; ++fmt) {
-        int width = 0, ll = 0, left = 0;
+        int width = 0, ll = 0, left = 0, precision = -1;
         char pad = ' ';
         if (*fmt != '%') { if (o < end) *o++ = *fmt; ++total; continue; }
         ++fmt;
         if (*fmt == '-') { left = 1; ++fmt; }
         if (*fmt == '0') { pad = '0'; ++fmt; }
         while (*fmt >= '0' && *fmt <= '9') width = width * 10 + (*fmt++ - '0');
+        if (*fmt == '.') {                                   /* precision: only %s uses it */
+            ++fmt;
+            if (*fmt == '*') { precision = va_arg(ap, int); ++fmt; }
+            else for (precision = 0; *fmt >= '0' && *fmt <= '9'; ++fmt) precision = precision * 10 + (*fmt - '0');
+        }
         while (*fmt == 'l' || *fmt == 'z' || *fmt == 'I') { ++ll; ++fmt; if (*fmt == '6' && fmt[1] == '4') fmt += 2; }
         (void)left;
         switch (*fmt) {
-        case 's': { const char *s = va_arg(ap, const char *); if (!s) s = "(null)"; while (*s) { if (o < end) *o++ = *s; ++s; ++total; } break; }
+        case 's': { const char *s = va_arg(ap, const char *); if (!s) s = "(null)"; for (int n = 0; (precision < 0 || n < precision) && s[n]; ++n) { if (o < end) *o++ = s[n]; ++total; } break; }
         case 'c': if (o < end) *o++ = (char)va_arg(ap, int); ++total; break;
         case 'd': case 'i': { long long v = ll ? va_arg(ap, long long) : va_arg(ap, int); char *s = o; put_uint(&o, end, v < 0 ? (unsigned long long)-v : (unsigned long long)v, 10, width, pad, v < 0, 0); total += (size_t)(o - s); break; }
         case 'u': { char *s = o; put_uint(&o, end, ll ? va_arg(ap, unsigned long long) : va_arg(ap, unsigned), 10, width, pad, 0, 0); total += (size_t)(o - s); break; }

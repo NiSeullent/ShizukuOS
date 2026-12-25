@@ -8,6 +8,7 @@
 #include <windows.h>
 #endif
 #include "theme.h"
+#include "shzdesign.h"
 
 /* ---------------- tiny freestanding helpers ---------------- */
 static size_t tl(const char *s) { size_t n = 0; while (s[n]) ++n; return n; }
@@ -427,6 +428,42 @@ void ShzThemeStateInit(SHZ_THEME_STATE *st)
     st->id = -1;
 }
 
+/* Dark variant of a parsed theme: every colour role is replaced with the ShizukuOS dark palette (shzdesign.h), so the
+ * theme keeps its metrics, taskbar style and fonts. Portable and host-tested. */
+void ShzThemeDarken(SHZ_THEME *t)
+{
+    const uint32_t text = SHZ_DARK_TEXT, dim = SHZ_DARK_TEXT_DIM, off = SHZ_DARK_TEXT_OFF, bar = SHZ_DARK_SURFACE;
+    const uint32_t win = SHZ_DARK_WINDOW, ctl = SHZ_DARK_CONTROL, down = SHZ_DARK_CONTROL_DOWN, edge = SHZ_DARK_BORDER;
+    const uint32_t accent = SHZ_DARK_ACCENT, sel = 0x000a66d8u, white = 0x00ffffffu, warn = 0x00ffb060u;
+    if (!t) return;
+    t->titlebar_active_top = t->titlebar_active_bottom = SHZ_DARK_CAPTION;
+    t->titlebar_inactive_top = t->titlebar_inactive_bottom = SHZ_DARK_CAPTION_OFF;
+    t->titlebar_text_active = text; t->titlebar_text_inactive = off;
+    t->border_active = edge; t->border_inactive = SHZ_DARK_LINE; t->border_light = ctl; t->border_dark = 0x00101012u;
+    t->border_focus = accent;
+    t->background_desktop_top = 0x001f2d52u; t->background_desktop_bottom = 0x000c0b22u; t->background_desktop_text = white;
+    t->background_panel_face = bar; t->background_panel_text = text; t->background_surface = win;
+    t->background_surface_text = text; t->background_surface_dim_text = dim; t->background_input_bg = 0x00161618u;
+    t->background_input_border = edge;
+    t->buttons_normal_top = t->buttons_normal_bottom = ctl;
+    t->buttons_active_top = t->buttons_active_bottom = 0x002f3b55u;
+    t->buttons_pressed_top = t->buttons_pressed_bottom = down;
+    t->buttons_edge = edge; t->buttons_text = text; t->buttons_text_pressed = text;
+    t->taskbar_bg_top = t->taskbar_bg_bottom = t->taskbar_gloss_bottom = bar;
+    t->taskbar_gloss_top = edge; t->taskbar_text = text; t->taskbar_status_text = dim;
+    t->taskbar_warn_text = t->taskbar_overflow_text = warn;
+    t->start_bg_top = t->start_bg_bottom = bar; t->start_frame = edge;
+    t->menu_text = text; t->menu_header_text = dim; t->menu_disabled_text = off; t->menu_separator = SHZ_DARK_LINE;
+    t->selection_top = t->selection_bottom = t->selection_border = sel; t->selection_text = white;
+    t->selection_inactive_top = t->selection_inactive_bottom = ctl; t->selection_inactive_text = text;
+    t->files_bar_top = t->files_bar_bottom = t->files_footer_top = t->files_footer_bottom = bar;
+    t->files_error_text = 0x00ff8a80u;
+    t->wallpaper_color = t->background_desktop_top;
+}
+
+static int g_dark;
+void ShzThemeSetDark(int on) { g_dark = on != 0; }
+
 int ShzThemeStateApply(SHZ_THEME_STATE *st, int id, const char *buf, size_t len, SHZ_THEME_ERR *err)
 {
     SHZ_THEME cand; SHZ_THEME_ERR e; int rc;
@@ -438,6 +475,7 @@ int ShzThemeStateApply(SHZ_THEME_STATE *st, int id, const char *buf, size_t len,
         if (err) *err = e;
         return rc;
     }
+    if (g_dark) ShzThemeDarken(&cand);
     st->cur = cand; st->id = id; st->valid = 1; st->generation++;
     if (err) *err = e;
     return SHZ_TH_OK;

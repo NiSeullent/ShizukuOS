@@ -49,17 +49,12 @@ static int archive_valid(const uint8_t *p,uint64_t bytes)
  }
  return 1;
 }
-int archive_source_bind_origin(const shz_bootinfo_t *bi,const uint8_t *data,uint64_t bytes)
+static int bind_loaded(const shz_bootinfo_t *bi,const uint8_t *data,uint64_t bytes,const shz_storage_provenance_t *p)
 {
- const shz_storage_provenance_t *p;unsigned i;int rc=-1;
+ unsigned i;int rc=-1;
  if(!bi||bi->magic!=SHZ_BOOTINFO_MAGIC||bi->abi_major!=SHZ_ABI_MAJOR||bi->domain_id!=SHZ_DOM_KERNEL64||
- bi->flags!=SHZ_BIF_UEFI_DIRECT||!SHZ_BOOTINFO_HAS(bi,storage)||!data||!bytes||
- bi->initrd_gpa>=bi->ram_size||bytes>bi->ram_size-bi->initrd_gpa||bytes!=bi->initrd_size||
- (uintptr_t)data!=(uintptr_t)p2v(bi->initrd_gpa))return -1;
- p=&bi->storage;
- if(p->magic!=SHZ_STORAGE_MAGIC||p->version!=SHZ_STORAGE_VERSION||p->size!=sizeof *p||p->reserved||
- p->flags!=SHZ_STORAGE_ARCHIVE_READ||p->archive_gpa!=bi->initrd_gpa||p->archive_size!=bytes||
- !shz_storage_match(&p->boot,&p->archive)||!archive_valid(data,bytes))return -1;
+ !data||!bytes||bi->initrd_gpa>=bi->ram_size||bytes>bi->ram_size-bi->initrd_gpa||bytes!=bi->initrd_size||
+ (uintptr_t)data!=(uintptr_t)p2v(bi->initrd_gpa)||!archive_valid(data,bytes))return -1;
  acquire();
  for(i=0;i<ARCHIVE_SOURCE_SLOTS;i++)if(slots[i].refs)goto done;
  /* Bind once for this boot. No live origin replacement or hidden role reset. */
@@ -71,6 +66,22 @@ int archive_source_bind_origin(const shz_bootinfo_t *bi,const uint8_t *data,uint
  }
  origin=*p;origin_bytes=data;origin_size=bytes;rc=0;
 done:mutex_unlock(&lock);return rc;
+}
+int archive_source_bind_origin(const shz_bootinfo_t *bi,const uint8_t *data,uint64_t bytes)
+{
+ const shz_storage_provenance_t *p;
+ if(!bi||bi->flags!=SHZ_BIF_UEFI_DIRECT||!SHZ_BOOTINFO_HAS(bi,storage))return -1;
+ p=&bi->storage;
+ if(p->magic!=SHZ_STORAGE_MAGIC||p->version!=SHZ_STORAGE_VERSION||p->size!=sizeof *p||p->reserved||
+ p->flags!=SHZ_STORAGE_ARCHIVE_READ||p->archive_gpa!=bi->initrd_gpa||p->archive_size!=bytes||
+ !shz_storage_match(&p->boot,&p->archive))return -1;
+ return bind_loaded(bi,data,bytes,p);
+}
+int archive_source_bind_memory(const shz_bootinfo_t *bi,const uint8_t *data,uint64_t bytes)
+{
+ shz_storage_provenance_t none;
+ memset(&none,0,sizeof none);none.magic=SHZ_STORAGE_MAGIC;
+ return bind_loaded(bi,data,bytes,&none);
 }
 int archive_source_origin(shz_storage_provenance_t *out)
 {
@@ -90,8 +101,10 @@ static fsnode_t *bound_node_locked(const char *path)
  for(i=0;i<count;i++){
   const uint8_t *e=origin_table+16+(uint64_t)i*136;
   uint64_t off=read64(e+120),len=read64(e+128);
-  if(off<=origin_size&&len<=origin_size-off&&fs_lookup((const char *)e)==node&&
-     node->data==origin_bytes+off&&node->size==len)selected++;
+  /* Compare the extent first: looking up every entry's path on each call made
+   * installer disk I/O quadratic in the number of archive files. */
+  if(off<=origin_size&&len<=origin_size-off&&node->data==origin_bytes+off&&node->size==len&&
+     fs_lookup((const char *)e)==node)selected++;
  }
  return selected==1?node:0;
 }
@@ -111,7 +124,7 @@ int archive_source_open(void *owner,const char *path,archive_source_t **out,arch
  for(i=0;i<count;i++){
   const uint8_t *e=origin_table+16+(uint64_t)i*136;
   uint64_t eo=read64(e+120),el=read64(e+128);
-  if(fs_lookup((const char *)e)==node&&node->data==origin_bytes+eo&&node->size==el){off=eo;length=el;selected++;}
+  if(node->data==origin_bytes+eo&&node->size==el&&fs_lookup((const char *)e)==node){off=eo;length=el;selected++;}
  }
  if(selected!=1||off>origin_size||length>origin_size-off)goto done;
  for(i=0;i<ARCHIVE_SOURCE_SLOTS;i++)if(!slots[i].refs){s=&slots[i];break;}

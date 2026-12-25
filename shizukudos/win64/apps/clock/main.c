@@ -111,7 +111,7 @@ static void paint_calendar(void)
         if (today) ak_circle(&cv, x + cw / 2.0f, y + ch / 2.0f, (ch < cw ? ch : cw) / 2.0f - 2, AK_ACCENT);
         t[0] = 0;
         ak_cat_u(t, 48, (unsigned)d, 1);
-        ak_text(&cv, x, y, cw, ch, t, 15, today, today ? AK_SURFACE : col == 0 ? AK_DANGER : AK_TEXT, DT_CENTER);
+        ak_text(&cv, x, y, cw, ch, t, 15, today, today ? AK_ON_ACCENT : col == 0 ? AK_DANGER : AK_TEXT, DT_CENTER);
     }
     ak_button_add(&cv, &bs, cv.w / 2 - 50, cv.h - 46, 100, 34, CAL_TODAY, L"오늘", 0, 14);
 }

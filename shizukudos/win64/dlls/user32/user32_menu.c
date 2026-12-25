@@ -780,7 +780,7 @@ static int register_class(void)
     if (done) return 1;
     memset(&wc, 0, sizeof wc);
     wc.cbSize = sizeof wc;
-    wc.style = CS_SAVEBITS | CS_DBLCLKS;
+    wc.style = CS_SAVEBITS | CS_DBLCLKS | CS_DROPSHADOW;
     wc.lpfnWndProc = popup_proc;
     wc.cbWndExtra = sizeof(void *);
     wc.lpszClassName = k_menu_class;

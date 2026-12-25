@@ -798,6 +798,112 @@ static LRESULT set_cursor_for_hit(HWND hwnd, int hit, UINT mouse_msg)
     return TRUE;
 }
 
+/* ---- edge snapping: dragging a title bar to a screen edge tiles the window, dragging it away restores it ---- */
+#define SNAP_PROP L"ShzSnapSize"                     /* MAKELONG(width, height) before the window was snapped */
+#define SNAP_CLASS L"ShzSnapPreview"
+#define SNAP_CORNER 48                               /* an edge press this close to a corner takes a quarter */
+#define SNAP_EDGE 4                                  /* how close to the screen edge counts as touching it */
+enum { SNAP_NONE, SNAP_MAX, SNAP_LEFT, SNAP_RIGHT, SNAP_TOPLEFT, SNAP_TOPRIGHT, SNAP_BOTTOMLEFT, SNAP_BOTTOMRIGHT };
+
+/* The zone under the pointer and the rectangle it stands for. The bar above the work area counts as the top edge. */
+static int snap_zone(HWND hwnd, POINT pt, RECT *out)
+{
+    const DWORD style = (DWORD)GetWindowLongW(hwnd, GWL_STYLE);
+    const int cx = GetSystemMetrics(SM_CXSCREEN), cy = GetSystemMetrics(SM_CYSCREEN);
+    RECT wa;
+    int zone = SNAP_NONE, midx, midy;
+    if ((style & WS_CHILD) || !(style & WS_THICKFRAME) || cx <= 0 || cy <= 0 ||
+        !SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) return SNAP_NONE;
+    if (pt.x < wa.left + SNAP_EDGE || pt.x < SNAP_EDGE) zone = pt.y < wa.top + SNAP_CORNER ? SNAP_TOPLEFT : pt.y >= cy - SNAP_CORNER ? SNAP_BOTTOMLEFT : SNAP_LEFT;
+    else if (pt.x >= wa.right - SNAP_EDGE || pt.x >= cx - SNAP_EDGE) zone = pt.y < wa.top + SNAP_CORNER ? SNAP_TOPRIGHT : pt.y >= cy - SNAP_CORNER ? SNAP_BOTTOMRIGHT : SNAP_RIGHT;
+    else if (pt.y <= wa.top || pt.y < SNAP_EDGE) zone = (style & WS_MAXIMIZEBOX) ? SNAP_MAX : SNAP_NONE;
+    if (zone == SNAP_NONE) return zone;
+    *out = wa;
+    midx = (wa.left + wa.right) / 2;
+    midy = (wa.top + wa.bottom) / 2;
+    if (zone == SNAP_LEFT || zone == SNAP_TOPLEFT || zone == SNAP_BOTTOMLEFT) out->right = midx;
+    if (zone == SNAP_RIGHT || zone == SNAP_TOPRIGHT || zone == SNAP_BOTTOMRIGHT) out->left = midx;
+    if (zone == SNAP_TOPLEFT || zone == SNAP_TOPRIGHT) out->bottom = midy;
+    if (zone == SNAP_BOTTOMLEFT || zone == SNAP_BOTTOMRIGHT) out->top = midy;
+    return zone;
+}
+
+static LRESULT CALLBACK snap_preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        RECT c;
+        HDC dc = BeginPaint(hwnd, &ps);
+        if (!dc) return 0;
+        GetClientRect(hwnd, &c);
+        FillRect(dc, &c, GetSysColorBrush(COLOR_HIGHLIGHT));
+        InflateRect(&c, -2, -2);
+        FrameRect(dc, &c, GetSysColorBrush(COLOR_HIGHLIGHTTEXT));
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+/* A translucent rectangle showing where the window would land. NULL when it cannot be made: snapping still works. */
+static HWND snap_preview(HWND preview, HWND dragged, const RECT *r)
+{
+    WNDCLASSEXW wc;
+    if (!preview) {
+        memset(&wc, 0, sizeof wc);
+        wc.cbSize = sizeof wc;
+        wc.lpfnWndProc = snap_preview_proc;
+        wc.lpszClassName = SNAP_CLASS;
+        if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return 0;
+        preview = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                                  SNAP_CLASS, L"", WS_POPUP, 0, 0, 1, 1, 0, 0, 0, 0);
+        if (!preview) return 0;
+        SetLayeredWindowAttributes(preview, 0, 64, LWA_ALPHA);
+    }
+    SetWindowPos(preview, dragged, r->left + 8,                 /* just under the window being dragged */ r->top + 8, r->right - r->left - 16, r->bottom - r->top - 16,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(preview, 0, TRUE);
+    UpdateWindow(preview);
+    return preview;
+}
+
+/* A snapped or maximised window dragged by its title bar returns to its old size, staying under the pointer. */
+static void snap_tear_off(HWND hwnd, POINT start, RECT *orig)
+{
+    const LONG_PTR saved = (LONG_PTR)GetPropW(hwnd, SNAP_PROP);
+    int w = 0, h = 0, width = orig->right - orig->left;
+    if (IsZoomed(hwnd)) {
+        WINDOWPLACEMENT wp;
+        wp.length = sizeof wp;
+        if (!GetWindowPlacement(hwnd, &wp)) return;
+        w = wp.rcNormalPosition.right - wp.rcNormalPosition.left;
+        h = wp.rcNormalPosition.bottom - wp.rcNormalPosition.top;
+        ShowWindow(hwnd, SW_RESTORE);
+    } else if (saved) {
+        w = (short)LOWORD((DWORD)saved);
+        h = (short)HIWORD((DWORD)saved);
+    }
+    RemovePropW(hwnd, SNAP_PROP);
+    if (w <= 0 || h <= 0 || width <= 0) return;
+    orig->left = start.x - (int)((long long)(start.x - orig->left) * w / width);
+    orig->right = orig->left + w;
+    orig->bottom = orig->top + h;
+    SetWindowPos(hwnd, 0, orig->left, orig->top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+/* The button was released over a zone. `orig` is where the drag began: a maximise restores to that place. */
+static void snap_apply(HWND hwnd, int zone, const RECT *r, const RECT *orig)
+{
+    const int w = orig->right - orig->left, h = orig->bottom - orig->top;
+    if (zone == SNAP_MAX) {
+        SetWindowPos(hwnd, 0, orig->left, orig->top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        ShowWindow(hwnd, SW_MAXIMIZE);
+        return;
+    }
+    SetPropW(hwnd, SNAP_PROP, (HANDLE)(LONG_PTR)(DWORD)MAKELONG(w, h));
+    SetWindowPos(hwnd, 0, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 /* The modal move/size loop of DefWindowProc (SC_MOVE / SC_SIZE): runs with the mouse captured until the button is
  * released, moving or resizing the window as the pointer moves. WM_ENTERSIZEMOVE, WM_MOVING / WM_SIZING, WM_EXITSIZEMOVE
  * are sent like on Windows; Escape restores the original rectangle. */
@@ -810,6 +916,9 @@ static void move_size_loop(HWND hwnd, int hit)
     const int minw = u32_metric(SM_CXMINTRACK), minh = u32_metric(SM_CYMINTRACK);
     int done = 0;
     WPARAM edge = 0;
+    HWND preview = 0;
+    RECT snap_rect = { 0, 0, 0, 0 };
+    int zone = SNAP_NONE, torn = 0;
     {
         const DWORD mp = GetMessagePos();                              /* where the button went down, not where the pointer is now */
         start.x = (short)LOWORD(mp);
@@ -840,9 +949,26 @@ static void move_size_loop(HWND hwnd, int hit)
         switch (msg.message) {
         case WM_MOUSEMOVE: case WM_NCMOUSEMOVE: {                     /* input routed before the capture comes in NC form */
             const int dx = msg.pt.x - start.x, dy = msg.pt.y - start.y;
-            RECT r = orig;
+            RECT r;
+            if (moving && !torn) {                                     /* nothing moves until the drag is real */
+                if (dx < GetSystemMetrics(SM_CXDRAG) && dx > -GetSystemMetrics(SM_CXDRAG) &&
+                    dy < GetSystemMetrics(SM_CYDRAG) && dy > -GetSystemMetrics(SM_CYDRAG) &&
+                    (IsZoomed(hwnd) || GetPropW(hwnd, SNAP_PROP))) break;
+                torn = 1;
+                if (!(GetWindowLongW(hwnd, GWL_STYLE) & WS_CHILD) && (IsZoomed(hwnd) || GetPropW(hwnd, SNAP_PROP))) {
+                    snap_tear_off(hwnd, start, &orig);
+                    cur = orig;
+                }
+            }
+            r = orig;
             if (moving) {
                 RECT wa;
+                const int z = snap_zone(hwnd, msg.pt, &snap_rect);
+                if (z != zone) {
+                    zone = z;
+                    if (zone) preview = snap_preview(preview, hwnd, &snap_rect);
+                    else if (preview) ShowWindow(preview, SW_HIDE);
+                }
                 OffsetRect(&r, dx, dy);
                 if (!(GetWindowLongW(hwnd, GWL_STYLE) & WS_CHILD) && SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0) && r.top < wa.top)
                     OffsetRect(&r, 0, wa.top - r.top);
@@ -864,6 +990,7 @@ static void move_size_loop(HWND hwnd, int hit)
         case WM_LBUTTONUP: case WM_NCLBUTTONUP: done = 1; break;
         case WM_KEYDOWN:
             if (msg.wParam == VK_ESCAPE) {
+                zone = SNAP_NONE;
                 SetWindowPos(hwnd, 0, orig.left, orig.top, orig.right - orig.left, orig.bottom - orig.top, SWP_NOZORDER | SWP_NOACTIVATE);
                 done = 1;
             } else if (msg.wParam == VK_RETURN) done = 1;
@@ -878,6 +1005,8 @@ static void move_size_loop(HWND hwnd, int hit)
         if (msg.message == WM_QUIT) { PostQuitMessage((int)msg.wParam); break; }
     }
     if (GetCapture() == hwnd) ReleaseCapture();
+    if (preview) DestroyWindow(preview);
+    if (zone && done && IsWindow(hwnd)) snap_apply(hwnd, zone, &snap_rect, &orig);
     if (IsWindow(hwnd)) SendMessageW(hwnd, WM_EXITSIZEMOVE, 0, 0);
     u32_winevent(EVENT_SYSTEM_MOVESIZEEND, hwnd, OBJID_WINDOW, CHILDID_SELF);
 }
@@ -974,9 +1103,9 @@ LRESULT u32_def_mouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, int *handled)
 void u32_sys_move_size(HWND hwnd, WPARAM cmd)
 {
     const UINT sc = (UINT)(cmd & 0xfff0);
-    if (IsZoomed(hwnd) || IsIconic(hwnd)) return;
-    if (sc == SC_MOVE) move_size_loop(hwnd, HTCAPTION);
-    else if (sc == SC_SIZE) {
+    if (IsIconic(hwnd)) return;
+    if (sc == SC_MOVE) move_size_loop(hwnd, HTCAPTION);                  /* a maximised window can be dragged off */
+    else if (sc == SC_SIZE && !IsZoomed(hwnd)) {
         const UINT e = (UINT)(cmd & 0xf);
         if (e >= WMSZ_LEFT && e <= WMSZ_BOTTOMRIGHT) move_size_loop(hwnd, (int)(e - WMSZ_LEFT + HTSIZEFIRST));
     }

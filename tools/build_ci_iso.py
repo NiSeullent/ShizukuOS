@@ -44,7 +44,10 @@ NOT_SHIPPED = {"csmwrap", "syslinux", "freedos-kernel", "freedos-freecom"}   # s
 SOURCE_UPSTREAMS = ("wine", "freetype")                                     # LGPL/GPL code inside WIN64.IMG
 OVMF = (("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_VARS_4M.fd"),
         ("/usr/share/OVMF/OVMF_CODE.fd", "/usr/share/OVMF/OVMF_VARS.fd"))
-READY = re.compile(r"(?:SHZ-SHELL|SHZ-DESKTOP) READY [^\r\n]*width=\d+ height=\d+")
+# The live desktop is SHZDESK (integration/shizuku-shell, menu bar and dock). Kernel64 alone would start the older
+# SHIZUKU_SHELL, so both boot paths name the shell and the boot test accepts only that shell's ready line.
+DESKTOP_CMDLINE = "shz.desktop shz.shell=shzdesk"
+READY = re.compile(r"SHZDESK\.EXE pid \d+\] SHZ-SHELL READY registered=1 desktop_painted=1 tray_painted=1")
 
 
 def build_components() -> None:
@@ -59,7 +62,7 @@ def menu(installer: bool) -> bytes:
     k64, setup = f"/{K64}", f"/{media.SETUP_ISO_DIR}/{media.SETUP_MAIN}"
     kernel = f"{k64}/BOOT.ELF"
     entries = (
-        ("desktop", "^Start ShizukuOS", f"{kernel} shz.desktop --- {k64}/KERNEL64S.BIN --- {k64}/WIN64.IMG"),
+        ("desktop", "^Start ShizukuOS", f"{kernel} {DESKTOP_CMDLINE} --- {k64}/KERNEL64S.BIN --- {k64}/WIN64.IMG"),
         ("setup", "^Install ShizukuOS - select and confirm the target",
          f"{kernel} shz.setup=interactive shz.noapps --- {k64}/KERNEL64S.BIN --- {setup}"),
         ("kernel64", "^Kernel64 component diagnostics", f"{kernel} --- {k64}/KERNEL64S.BIN --- {k64}/WIN64.IMG"),
@@ -119,7 +122,7 @@ def build_iso() -> Path:
         work = Path(scratch)
         efi = {"EFI/BOOT/BOOTX64.EFI": loader,
                "EFI/SHIZUKU/BOOT.INI": media.boot_ini("kernel64", 5),
-               "SHZDOS/KERNEL64.INI": b"cmdline = shz.desktop\r\n",
+               "SHZDOS/KERNEL64.INI": f"cmdline = {DESKTOP_CMDLINE}\r\n".encode("ascii"),
                "SHZDOS/KERNEL64S.BIN": kernel["KERNEL64S.BIN"],
                "SHZDOS/WIN64.IMG": kernel["WIN64.IMG"]}
         if setup:

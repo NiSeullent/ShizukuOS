@@ -76,3 +76,13 @@ Windows98 code/media remains private; retain upstream licenses and provenance.
 Respect canonical source, VM, media and publication owners. Prepare isolated
 reviewed changes and handoffs; do not alter another session's running inputs.
 User instructions take precedence over older architecture documents.
+
+## Independent ShizukuDOS repository (recorded 2026-10-03)
+
+Periodically commit reviewed shared DOS development to
+https://github.com/NiSeullent/ShizukuDOS as well. That repository has its own
+independent DOS shell / ShizukuOS Core scope and offline build defaults. Preserve
+its separate ABI, shell and local development; inspect dependencies and both
+histories before moving exact source changes. Windows integration, installation
+media and product-specific frontend changes stay in this repository. Source
+sync commits require their own relevant tests and do not inherit VM acceptance.
