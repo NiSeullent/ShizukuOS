@@ -38,6 +38,12 @@ W64_EXPORTS = {
     "NtwWriteConsole64", "NtwCloseConsole64", "NtwKillProcess64", "NtwCloseProcess64",
 }
 CLOCK_EXPORTS = {"NtwQueryCoreClock", "NtQueryPerformanceCounter", "NtwShutdownCoreClock"}
+# Explicit provider APIs the console runner does not import.
+GUI_AUTH_EXPORTS = {
+    "NtwQueryGui64", "NtwAcquireGuiFrame64", "NtwReadGuiFrame64", "NtwReleaseGuiFrame64",
+    "NtwSendGuiInput64", "NtwCloseGui64",
+    "Ntw64AuthLogin", "Ntw64AuthRegister", "Ntw64AuthElevateConfirm",
+}
 
 
 def parser_module():
@@ -108,7 +114,7 @@ def inspect(data):
             raise ValueError("Forwarded exports are unsupported")
         code_rva(rva)
         exports[name] = rva
-    if set(exports) != EXPORTS | W64_EXPORTS | CLOCK_EXPORTS:
+    if set(exports) != EXPORTS | W64_EXPORTS | CLOCK_EXPORTS | GUI_AUTH_EXPORTS:
         raise ValueError(f"Need exact 17+8+3-export runtime; got {sorted(exports)}")
     return pe, image, preferred, entry, imports, exports
 
