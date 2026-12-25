@@ -18,7 +18,7 @@ static int firstboot_origin_digest(const fsnode_t *n,uint8_t digest[32]) {
     sha256_init(&c);sha256_update(&c,n->data,(size_t)n->size);sha256_final(&c,digest);return 1;
 }
 static int firstboot_origin_valid(binding *b) {
-    uint8_t digest[32];int okay;
+    uint8_t digest[32]={0};int okay;
     if(!b||!b->p||!b->p->used||b->p->saw_generation!=b->logon_generation||
        !b->logon_origin||b->logon_origin->id!=b->logon_origin_id||b->logon_origin->size!=b->logon_origin_size)return 0;
     okay=firstboot_origin_digest(b->logon_origin,digest)&&!ct_differs(digest,b->logon_digest,sizeof digest);

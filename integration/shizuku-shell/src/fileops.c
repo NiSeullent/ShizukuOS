@@ -154,7 +154,10 @@ static BOOL ensure_directory(const WCHAR *path) {
 }
 static BOOL flush_path(const WCHAR *path, BOOL directory) {
     DWORD e = 0;
-    HANDLE h = CreateFileW(path, directory ? FILE_WRITE_ATTRIBUTES : GENERIC_READ | GENERIC_WRITE,
+    /* Flushing needs FILE_WRITE_DATA or FILE_APPEND_DATA, on a directory too: with attribute access
+     * only, every save failed with ERROR_ACCESS_DENIED. FILE_APPEND_DATA is FILE_ADD_SUBDIRECTORY
+     * there; Kernel64 refuses GENERIC_WRITE on directories. */
+    HANDLE h = CreateFileW(path, directory ? FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES : GENERIC_READ | GENERIC_WRITE,
                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                           directory ? FILE_FLAG_BACKUP_SEMANTICS : FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return FALSE;

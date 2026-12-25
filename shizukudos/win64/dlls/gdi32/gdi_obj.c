@@ -590,7 +590,11 @@ DLLAPI HGDIOBJ WINAPI SelectObject(HDC hdc, HGDIOBJ obj)
     case OBJ_BITMAP: {
         bitmap_t *b = p, *old;
         if (!dc->memdc || dc->emf) { SetLastError(ERROR_INVALID_PARAMETER); RET(0); }   /* not into window or metafile DCs */
-        if (b->sel && (HBITMAP)obj != dc->hbmp) { SetLastError(ERROR_INVALID_PARAMETER); RET(0); }   /* already in another DC */
+        /* The stock 1x1 bitmap may sit in any number of memory DCs; refusing it left the caller's
+         * bitmap selected, so DeleteObject failed and every back buffer leaked. */
+        if (b->sel && (HBITMAP)obj != dc->hbmp && (HBITMAP)obj != g_default_hbitmap) {
+            SetLastError(ERROR_INVALID_PARAMETER); RET(0);                             /* already in another DC */
+        }
         old = gdi_obj_get((HGDIOBJ)dc->hbmp, OBJ_BITMAP, 0);
         prev = (HGDIOBJ)dc->hbmp;
         if ((HBITMAP)obj != dc->hbmp) {

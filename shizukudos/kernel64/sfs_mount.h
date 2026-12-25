@@ -24,6 +24,13 @@ char sfsk_system_volume(int *writable);
  * dir_path: "X:\DIR\SUB" on a ShizukuFS volume, or NULL / "" for SFSK_ACCOUNT_DIR on the system volume; put creates
  * missing directories (mode 0700). name: one component, no '\' or '/', not starting with '.', not ending ".~nw".
  * The record directory is walled off from every fs.c path (fs_policy.h) once the store touches it. */
+/* Between these calls the current thread's file system requests run with the kernel's own
+ * (mechanism) credential. Only for fixed, authority-chosen paths, never caller strings. */
+void sfsk_mechanism_begin(void);
+void sfsk_mechanism_end(void);
+/* Gives a root-owned ShizukuFS directory to (uid, gid, mode); 0 on other file systems, -1 on refusal. */
+struct fsnode;
+int sfsk_claim_dir(struct fsnode *dir, uint32_t uid, uint32_t gid, uint16_t mode);
 int sfsk_record_put(const char *dir_path, const char *name, const void *data, uint32_t len, uint64_t *seq);
 int sfsk_record_get(const char *dir_path, const char *name, void *buf, uint32_t cap, uint32_t *len, uint64_t *seq);
 int sfsk_record_delete(const char *dir_path, const char *name);
