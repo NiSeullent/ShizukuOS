@@ -1,5 +1,22 @@
 # Status: SOURCE-ONLY candidate (not run in a guest, no OS qualification, not Windows 10 compatibility)
 
+## Window shadows, snapping, control centre and dark mode (2026-12-25) — GUEST_RUN under QEMU TCG, not run on hardware
+
+- Shared design tokens: `shizukudos/win64/include/shzdesign.h` (shadow, accent and dark palette values). The kernel
+  holds two appearance flags (dark frames, window shadows) that only the shell's process may set; both are off until
+  the shell sets them.
+- Windows-like snapping: drag a title bar to the left/right edge (half), a corner (quarter) or the top (maximise);
+  drag it away to get the old size back. A translucent preview shows the target.
+- Control centre (`src/center.c`, menu bar button or Win+A): dark mode, window shadows, Hangul input, show desktop,
+  settings, all apps. The look is remembered in `E:\SHZ\THEME` when an E: volume exists.
+- Dark mode covers shell surfaces, window frames, menus of the shell and apps built on `appkit.h`. `GetSysColor` is
+  unchanged, so classic Win32 programs stay light.
+- Guest run (QEMU TCG, `shz.desktop`): shadows, snap preview, left snap, tear-off, top-edge maximise, drag-off and
+  green-button restore, control centre and dark mode, driven by injected input and checked by screenshot. The boot
+  had no E: volume, so remembering the look across boots was not exercised.
+- Fixed here: a maximised window lost `WS_MAXIMIZE` when it was fitted to the work area, so it could not be restored.
+- Host checks: `tests/test_theme.c` 218/0 (ASan/UBSan), `shizukudos/tests/test_gfx_auth.py --host-only` PASS.
+
 ## Flat menu-bar-and-dock desktop (2026-12-25) — GUEST_RUN under QEMU TCG, not run on hardware
 
 - New theme key `taskbar.style` = `bar` | `dock`. Slade uses `dock` with a flat light palette; Flute and Jade keep
