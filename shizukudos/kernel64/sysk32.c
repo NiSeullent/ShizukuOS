@@ -4,6 +4,7 @@
  */
 #include "fs.h"
 #include "auth_policy.h"
+#include "power.h"
 
 #ifndef STATUS_INVALID_DEVICE_REQUEST
 #define STATUS_INVALID_DEVICE_REQUEST ((int32_t)0xC0000010)
@@ -238,6 +239,14 @@ int32_t sys_ext_k32(process_t *cur, struct regs *r, uint32_t num, uint64_t a1, u
     case SYS_NtShzQueryK32: {                   /* process, thread and memory information: sysk32_proc.c */
         extern int32_t k32_query(process_t *cur, struct regs *r, uint64_t cls, uint64_t h, uint64_t buf, uint64_t len);
         return k32_query(cur, r, a1, a2, a3, a4);
+    }
+    case SYS_NtShutdownSystem: {
+        extern uint32_t shz_token_integrity(process_t *p, uint32_t fallback);
+        int rc;
+        if (a1 > 2) return STATUS_INVALID_PARAMETER;
+        if (shz_token_integrity(cur, 0x3000u) < 0x2000u) return STATUS_ACCESS_DENIED;
+        rc = k64_power_request(a1 == 1 ? K64_POWER_RESTART : K64_POWER_OFF);
+        return rc < 0 ? STATUS_NO_MEMORY : rc ? (int32_t)0xC00002FE /* STATUS_SHUTDOWN_IN_PROGRESS */ : STATUS_SUCCESS;
     }
     case SYS_NtShzSetK32: {
         extern int32_t k32_set(process_t *cur, uint64_t cls, uint64_t h, uint64_t buf, uint64_t len);

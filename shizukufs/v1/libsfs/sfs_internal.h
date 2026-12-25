@@ -188,6 +188,7 @@ struct sfs_fs {
     sfs_txn txn;
     int in_op;
     uint64_t mods, op_mods;     /* modification counter: an op that failed after modifying aborts the transaction */
+    uint64_t synced_mods;       /* mods as of the last successful sfs_sync */
     sfs_journal jnl;
     uint32_t txn_soft, txn_hard;   /* commit thresholds (buffers) */
     uint8_t *scratch;           /* one block, journal descriptor/commit assembly */

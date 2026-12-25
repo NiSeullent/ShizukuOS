@@ -393,6 +393,7 @@ int shz_auth_syscall_allowed(process_t *p,uint32_t n) {
     case SYS_NtShzBlkWrite:case SYS_NtShzBlkBatch:case SYS_NtShzBlkControl:case SYS_NtShzBlkDiscard:
         s=subject(p);return s.uid&&s.roles==SHZ_ROLE_ADMIN&&s.integrity>=0x3000&&!s.flags;
     case SYS_NtCreateNamedPipeFile:case SYS_NtUserClipboard:return 0;
+    case SYS_NtShutdownSystem:return !s.flags&&s.integrity>=0x2000;
     default:return 1;
     }
 }

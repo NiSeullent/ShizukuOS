@@ -352,7 +352,7 @@ static void PaintBar(HWND hwnd)
     EndPaint(hwnd, &ps);
 }
 
-enum { M_APPS = 1, M_SETTINGS, M_FIND, M_RUN, M_EXIT, M_NEW_TEXT, M_FILES, M_COMPUTER, M_DOCUMENTS, M_DRIVE,
+enum { M_APPS = 1, M_SETTINGS, M_FIND, M_RUN, M_EXIT, M_RESTART, M_SHUTDOWN, M_NEW_TEXT, M_FILES, M_COMPUTER, M_DOCUMENTS, M_DRIVE,
        M_CLOSE, M_MINIMIZE, M_ZOOM, M_LEFT, M_RIGHT, M_DESKTOP, M_SWITCH, M_WINDOW0 = 100 };
 
 static HWND g_menu_target;
@@ -368,6 +368,8 @@ static void BarDone(int id, LPARAM context)
     case M_FIND: ShzCommandInvoke(SHZ_CMD_SEARCH); break;
     case M_RUN: ShzCommandInvoke(SHZ_CMD_RUN); break;
     case M_EXIT: ShzCommandInvoke(SHZ_CMD_EXIT); break;
+    case M_RESTART: ShzCommandInvoke(SHZ_CMD_RESTART); break;
+    case M_SHUTDOWN: ShzCommandInvoke(SHZ_CMD_SHUTDOWN); break;
     case M_NEW_TEXT: ShzCommandInvoke(SHZ_CMD_TEXT); break;
     case M_FILES: ShzCommandInvoke(SHZ_CMD_FILES); break;
     case M_COMPUTER: ShzFilesOpen(NULL); break;
@@ -404,6 +406,8 @@ static void OpenBarMenu(int which)
         ADD(M_SETTINGS, L"\uC124\uC815", SHZ_ICON_SETTINGS);                              /* 설정 */
         SEP();
         ADD(M_EXIT, ShzStr(IDS_EXIT_SHELL), SHZ_ICON_POWER);
+        ADD(M_RESTART, L"\uB2E4\uC2DC \uC2DC\uC791", SHZ_ICON_POWER);                     /* 다시 시작 */
+        ADD(M_SHUTDOWN, L"\uCEF4\uD4E8\uD130 \uB044\uAE30", SHZ_ICON_POWER);             /* 컴퓨터 끄기 */
     } else if (which == B_FILE) {
         ADD(M_NEW_TEXT, L"\uC0C8 \uD14D\uC2A4\uD2B8 \uBB38\uC11C", SHZ_ICON_EDITOR);       /* 새 텍스트 문서 */
         ADD(M_FILES, L"\uC0C8 \uD30C\uC77C \uCC3D", SHZ_ICON_FOLDER);                     /* 새 파일 창 */

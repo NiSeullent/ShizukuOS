@@ -82,7 +82,7 @@ typedef struct sfsk_vol {
     fsvol_t vol;
     fsnode_t root;
     uint32_t ss;
-    int ro;
+    int ro, in_writeback;
     uint64_t reads, writes, creates, removes, renames, syncs, skipped;
 } sfsk_vol;
 
@@ -398,11 +398,38 @@ static int vol_flush(fsvol_t *fv)
     return rc ? -1 : 0;
 }
 
+/* Periodic: file data and metadata otherwise sit in the block cache until something calls flush, so a power cut loses
+ * them however old they are. */
+static int vol_writeback(fsvol_t *fv)
+{
+    sfsk_vol *v = fv->priv;
+    int rc = 0;
+    v->in_writeback = 1;
+    mutex_lock(&v->lock);
+    if (sfs_needs_sync(v->fs)) {
+        rc = sfs_sync(v->fs);
+        v->syncs++;
+    }
+    mutex_unlock(&v->lock);
+    v->in_writeback = 0;
+    return rc ? -1 : 0;
+}
+
+static int vol_freeze(fsvol_t *fv)
+{
+    sfsk_vol *v = fv->priv;
+    int rc;
+    mutex_lock(&v->lock);                               /* kept: nothing may change the volume after this sync */
+    rc = sfs_sync(v->fs);
+    log_counters(v, "power-off sync", rc);
+    return rc ? -1 : 0;
+}
+
 static int vol_shutdown(fsvol_t *fv)
 {
     sfsk_vol *v = fv->priv;
     int rc;
-    if (v->lock.locked) {                               /* an update was interrupted: leave it to journal replay */
+    if (v->lock.locked && !v->in_writeback) {           /* an update was interrupted: leave it to journal replay */
         kprintf("K64 sfs: %c: busy at shutdown, not synced (the journal covers it)\n", fv->letter);
         return -1;
     }
@@ -665,7 +692,9 @@ static int probe_one(blk_dev_t *d)
     v->vol.read = vol_read;
     v->vol.populate = vol_populate;
     v->vol.flush = vol_flush;
+    v->vol.freeze = vol_freeze;
     if (!v->ro) {
+        v->vol.writeback = vol_writeback;
         v->vol.write = vol_write;
         v->vol.truncate = vol_truncate;
         v->vol.create = vol_create;

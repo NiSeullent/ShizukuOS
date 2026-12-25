@@ -52,6 +52,7 @@ EFI_STATUS (EFIAPI *volatile shz_efi_entry_address)(EFI_HANDLE, EFI_SYSTEM_TABLE
 
 static EFI_GUID gop_guid = {0x9042a9de,0x23dc,0x4a38,{0x96,0xfb,0x7a,0xde,0xd0,0x80,0x51,0x6a}};
 static const EFI_GUID acpi2_guid = {0x8868e871,0xe4f1,0x11d3,{0xbc,0x22,0x00,0x80,0xc7,0x3c,0x88,0x81}};
+static const EFI_GUID acpi1_guid = {0xeb9d2d30,0x2d88,0x11d3,{0x9a,0x16,0x00,0x90,0x27,0x3f,0xc1,0x4d}};
 static const EFI_GUID loaded_image_guid = {0x5b1b31a1,0x9562,0x11d2,{0x8e,0x3f,0x00,0xa0,0xc9,0x69,0x72,0x3b}};
 static const EFI_GUID sfs_guid = {0x964e5b22,0x6459,0x11d2,{0x8e,0x39,0x00,0xa0,0xc9,0x69,0x72,0x3b}};
 static const EFI_GUID file_info_guid = {0x09576e92,0x6d3f,0x11d2,{0x8e,0x39,0x00,0xa0,0xc9,0x69,0x72,0x3b}};
@@ -104,6 +105,22 @@ static int guid_equal(const EFI_GUID *a, const EFI_GUID *b)
         if (x[i] != y[i])
             return 0;
     return 1;
+}
+
+/* The firmware's ACPI root pointer: the ACPI 2.0 table entry, else the 1.0 one; 0 when neither is published. */
+static uint64_t find_acpi_rsdp(const EFI_SYSTEM_TABLE *st)
+{
+    uint64_t found = 0;
+    size_t i;
+    if (!st->tables || st->table_count > 4096)
+        return 0;
+    for (i = 0; i < st->table_count; ++i) {
+        if (guid_equal(&st->tables[i].guid, &acpi2_guid))
+            return (uint64_t)(uintptr_t)st->tables[i].table;
+        if (guid_equal(&st->tables[i].guid, &acpi1_guid))
+            found = (uint64_t)(uintptr_t)st->tables[i].table;
+    }
+    return found;
 }
 
 static uint64_t rdtsc_now(void)
@@ -1069,6 +1086,7 @@ static EFI_STATUS k64_prepare(EFI_HANDLE image, EFI_BOOT_SERVICES *bs)
     bi->cmdline_size = (uint32_t)i;
     for (i = 0; i < sizeof bi->install; ++i)   /* all zero unless verified above; bi->size covers it */
         ((volatile uint8_t *)&bi->install)[i] = ((const uint8_t *)&g_k64.install)[i];
+    bi->acpi_rsdp = find_acpi_rsdp(g_st);      /* for power off and restart */
     if(g_storage_known) {
         bi->storage.magic=SHZ_STORAGE_MAGIC;bi->storage.version=SHZ_STORAGE_VERSION;
         bi->storage.size=sizeof bi->storage;bi->storage.flags=SHZ_STORAGE_ARCHIVE_READ;
