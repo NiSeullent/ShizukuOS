@@ -84,6 +84,9 @@ def t_w64con(pid, cmdline):
 PROGRAMS = {"\\SHZ\\TESTS\\T_HELLO.EXE": t_hello, "\\SHZ\\TESTS\\T_W64CON.EXE": t_w64con}
 
 
+OP_W64_OWNER_CONTROL = 0x209       # shz_w64_owner.h
+
+
 class Proc:
     def __init__(self, pid, gen, cwd):
         self.pid, self.gen, self.cwd = pid, gen, cwd
@@ -99,6 +102,7 @@ class Proc:
         self.pending_value = None
         self.waited = 0
         self.max_unacked = 0
+        self.owner = 0                 # capability_id of the CREATE; events go to that owner's mailbox
 
 
 class Kernel64Model:
@@ -137,8 +141,8 @@ class Kernel64Model:
         out.append(self._slot(h["opcode"], payload, flags=abi.MSGF_REPLY, request_id=h["request_id"], status=status,
                               capability_id=h["capability_id"]))
 
-    def _event(self, out, opcode, payload):
-        out.append(self._slot(opcode, payload, flags=abi.MSGF_ONEWAY))
+    def _event(self, out, opcode, payload, owner):
+        out.append(self._slot(opcode, payload, flags=abi.MSGF_ONEWAY, capability_id=owner))
 
     # ------------------------------------------------------------ helpers
     def _violation(self, text):
@@ -215,7 +219,8 @@ class Kernel64Model:
                     data = bytes(fifo[:abi.W64_CONSOLE_CHUNK])
                     del fifo[:len(data)]
                     p.seq_sent += 1
-                    self._event(out, abi.OP_W64_CONSOLE_OUTPUT, abi.w64_console(p.pid, p.seq_sent, data, stream + 1))
+                    self._event(out, abi.OP_W64_CONSOLE_OUTPUT, abi.w64_console(p.pid, p.seq_sent, data, stream + 1),
+                                p.owner)
                     self.stats["output_frames"] += 1
                 unacked = p.seq_sent - p.seq_acked
                 p.max_unacked = max(p.max_unacked, unacked)
@@ -225,7 +230,7 @@ class Kernel64Model:
                 if unacked > abi.W64_CONSOLE_WINDOW:
                     self._violation(f"pid {p.pid}: {unacked} unacknowledged output frames")
             if p.reaped and not p.exited_sent and not p.out[0] and not p.out[1]:
-                self._event(out, abi.OP_W64_PROCESS_EXITED, self._event_payload(p, p.state))
+                self._event(out, abi.OP_W64_PROCESS_EXITED, self._event_payload(p, p.state), p.owner)
                 p.exited_sent = True
                 self.stats["killed" if p.state == abi.W64_PS_KILLED else "exited"] += 1
 
@@ -270,6 +275,7 @@ class Kernel64Model:
         self.next_pid += 1
         self.next_gen += 1
         p.program = program(p.pid, cmdline)
+        p.owner = h["capability_id"]
         self.slots[free] = p
         self.stats["started"] += 1
         self._reply(out, h, abi.OK, abi.w64_event(p.pid, abi.W64_PS_STARTED, 0))
@@ -339,6 +345,24 @@ class Kernel64Model:
             p.pending = None
         self._reply(out, h, abi.OK)
 
+    def _owner_control(self, out, h, payload):
+        """The VxD revokes a departed owner; reply layout is shz_w64_owner_ctl_reply_t."""
+        if len(payload) != 32:
+            self._violation("malformed OWNER_CONTROL")
+            self._reply(out, h, abi.E_INVALID)
+            return
+        size, version, owner, action, reason, generation = struct.unpack_from("<6I", payload, 0)
+        if (size, version, owner, action, generation) != (32, 1, h["capability_id"], 1, GENERATION):
+            self._violation("OWNER_CONTROL fields differ from the header")
+            self._reply(out, h, abi.E_INVALID)
+            return
+        revoked = 0
+        for i, p in enumerate(self.slots):
+            if p is not None and p.owner == owner:
+                self.slots[i] = None
+                revoked += 1
+        self._reply(out, h, abi.OK, struct.pack("<8I", 32, 1, owner, reason, revoked, 0, 0, 0))
+
     # ------------------------------------------------------------ entry points (harness messages)
     def on_frame(self, raw: bytes, extra: bytes) -> list[bytes]:
         out: list[bytes] = []
@@ -397,6 +421,8 @@ class Kernel64Model:
             self._console_input(out, h, payload)
         elif op in (abi.OP_W64_KILL_PROCESS, abi.OP_W64_RELEASE):
             self._kill(out, h, payload, op == abi.OP_W64_RELEASE)
+        elif op == OP_W64_OWNER_CONTROL:
+            self._owner_control(out, h, payload)
         elif op == abi.OP_W64_SHUTDOWN:
             self._reply(out, h, abi.OK)
         else:
