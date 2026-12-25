@@ -23,6 +23,7 @@
  * matched their other form are consumed; low-level hooks and raw input do not exist.
  */
 #include "user32_int.h"
+#include "shz_ime.h"
 #include "shzkbd.h"
 
 static int32_t input_op(shz_input_t *in)
@@ -565,6 +566,66 @@ DLLAPI int WINAPI GetKeyNameTextA(LONG lparam, LPSTR buf, int n)
 }
 
 /* ---------------------------------------------------------------- TranslateMessage */
+/* Korean input (two-set layout). The Latin/Hangul mode is one named event shared by every process in the session
+ * (shz_ime.h), so the taskbar indicator and all programs agree. It is switched by the Han/Eng key (VK_HANGUL), the
+ * right Alt key or Shift+Space. While composing, the character produced so far is replaced by sending Backspace
+ * followed by the new one, which every WM_CHAR based text field understands; a program that handles Backspace only
+ * in WM_KEYDOWN will show the intermediate jamo. */
+static HANDLE ime_event(void)
+{
+    static HANDLE h;
+    if (!h) {
+        HANDLE made = CreateEventW(0, TRUE, FALSE, SHZ_IME_EVENT_NAME);
+        if (made && InterlockedCompareExchangePointer((PVOID volatile *)&h, made, 0)) CloseHandle(made);
+    }
+    return h;
+}
+static int ime_hangul(void) { HANDLE h = ime_event(); return h && WaitForSingleObject(h, 0) == WAIT_OBJECT_0; }
+
+static void ime_post(const MSG *msg, const shz_hangul_step_t *step)
+{
+    int i;
+    if (step->erase) PostMessageW(msg->hwnd, WM_CHAR, VK_BACK, msg->lParam);
+    for (i = 0; i < step->n; ++i) PostMessageW(msg->hwnd, WM_CHAR, step->out[i], msg->lParam);
+}
+
+/* 1: the key was consumed by input-language handling (its ordinary characters must not be posted). */
+static int ime_key(const MSG *msg, const BYTE *state)
+{
+    u32_thread_t *t = u32_ts();
+    const UINT vk = LOWORD(msg->wParam);
+    const int ctrl = state[VK_CONTROL] & 0x80, alt = state[VK_MENU] & 0x80;
+    const int win = (state[VK_LWIN] | state[VK_RWIN]) & 0x80, shift = state[VK_SHIFT] & 0x80;
+    shz_hangul_step_t step;
+    HANDLE mode;
+    if (!t) return 0;
+    if (t->ime_hwnd != msg->hwnd) { shz_hangul_reset(&t->ime); t->ime_hwnd = msg->hwnd; }
+    if (vk == VK_HANGUL || (vk == VK_MENU && (msg->lParam & (1u << 24)) && !ctrl && !shift) ||
+        (vk == VK_SPACE && shift && !ctrl && !alt && !win)) {
+        if (!(msg->lParam & (1u << 30)) && (mode = ime_event()) != 0) {       /* not on auto-repeat */
+            if (ime_hangul()) ResetEvent(mode); else SetEvent(mode);
+        }
+        shz_hangul_reset(&t->ime);
+        return 1;
+    }
+    if (vk == VK_SHIFT || vk == VK_CAPITAL) return 0;                        /* keeps the syllable open */
+    if (msg->message == WM_KEYDOWN && !ctrl && !alt && !win) {
+        if (vk >= 'A' && vk <= 'Z' && ime_hangul()) {
+            const unsigned short jamo = shz_hangul_key((char)vk, shift != 0);
+            step = shz_hangul_input(&t->ime, jamo);
+            ime_post(msg, &step);
+            return 1;
+        }
+        if (vk == VK_BACK && shz_hangul_composing(&t->ime) && ime_hangul()) {
+            step = shz_hangul_backspace(&t->ime);
+            ime_post(msg, &step);
+            return 1;
+        }
+    }
+    shz_hangul_reset(&t->ime);
+    return 0;
+}
+
 DLLAPI BOOL WINAPI TranslateMessage(const MSG *msg)
 {
     BYTE state[256];
@@ -578,6 +639,7 @@ DLLAPI BOOL WINAPI TranslateMessage(const MSG *msg)
         return TRUE;
     }
     if (!GetKeyboardState(state)) return TRUE;
+    if (ime_key(msg, state)) return TRUE;
     n = ToUnicodeEx((UINT)msg->wParam, (UINT)((msg->lParam >> 16) & 0xff), state, ch, 4, 0, US_HKL);
     for (i = 0; i < n; ++i)
         PostMessageW(msg->hwnd, msg->message == WM_KEYDOWN ? WM_CHAR : WM_SYSCHAR, ch[i], msg->lParam);
@@ -678,6 +740,10 @@ int u32_mouse_translate(shz_msg_t *m, int remove)
         }
     }
     client = captured || hit == HTCLIENT;
+    if (down && remove) {                                              /* a click moves the caret: end composition */
+        u32_thread_t *ime = u32_ts();
+        if (ime) shz_hangul_reset(&ime->ime);
+    }
     if (client) {
         POINT c = pt;
         ScreenToClient(hwnd, &c);

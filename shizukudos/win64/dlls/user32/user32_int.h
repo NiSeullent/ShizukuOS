@@ -16,6 +16,8 @@
 #include <winnls.h>
 #include "shzgfx.h"
 
+#include "user32_hangul.h"
+
 /* private gdi32 exports (win64/dlls/gdi32/gdi_win.c, gdi_rgn.c) */
 HDC WINAPI ShzGdiWindowDC(HWND hwnd, int cx, int cy, const RECT *sysclip, int nclip);
 BOOL WINAPI ShzGdiWindowDCRelease(HDC hdc);
@@ -56,6 +58,8 @@ typedef struct {
     POINT dbl_pt;
     WPARAM dbl_x;
     int dbl_client;
+    shz_hangul_t ime;                               /* syllable TranslateMessage is composing */
+    HWND ime_hwnd;                                  /* the window it belongs to */
 } u32_thread_t;
 u32_thread_t *u32_ts(void);
 
