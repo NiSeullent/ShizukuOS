@@ -23,6 +23,7 @@
 #include "editor.h"
 #include "catalog.h"
 #include "search.h"
+#include "gfx.h"
 
 
 #define ROW_H  ShzPx(TH()->files_row_height)
@@ -558,6 +559,17 @@ static void FormatSize(unsigned long long v, WCHAR out[24])
  * ReactOS pinned ce41f2e98e0450ce624c5fc6155fb671af7cc3b5, browseui/shellbrowser.cpp
  * Copyright 2009 Andrew Hill; CDefView.cpp Copyright 1998,1999 Juergen Schmied,
  * 2022 Russell Johnson. Both LGPL-2.1-or-later, see COPYING.LIB. */
+/* The window's one surface shape: an anti-aliased rounded rectangle, with a hairline edge when asked. */
+static void Soft(HDC dc, const RECT *r, int radius, unsigned top, unsigned bottom, BOOL edged, unsigned edge)
+{
+    ShzGfxRound(dc, r, ShzPx(radius), TC(top), TC(bottom), 255);
+    if (edged) ShzGfxOutline(dc, r, ShzPx(radius), TC(edge), 255);
+}
+static void Button(HDC dc, const RECT *r, const SHZ_THEME *th, BOOL enabled)
+{
+    Soft(dc, r, 8, enabled ? th->buttons_normal_top : th->border_inactive,
+         enabled ? th->buttons_normal_bottom : th->border_inactive, enabled, th->border_light);
+}
 static void OnPaint(HWND hwnd, FILESWND *w)
 {
     PAINTSTRUCT ps; RECT c, r, icon, area;
@@ -572,25 +584,25 @@ static void OnPaint(HWND hwnd, FILESWND *w)
     details = c.right - g.sidebar >= ShzPx(480);
     r=c; r.bottom=g.toolbar+g.address;
     ShzFillGradientV(dc, &r, TC(th->files_bar_top), TC(th->files_bar_bottom));
-    UpRect(&r); ShzFillGradientV(dc,&r,TC(th->buttons_normal_top),TC(th->buttons_normal_bottom)); ShzFrame(dc,&r,TC(th->border_light),1);
+    UpRect(&r); Button(dc,&r,th,TRUE);
     icon=r; icon.left+=ShzPx(12); icon.right-=ShzPx(12); icon.top+=ShzPx(4); icon.bottom-=ShzPx(4);
     ShzDrawIcon(dc,&icon,SHZ_ICON_UP,TC(th->buttons_text));
-    RefreshRect(&r); ShzFillGradientV(dc,&r,TC(th->buttons_normal_top),TC(th->buttons_normal_bottom)); ShzFrame(dc,&r,TC(th->border_light),1);
+    RefreshRect(&r); Button(dc,&r,th,TRUE);
     icon=r; icon.left+=ShzPx(12); icon.right-=ShzPx(12); icon.top+=ShzPx(4); icon.bottom-=ShzPx(4);
     ShzDrawIcon(dc,&icon,SHZ_ICON_REFRESH,TC(th->buttons_text));
     for(i=0;i<3;i++) {
         WCHAR name[3]={g_roots[i],L':',0}; BOOL has=(present>>(g_roots[i]-L'A'))&1;
-        DriveRect(i,&r); ShzFillGradientV(dc,&r,TC(has?th->buttons_normal_top:th->border_inactive),TC(has?th->buttons_normal_bottom:th->border_inactive)); if(has) ShzFrame(dc,&r,TC(th->border_light),1);
+        DriveRect(i,&r); Button(dc,&r,th,has);
         SetTextColor(dc,TC(th->buttons_text)); ShzDrawText(dc,name,&r,DT_SINGLELINE|DT_VCENTER|DT_CENTER);
     }
     if(ActionsRect(hwnd,&r)){
-        ShzFillGradientV(dc,&r,TC(th->buttons_normal_top),TC(th->buttons_normal_bottom));ShzFrame(dc,&r,TC(th->border_light),1);
+        Button(dc,&r,th,TRUE);
         SetTextColor(dc,TC(th->buttons_text));ShzDrawText(dc,L"작업 (F10)",&r,DT_SINGLELINE|DT_VCENTER|DT_CENTER);
     }
     /* Address band becomes a bounded input for real mkdir/current-folder search. */
     {   CRUMB cr[CRUMB_MAX+1]; int nc, k; RECT ar;
         AddrRect(&g,c.right,&ar); r=ar;
-        ShzFill(dc,&r,TC(th->background_input_bg)); ShzFrame(dc,&r,TC(th->background_input_border),1);
+        Soft(dc,&r,9,th->background_input_bg,th->background_input_bg,TRUE,th->background_input_border);
         icon=r; icon.left+=ShzPx(8); icon.top+=ShzPx(4); icon.right=icon.left+ShzPx(24); icon.bottom=icon.top+ShzPx(24);
         ShzDrawIcon(dc,&icon,w->dir[0]?SHZ_ICON_FOLDER:SHZ_ICON_COMPUTER,TC(th->menu_header_text));
         if(w->renaming&&w->edit_kind!=EDIT_RENAME){
@@ -626,10 +638,7 @@ static void OnPaint(HWND hwnd, FILESWND *w)
             WCHAR root[4]={i ? g_roots[i-1] : 0,L':',L'\\',0}; const WCHAR *name=i?root:ShzStr(IDS_COMPUTER);
             BOOL selected=i ? (w->dir[0] && Fold(w->dir[0])==root[0]) : !w->dir[0];
             BOOL has=!i || ((present>>(root[0]-L'A'))&1); SideRect(i,&r,g.sidebar);
-            if(selected) {
-                ShzFillGradientV(dc,&r,TC(th->selection_inactive_top),TC(th->selection_inactive_bottom));
-                ShzFrame(dc,&r,TC(th->selection_border),1);
-            }
+            if(selected) Soft(dc,&r,7,th->selection_inactive_top,th->selection_inactive_bottom,FALSE,0);
             icon=r; icon.left+=ShzPx(10); icon.top+=ShzPx(3); icon.right=icon.left+ShzPx(24); icon.bottom=icon.top+ShzPx(24);
             ShzDrawIcon(dc,&icon,i?SHZ_ICON_DRIVE:SHZ_ICON_COMPUTER,TC(th->menu_header_text));
             r.left+=ShzPx(42); SetTextColor(dc,TC(selected?th->selection_inactive_text:has?th->background_panel_text:th->background_surface_dim_text));
@@ -639,7 +648,7 @@ static void OnPaint(HWND hwnd, FILESWND *w)
     /* Shared geometry keeps the column header outside the selectable rows; columns come from ColX like the rows. */
     ColX(c.right,g.sidebar,details,&nl,&nr,&kl,&kr,&sl,&sr);
     r.left=g.sidebar; r.right=c.right; r.top=g.toolbar+g.address; r.bottom=g.list_top;
-    ShzFill(dc,&r,TC(th->background_panel_face));
+    ShzFill(dc,&r,TC(th->background_surface));
     {   RECT ln=r; ln.top=r.bottom-1; ShzFill(dc,&ln,TC(th->border_light)); }                 /* header bottom rule */
     SetTextColor(dc,TC(th->background_panel_text));
     area=r; area.left=nl; area.right=nr;
@@ -655,9 +664,9 @@ static void OnPaint(HWND hwnd, FILESWND *w)
         ENTRY *e=&w->cur->e[w->top+row]; WCHAR size[24]; BOOL selected=w->top+row==w->sel;
         BOOL focus=GetForegroundWindow()==hwnd;
         r.left=g.sidebar+ShzPx(8); r.right=c.right-ShzPx(8); r.top=g.list_top+row*g.row; r.bottom=r.top+g.row;
-        if(selected) { ShzFillGradientV(dc,&r,TC(focus?th->selection_top:th->selection_inactive_top),TC(focus?th->selection_bottom:th->selection_inactive_bottom));
-                       ShzFrame(dc,&r,TC(th->selection_border),1); }
-        else if(row&1) ShzFill(dc,&r,ShzTint(TC(th->background_surface),TC(th->background_panel_face),38));
+        if(selected) Soft(dc,&r,6,focus?th->selection_top:th->selection_inactive_top,focus?th->selection_bottom:th->selection_inactive_bottom,FALSE,0);
+        else if(row&1) { const COLORREF stripe=ShzTint(TC(th->background_surface),TC(th->background_panel_face),38);
+                         ShzGfxRound(dc,&r,ShzPx(6),stripe,stripe,255); }
         icon=r; icon.left+=ShzPx(8); icon.top+=(g.row-ShzPx(24))/2; icon.right=icon.left+ShzPx(24); icon.bottom=icon.top+ShzPx(24);
         ShzDrawIcon(dc,&icon,e->is_drive?SHZ_ICON_DRIVE:e->attrs&FILE_ATTRIBUTE_DIRECTORY?SHZ_ICON_FOLDER:SHZ_ICON_DOCUMENT,
                     TC(e->is_drive?th->icons_glyph_computer:e->attrs&FILE_ATTRIBUTE_DIRECTORY?th->icons_glyph_files:th->icons_glyph_run));
@@ -701,11 +710,16 @@ static void OnPaint(HWND hwnd, FILESWND *w)
     }
     if(w->actions){
         int n=ActionRows(hwnd),k;ActionVisible(hwnd,w);
-        for(k=0;k<n&&w->action_top+k<ACT_COUNT;k++){
+        if(n>ACT_COUNT-w->action_top)n=ACT_COUNT-w->action_top;
+        if(n>0){                                                  /* one rounded menu panel behind the rows */
+            RECT last;ActionRowRect(hwnd,0,&r);ActionRowRect(hwnd,n-1,&last);r.bottom=last.bottom;
+            InflateRect(&r,ShzPx(4),ShzPx(4));
+            Soft(dc,&r,10,th->background_panel_face,th->background_panel_face,TRUE,th->border_inactive);
+        }
+        for(k=0;k<n;k++){
             ActionRowRect(hwnd,k,&r);
-            ShzFillGradientV(dc,&r,TC(w->action_top+k==w->action_sel?th->selection_top:th->background_panel_face),
-                                      TC(w->action_top+k==w->action_sel?th->selection_bottom:th->background_panel_face));
-            ShzFrame(dc,&r,TC(th->border_light),1);r.left+=ShzPx(8);r.right-=ShzPx(8);
+            if(w->action_top+k==w->action_sel) Soft(dc,&r,6,th->selection_top,th->selection_bottom,FALSE,0);
+            r.left+=ShzPx(8);r.right-=ShzPx(8);
             SetTextColor(dc,TC(w->action_top+k==w->action_sel?th->selection_text:th->background_panel_text));
             ShzDrawText(dc,action_names[w->action_top+k],&r,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
         }
