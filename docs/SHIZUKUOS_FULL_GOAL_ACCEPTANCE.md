@@ -59,3 +59,15 @@ applications → browser → media → graphics → Linux subsystem → virtuali
 비공개 Windows media·keys·installed disks·local runtime logs는 공개하지 않습니다.
 한국어·영어 홈페이지와 외부망 접근, VNC 대신 공식 페이지, acceleration과
 Shizuku 기본 GOP 그래픽 요구는 계속 유효합니다.
+
+## 독립 ShizukuDOS 저장소 (2026-10-03 기록)
+
+The user also requires periodic DOS development commits in the independent
+[ShizukuDOS repository](https://github.com/NiSeullent/ShizukuDOS). Treat that
+repository as the standalone DOS shell / ShizukuOS Core, preserving its offline
+default, native ABI, shell and independent source history. Share reviewed DOS
+source changes on tested source epochs, with exact commit/path/hash provenance
+and corresponding licenses. Check dependencies and target-specific behavior;
+three-way source-only classification alone does not prove compatibility. Keep
+Windows startup/frontend/installer changes and private media in their existing
+product lanes. Each repository retains its own build and runtime acceptance.
