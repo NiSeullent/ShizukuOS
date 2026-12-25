@@ -250,11 +250,11 @@ int fs_read(fsnode_t *n, uint64_t off, void *buf, uint64_t len, uint64_t *done)
 
 /* RAM file storage. The kernel heap is small (11 MiB), so a file that outgrows FS_RAM_SMALL takes contiguous pages
  * instead (mem.c kmalloc_large). Which allocator owns a node's data follows from its capacity. The weak bodies are for
- * host builds of this file, where large files are simply refused. */
+ * host builds of this file, which have one heap. */
 #define FS_RAM_SMALL (1ull << 20)
 #define FS_RAM_FILE_MAX (256ull << 20)
-__attribute__((weak)) void *kmalloc_large(uint64_t bytes) { (void)bytes; return 0; }
-__attribute__((weak)) void kfree_large(void *p) { (void)p; }
+__attribute__((weak)) void *kmalloc_large(uint64_t bytes) { return kmalloc(bytes); }
+__attribute__((weak)) void kfree_large(void *p) { kfree(p); }
 
 static void ram_free(uint8_t *data, uint64_t cap)
 {
