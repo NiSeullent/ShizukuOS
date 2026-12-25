@@ -61,7 +61,11 @@ static void Gear(PEN *p, float cx, float cy, float r, uint32_t c)
 }
 
 /* Flat rounded square that carries a white pictogram. */
-static void Tile(PEN *p, uint32_t c) { Flat(p, 5, 5, 54, 54, 13, c); }
+static void Tile(PEN *p, uint32_t c)
+{
+    if ((c & 0xc0c0c0u) == 0) Flat(p, 3.5f, 3.5f, 57, 57, 14.5f, 0x5a5a60);   /* near-black tiles keep an edge on a dark dock */
+    Flat(p, 5, 5, 54, 54, 13, c);
+}
 
 static void Page(PEN *p, uint32_t accent)
 {

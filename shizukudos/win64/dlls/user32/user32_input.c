@@ -802,6 +802,7 @@ static LRESULT set_cursor_for_hit(HWND hwnd, int hit, UINT mouse_msg)
 #define SNAP_PROP L"ShzSnapSize"                     /* MAKELONG(width, height) before the window was snapped */
 #define SNAP_CLASS L"ShzSnapPreview"
 #define SNAP_CORNER 48                               /* an edge press this close to a corner takes a quarter */
+#define SNAP_EDGE 4                                  /* how close to the screen edge counts as touching it */
 enum { SNAP_NONE, SNAP_MAX, SNAP_LEFT, SNAP_RIGHT, SNAP_TOPLEFT, SNAP_TOPRIGHT, SNAP_BOTTOMLEFT, SNAP_BOTTOMRIGHT };
 
 /* The zone under the pointer and the rectangle it stands for. The bar above the work area counts as the top edge. */
@@ -813,9 +814,9 @@ static int snap_zone(HWND hwnd, POINT pt, RECT *out)
     int zone = SNAP_NONE, midx, midy;
     if ((style & WS_CHILD) || !(style & WS_THICKFRAME) || cx <= 0 || cy <= 0 ||
         !SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) return SNAP_NONE;
-    if (pt.x <= wa.left + 1 || pt.x <= 1) zone = pt.y < wa.top + SNAP_CORNER ? SNAP_TOPLEFT : pt.y >= cy - SNAP_CORNER ? SNAP_BOTTOMLEFT : SNAP_LEFT;
-    else if (pt.x >= wa.right - 2 || pt.x >= cx - 2) zone = pt.y < wa.top + SNAP_CORNER ? SNAP_TOPRIGHT : pt.y >= cy - SNAP_CORNER ? SNAP_BOTTOMRIGHT : SNAP_RIGHT;
-    else if (pt.y <= wa.top || pt.y <= 1) zone = (style & WS_MAXIMIZEBOX) ? SNAP_MAX : SNAP_NONE;
+    if (pt.x < wa.left + SNAP_EDGE || pt.x < SNAP_EDGE) zone = pt.y < wa.top + SNAP_CORNER ? SNAP_TOPLEFT : pt.y >= cy - SNAP_CORNER ? SNAP_BOTTOMLEFT : SNAP_LEFT;
+    else if (pt.x >= wa.right - SNAP_EDGE || pt.x >= cx - SNAP_EDGE) zone = pt.y < wa.top + SNAP_CORNER ? SNAP_TOPRIGHT : pt.y >= cy - SNAP_CORNER ? SNAP_BOTTOMRIGHT : SNAP_RIGHT;
+    else if (pt.y <= wa.top || pt.y < SNAP_EDGE) zone = (style & WS_MAXIMIZEBOX) ? SNAP_MAX : SNAP_NONE;
     if (zone == SNAP_NONE) return zone;
     *out = wa;
     midx = (wa.left + wa.right) / 2;
