@@ -916,7 +916,7 @@ static void move_size_loop(HWND hwnd, int hit)
     int done = 0;
     WPARAM edge = 0;
     HWND preview = 0;
-    RECT snap_rect;
+    RECT snap_rect = { 0, 0, 0, 0 };
     int zone = SNAP_NONE, torn = 0;
     {
         const DWORD mp = GetMessagePos();                              /* where the button went down, not where the pointer is now */
