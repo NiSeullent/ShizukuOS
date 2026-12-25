@@ -8,6 +8,9 @@
  * ahci_native's contract: callbacks return nonzero on success; up to four 512-byte sectors per command; the core polls
  * PxCI/PxTFD with now_us() as its deadline clock (the TSC here, so it also works with interrupts masked) and never
  * touches memory outside the one 4 KiB DMA block it was given. Each disk has its own core instance, DMA block and lock.
+ * Errors: the core closes a port after any failed command. The next request reopens it (checked against the disk's
+ * serial number and size); a failed read or write is retried once that way, a failed flush is only reported. After
+ * AHCI_REOPEN_LIMIT reopen attempts in a row have failed the disk is left alone.
  * Disks are opened with allow_write=1: blk_write() issues bounded WRITE DMA EXT and blk_flush() FLUSH CACHE EXT when
  * IDENTIFY advertises it (QEMU's disks do); without that command blk_flush() has nothing to issue and returns success
  * (the legacy FLUSH CACHE is not used). Optical drives and port multipliers are skipped.
@@ -20,6 +23,10 @@
 
 #define AHCI_MAX_CTRL 4
 #define AHCI_MAX_DISKS 16
+#define AHCI_REOPEN_LIMIT 3
+/* A disk in standby has to spin up first and a drive retrying a weak sector can take many seconds: the core's
+ * maximum, as Linux uses for disks. */
+#define AHCI_COMMAND_TIMEOUT_US 30000000u
 
 typedef struct {
     volatile uint32_t *abar;
@@ -33,7 +40,8 @@ typedef struct {
     ahci_hba_t *hba;
     uint64_t dma_pa;
     kmutex_t lock;                                  /* one command at a time: the core is not reentrant */
-    int ready;
+    unsigned port;
+    unsigned reopen_failures;                       /* in a row; AHCI_REOPEN_LIMIT ends the attempts */
     blk_dev_t dev;
 } ahci_disk_t;
 
@@ -98,18 +106,53 @@ static void log_failure(const ahci_disk_t *a, const char *what, uint64_t lba, un
             d->last_wait_reason, d->last_wait_elapsed_us, d->last_wait_polls, d->timeout_us);
 }
 
+static struct ahci_ops disk_ops(ahci_disk_t *a);
+
+static int open_disk(ahci_disk_t *a)
+{
+    struct ahci_config cfg = a->hba->cfg;
+    struct ahci_ops ops = disk_ops(a);
+    cfg.port = a->port;
+    return ahci_open_port(&a->disk, &ops, &cfg);
+}
+
+/* Called with the lock held: AHCI_OK when the port is usable, reopening it if an earlier error closed it. A port the
+ * core could not quiesce (AHCI_RETAINED) is never touched again. */
+static int usable(ahci_disk_t *a)
+{
+    int rc;
+    if (a->disk.state == AHCI_READY) return AHCI_OK;
+    if (a->disk.state == AHCI_RETAINED || a->reopen_failures >= AHCI_REOPEN_LIMIT) return AHCI_NO_DEVICE;
+    rc = open_disk(a);
+    if (rc == AHCI_OK && (a->disk.identity.sectors != a->dev.sectors ||
+                          memcmp(a->disk.identity.serial, a->dev.serial, sizeof a->dev.serial))) {
+        ahci_close(&a->disk);                       /* a different disk is in the bay now */
+        rc = AHCI_NO_DEVICE;
+    }
+    if (rc != AHCI_OK) {
+        ++a->reopen_failures;
+        kprintf("K64 ahci: %s: port %u cannot be reopened (%d), attempt %u of %u\n", a->dev.name, a->port, rc,
+                a->reopen_failures, AHCI_REOPEN_LIMIT);
+        return rc;
+    }
+    a->reopen_failures = 0;
+    kprintf("K64 ahci: %s: port %u reopened after an error\n", a->dev.name, a->port);
+    return AHCI_OK;
+}
+
 static int ahci_rw(ahci_disk_t *a, int write, uint64_t lba, unsigned count, uint8_t *b)
 {
-    int rc = AHCI_OK;
+    int rc = AHCI_OK, retried = 0;
     mutex_lock(&a->lock);
-    if (!a->ready) rc = AHCI_INVALID;
-    while (rc == AHCI_OK && count) {
+    while (count) {
         const unsigned n = count < AHCI_MAX_SECTORS ? count : AHCI_MAX_SECTORS;
+        if ((rc = usable(a)) != AHCI_OK) break;
         rc = write ? ahci_write_sectors(&a->disk, lba, n, b, (size_t)n * AHCI_SECTOR_BYTES)
                    : ahci_read_sectors(&a->disk, lba, n, b, (size_t)n * AHCI_SECTOR_BYTES);
         if (rc != AHCI_OK) {
             log_failure(a, write ? "write" : "read", lba, n, rc);
-            if (a->disk.state != AHCI_READY) a->ready = 0;    /* the core closed the port after an error */
+            /* the core closed the port: the same command once more (same data to the same LBA) */
+            if (a->disk.state != AHCI_READY && !retried++) continue;
             break;
         }
         lba += n;
@@ -127,38 +170,29 @@ static uint32_t flushes;
 static int ahci_flush_dev(blk_dev_t *d)
 {
     ahci_disk_t *a = d->priv;
-    int rc = AHCI_INVALID;
+    int rc;
     mutex_lock(&a->lock);
-    if (a->ready && !(a->disk.identity.features & AHCI_FEATURE_FLUSH_EXT)) rc = AHCI_OK;
-    else if (a->ready) {
+    rc = usable(a);
+    if (rc == AHCI_OK && (a->disk.identity.features & AHCI_FEATURE_FLUSH_EXT)) {
         rc = ahci_flush(&a->disk);
-        if (rc != AHCI_OK) {
-            log_failure(a, "FLUSH CACHE EXT", 0, 0, rc);
-            if (a->disk.state != AHCI_READY) a->ready = 0;
-        } else {
-            ++flushes;
-        }
+        if (rc != AHCI_OK) log_failure(a, "FLUSH CACHE EXT", 0, 0, rc);  /* not retried: cached data may be gone */
+        else ++flushes;
     }
     mutex_unlock(&a->lock);
     return rc == AHCI_OK ? 0 : -1;
 }
 uint32_t ahci_blk_flushes(void) { return flushes; }
 
-static struct ahci_ops disk_ops(ahci_disk_t *a);
-
 /* Opens port `port` of `h` as the next disk and registers it. */
 static void add_disk(ahci_hba_t *h, unsigned port)
 {
     ahci_disk_t *a = &disks[ndisk];
-    struct ahci_config cfg = h->cfg;
-    struct ahci_ops ops;
     int rc;
     memset(a, 0, sizeof *a);
     a->hba = h;
+    a->port = port;
     mutex_init(&a->lock);
-    ops = disk_ops(a);
-    cfg.port = port;
-    rc = ahci_open_port(&a->disk, &ops, &cfg);
+    rc = open_disk(a);
     if (rc != AHCI_OK) {
         kprintf("K64 ahci: %x:%x.%x port %u: %s (%d) is=%x tfd=%x serr=%x\n", h->pci.bus, h->pci.dev, h->pci.fn, port,
                 rc == AHCI_UNSUPPORTED ? "not a usable disk (optical drive, port multiplier or 4 KiB sectors)"
@@ -166,7 +200,6 @@ static void add_disk(ahci_hba_t *h, unsigned port)
                 rc, a->disk.last_is, a->disk.last_tfd, a->disk.last_serr);
         return;
     }
-    a->ready = 1;
     memcpy(a->dev.name, "ahci", 4);
     if (ndisk >= 10) { a->dev.name[4] = (char)('0' + ndisk / 10); a->dev.name[5] = (char)('0' + ndisk % 10); }
     else a->dev.name[4] = (char)('0' + ndisk);
@@ -228,7 +261,7 @@ static void add_controller(const pci_dev_t *d)
     h->cfg.pci_command = pci_cfg_read32(d, 4) & 0xffff;
     h->cfg.abar_bytes = h->abar_bytes;
     h->cfg.port = AHCI_AUTO_PORT;
-    h->cfg.command_timeout_us = 5000000;
+    h->cfg.command_timeout_us = AHCI_COMMAND_TIMEOUT_US;
     h->cfg.exclusive = 1;
     h->cfg.allow_write = 1;
     memset(&probe, 0, sizeof probe);
