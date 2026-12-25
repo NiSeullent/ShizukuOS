@@ -250,20 +250,24 @@ void ShzDrawTextPx(HDC dc, const WCHAR *s, RECT *rc, UINT fmt, int px)
         int pos = 0;
         y = rc->top;
         while (ok && pos < n && y < rc->bottom) {
-            int end = FitEnd(s, pos, n, avail, px), line_end, next, j;
+            int brk = pos, end, line_end, next, j;
+            while (brk < n && s[brk] != L'\n') ++brk;              /* a newline ends the line here */
             if (pos && lh > rc->bottom - y) break;                 /* no sliver of a further wrapped line */
+            if (brk == pos) { pos++; y += lh; continue; }          /* empty line */
+            end = FitEnd(s, pos, brk, avail, px);
             if (end < 0) { ok = FALSE; break; }
-            if (end >= n) { line_end = n; next = n; }
+            if (end >= brk) { line_end = brk; next = brk < n ? brk + 1 : n; }
             else if (s[end] == L' ') { line_end = end; next = end + 1; }          /* word ends exactly at the edge */
             else {
                 for (j = end - 1; j > pos && s[j] != L' '; --j) {}
                 if (j > pos) { line_end = j; next = j + 1; }                     /* break at last space that fits */
                 else {
-                    if (end == pos) end = UnitEnd(s, n, pos);                    /* glyph wider than line: at least one */
+                    if (end == pos) end = UnitEnd(s, brk, pos);                  /* glyph wider than line: at least one */
                     line_end = end; next = end;                                  /* mid-word */
                 }
             }
             if (next <= pos) break;                                              /* cannot advance: stop, never loop */
+            if (line_end > pos && s[line_end - 1] == L'\r') --line_end;
             ok = Line(dc, rc, y, s, pos, line_end, avail, fmt & ~DT_END_ELLIPSIS, fg, px);
             pos = next; y += lh;
         }

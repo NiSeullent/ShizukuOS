@@ -188,7 +188,7 @@ static void Paint(FB_VIEW *v,HDC dc) {
         r.top=260;r.bottom=310;
         if(v->ready) {WCHAR home[48];for(i=0;i<48;i++){home[i]=(unsigned char)v->setup.home[i];if(!home[i])break;}Text(dc,home,r,DT_WORDBREAK,theme->background_surface_dim_text);}
     }
-    r.left=48;r.right=client.right-48;r.top=client.bottom-(client.bottom<520?135:155);r.bottom=r.top+40;
+    r.left=48;r.right=client.right-48;r.top=client.bottom-(client.bottom<520?135:170);r.bottom=r.top+58;   /* two 28 px lines of hint */
     Text(dc,Words(v,L"계정 ID: 영문·숫자·_·-  |  암호: UTF-8 8–128바이트\n물리 키보드: US · 한글 IME 미제공",
                    L"Account ID: a–z, 0–9, _ and -  |  Password: 8–128 UTF-8 bytes\nPhysical keyboard: US · Korean IME unavailable"),r,DT_WORDBREAK,theme->background_surface_dim_text);
     r.top=client.bottom-112;r.bottom=client.bottom-74;
