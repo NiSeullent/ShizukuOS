@@ -19,6 +19,10 @@ _start:
     hlt
     jmp .halt
 
+section .data
+global arch_smap_on
+arch_smap_on: db 0                      ; hardening.c sets it once CR4.SMAP is on
+
 section .text
 extern isr_dispatch
 extern syscall_dispatch
@@ -85,6 +89,10 @@ isr_common:
     push r14
     push r15
     cld
+    cmp byte [rel arch_smap_on], 0      ; SMAP: an interrupt gate keeps ring 3's EFLAGS.AC
+    je .ac_clear
+    clac
+.ac_clear:
     mov r12, rsp                        ; saved frame survives calls/context switches
     mov rdi, [r12 + 136]                 ; interrupted RIP (struct regs)
     mov rsi, [r12 + 144]                 ; interrupted CS

@@ -1,0 +1,57 @@
+# Kernel64 잠금 규칙
+
+2026-12-25 기준 코드(`shizukudos/kernel64`)를 읽고 정리했다. 멀티코어 작업의 출발점이며, 아래 "현재 상태"는 `SOURCE` 등급이다.
+
+## 현재 상태
+
+- **스케줄러는 BSP 하나에서만 일반 스레드를 돌린다.** `mutex_lock`, `sem_wait`, `sem_post`는 `bsp_scheduler_owner()`를 `KASSERT`한다. AP에서 부르면 조용히 깨지지 않고 멈춘다.
+- **SMP에서 안전한 잠금은 두 곳이다.** 페이지·힙 할당자(`mem_lock.h`의 `shz_mem_lock_t`)와 실행 큐(`sched_cpu.h`의 ticket lock). 둘 다 `kcommon/pma_sync.h`의 ticket lock을 쓴다.
+- **나머지는 인터럽트 차단(`irq_save`)을 잠금으로 쓴다.** 44개 파일에 약 400곳이다. 한 코어에서만 상호 배제가 된다.
+
+`irq_save`가 많은 파일(`sched.c`는 실행 큐 ticket lock도 함께 쓴다):
+
+| 영역 | 파일(호출 수) |
+| --- | --- |
+| 보안·계정 | `sysk32_auth.c` 34, `sysk32_sec.c` 13 |
+| IPC | `npfs.c` 20, `ipc_proc.c` 20, `ipc_io.c` 14, `ipc_core.c` 13, `ipc_section.c` 8 |
+| NT 드라이버 호스트 | `ntdrv_ex.c` 28, `ntdrv_ke.c` 15 |
+| 프로세스·객체 | `sysk32_proc.c` 26, `proc.c` 11, `objects.c` 11 |
+| 스케줄러 | `sched.c` 24 |
+| 메모리 | `vad.c` 11 |
+| 장치·기타 | `subsys64.c` 16, `nvme.c` 15, `sysx.c` 9 |
+
+## 규칙
+
+1. **AP에서 실행할 수 있는 코드는 `irq_save`만으로 공유 상태를 보호하지 않는다.** `shz_mem_lock_t` 형태의 잠금(IRQ 차단 후 ticket lock)을 쓴다.
+2. **spinlock을 잡은 채 잠들거나, 콜백을 부르거나, 사용자 메모리를 접근하거나, 다른 subsystem의 할당자를 부르지 않는다.**
+3. **잠금은 데이터에 붙인다.** 전역 하나(big kernel lock)를 새로 만들지 않는다.
+4. **순서는 위에서 아래로만 잡는다.** 거꾸로 필요하면 위 잠금을 풀고 다시 잡는다.
+
+   | 단계 | 잠금 | 종류 |
+   | --- | --- | --- |
+   | 1 | subsystem mutex(`authority_lock`, gfx, 파일시스템 mount 등) | 잠들 수 있음 |
+   | 2 | 객체·IPC 큐별 spinlock | 잠들 수 없음 |
+   | 3 | 주소 공간(프로세스별 VAD·페이지 테이블) | 잠들 수 없음 |
+   | 4 | 실행 큐 ticket lock | 잠들 수 없음 |
+   | 5 | 힙, 페이지 할당자(서로 중첩하지 않음) | 잠들 수 없음 |
+
+   2·3단계 잠금은 아직 코드에 없다. 새로 만들 때 이 순서를 따른다.
+5. **페이지를 매핑 해제하거나 권한을 줄일 때는, 그 주소 공간이 다른 코어에서 돌 수 있게 된 뒤부터 TLB shootdown이 먼저 있어야 한다.** 기반 코드는 `cpu_tlb.c`에 있고 아직 일반 주소 공간에는 연결되지 않았다.
+6. **인터럽트 차단 구간은 짧게 둔다.** 길이가 입력에 비례하는 일(복사, 탐색)은 구간을 나눈다.
+
+## 전환 순서
+
+AP가 일반 스레드를 받기 전에 필요한 것부터다.
+
+1. per-CPU `current`와 idle 스레드, 그리고 `mutex`·`sem`의 SMP 구현.
+2. 주소 공간 잠금(`vad.c`, `copy_from_user`·`copy_to_user`)과 TLB shootdown 연결.
+3. 객체 관리자(`objects.c`)와 IPC(`ipc_*.c`, `npfs.c`).
+4. 프로세스 생성·종료(`proc.c`, `ldr.c`).
+5. 장치와 그래픽. 그 전까지는 관련 스레드를 BSP에 고정한다.
+
+각 단계는 4코어 QEMU 부팅 시험(`shz.smp=dispatch`)과 해당 subsystem의 동시 접근 시험을 함께 추가해야 끝난 것으로 본다.
+
+## 커널 보호 장치 (참고)
+
+- 사용자 메모리는 `copy_from_user`·`copy_to_user`로만 접근한다. SMAP이 켜진 CPU에서는 직접 접근이 `#PF`로 멈춘다.
+- 커널 text는 두 매핑 모두 읽기 전용이고, 커널 데이터는 실행할 수 없다. 코드를 고쳐 쓰는 기능은 별도 창(예: NT 드라이버 창)에 만든다.
