@@ -49,11 +49,18 @@ uint32_t pci_cfg_read32(const pci_dev_t *d, unsigned off)
     const struct fn *f = lookup(bdf(d->bus, d->dev, d->fn));
     return f ? get32(f, off & 0xfc) : 0xffffffffu;
 }
+static unsigned decoding_writes;        /* all-ones written to a BAR while the function still decoded */
 void pci_cfg_write32(const pci_dev_t *d, unsigned off, uint32_t v)
 {
     struct fn *f = lookup(bdf(d->bus, d->dev, d->fn));
     if (!f) return;
     off &= 0xfc;
+    if (off >= 0x10 && off < 0x28) {                    /* a BAR: hardwired low bits, size by write-ones */
+        const unsigned i = (off - 0x10) / 4;
+        const uint32_t low = get32(f, off) & ~f->bar_mask[i];
+        if (v == 0xffffffffu && (get32(f, 4) & 3)) ++decoding_writes;
+        v = (v & f->bar_mask[i]) | low;
+    }
     put32(f, off, v);
 }
 
@@ -126,6 +133,29 @@ static void test_enable(void)
     CHECK(command(0, 1, 2) == 0x406 && !(command(0, 1, 2) & 1), "other command bits kept, I/O not enabled unasked");
 }
 
+static void test_bar(void)
+{
+    pci_dev_t nvme = { .bus = 1 };
+    struct fn *f;
+    uint64_t size, base;
+    int io = -1;
+    machine();
+    pci_rescan();
+    f = lookup(bdf(1, 0, 0));
+    put32(f, 4, 6);
+    put32(f, 0x10, 0x00000004); f->bar_mask[0] = 0xffffc000u;   /* 64-bit memory BAR, 16 KiB, above 4 GiB */
+    put32(f, 0x14, 0x00000040); f->bar_mask[1] = 0xffffffffu;
+    put32(f, 0x24, 0xfebf0000); f->bar_mask[5] = 0xffffe000u;   /* 32-bit memory BAR, 8 KiB */
+    decoding_writes = 0;
+    base = pci_bar(&nvme, 0, &size, &io);
+    CHECK(base == 0x4000000000ull && size == 0x4000 && io == 0, "64-bit BAR above 4 GiB: base and size");
+    base = pci_bar(&nvme, 5, &size, &io);
+    CHECK(base == 0xfebf0000u && size == 0x2000, "32-bit BAR: base and size");
+    CHECK(!decoding_writes, "BARs are sized with memory and I/O decoding off");
+    CHECK(command(1, 0, 0) == 6 && get32(f, 0x10) == 4 && get32(f, 0x14) == 0x40 && get32(f, 0x24) == 0xfebf0000u,
+          "command register and BARs are restored");
+}
+
 static void test_empty(void)
 {
     pci_dev_t all[4];
@@ -138,6 +168,7 @@ int main(void)
 {
     test_walk();
     test_enable();
+    test_bar();
     test_empty();
     printf("test_pci_walk: %u checks, %u failed\n", checks, failures);
     return failures ? 1 : 0;

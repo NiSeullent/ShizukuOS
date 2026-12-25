@@ -100,26 +100,42 @@ int pci_find(uint16_t vendor, uint16_t device, pci_dev_t *out)
     return -1;
 }
 
+#ifdef PCI_HOST_TEST
+#define PCI_IRQ_OFF() 0u                                /* user mode: no interrupt flag to clear */
+#define PCI_IRQ_BACK(f) ((void)(f))
+#else
+#define PCI_IRQ_OFF() irq_save()
+#define PCI_IRQ_BACK(f) irq_restore(f)
+#endif
+
 uint64_t pci_bar(const pci_dev_t *d, unsigned idx, uint64_t *size, int *is_io)
 {
     const unsigned off = 0x10 + idx * 4;
     const uint32_t orig = pci_cfg_read32(d, off);
     uint32_t probe, hi_orig = 0, hi_probe = 0;
-    uint64_t base, mask;
+    uint64_t base, mask, f;
+    uint32_t cmd;
     const int io = orig & 1, mem64 = !io && ((orig >> 1) & 3) == 2;
     if (is_io) *is_io = io;
+    /* While a BAR holds all ones the function decodes whatever address that is; with real RAM and devices mapped
+     * there, decoding must be off (and nothing may touch the device) until the address is back. */
+    f = PCI_IRQ_OFF();
+    cmd = pci_cfg_read32(d, 4) & 0xffffu;
+    if (cmd & 3) pci_cfg_write32(d, 4, cmd & ~3u);
     pci_cfg_write32(d, off, 0xffffffffu);
     probe = pci_cfg_read32(d, off);
     pci_cfg_write32(d, off, orig);
-    if (!probe || probe == 0xffffffffu) {
-        if (size) *size = 0;
-        return 0;
-    }
     if (mem64) {
         hi_orig = pci_cfg_read32(d, off + 4);
         pci_cfg_write32(d, off + 4, 0xffffffffu);
         hi_probe = pci_cfg_read32(d, off + 4);
         pci_cfg_write32(d, off + 4, hi_orig);
+    }
+    if (cmd & 3) pci_cfg_write32(d, 4, cmd);
+    PCI_IRQ_BACK(f);
+    if (!probe || probe == 0xffffffffu) {
+        if (size) *size = 0;
+        return 0;
     }
     if (io) {
         base = orig & ~3u;
