@@ -180,6 +180,8 @@ int  ShzThemeStateApply(SHZ_THEME_STATE *st, int id, const char *buf, size_t len
 
 /* process-wide state used by the shell (single UI thread) */
 SHZ_THEME_STATE *ShzThemeGlobal(void);
+void ShzThemeDarken(SHZ_THEME *t);                    /* replace every colour role with the dark palette */
+void ShzThemeSetDark(int on);                         /* themes published from now on are darkened (or not) */
 const SHZ_THEME *ShzThemeCurrent(void);              /* NULL until a theme has been published */
 uint32_t ShzThemeGeneration(void);
 int      ShzThemeCurrentId(void);

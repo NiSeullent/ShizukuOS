@@ -200,6 +200,8 @@ typedef struct {
 #define SHZ_POS_ZORDER 4u
 #define SHZ_POS_SHOWN 8u
 #define SHZ_POS_HIDDEN 0x10u
+/* private SetWindowPos flag: resizing keeps the maximised/minimised state (user32 fitting a maximised window to the work area) */
+#define SHZ_SWP_KEEPSTATE 0x80000000u
 
 /* NtUserShowWindow */
 typedef struct {
@@ -411,6 +413,9 @@ enum {
                                            into bits (w x h 0x00RRGGBB, stride); w, h out = what was drawn */
     SHZ_WOP_SET_AFFINITY,               /* alpha = WDA_* value */
     SHZ_WOP_GET_AFFINITY,
+    SHZ_WOP_SET_APPEARANCE,             /* flags = SHZ_LOOK_* (shzdesign.h); no window. Only the shell's process, once a
+                                           shell window exists. Repaints and recomposes the whole desktop */
+    SHZ_WOP_GET_APPEARANCE,             /* -> flags; no window */
 };
 typedef struct {
     uint32_t op, flags;

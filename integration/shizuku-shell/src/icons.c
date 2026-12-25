@@ -61,7 +61,11 @@ static void Gear(PEN *p, float cx, float cy, float r, uint32_t c)
 }
 
 /* Flat rounded square that carries a white pictogram. */
-static void Tile(PEN *p, uint32_t c) { Flat(p, 5, 5, 54, 54, 13, c); }
+static void Tile(PEN *p, uint32_t c)
+{
+    if ((c & 0xc0c0c0u) == 0) Flat(p, 3.5f, 3.5f, 57, 57, 14.5f, 0x5a5a60);   /* near-black tiles keep an edge on a dark dock */
+    Flat(p, 5, 5, 54, 54, 13, c);
+}
 
 static void Page(PEN *p, uint32_t accent)
 {
@@ -146,6 +150,12 @@ static void Draw(PEN *p, int kind, uint32_t accent)
     case SHZ_ICON_FIND:                                  /* single colour, for bars and input fields */
         Ring(p, 27, 27, 19, 7, accent);
         Stroke(p, 40, 40, 55, 55, 8, accent, 255);
+        break;
+    case SHZ_ICON_CONTROLS:                              /* single colour, for the menu bar: two sliders */
+        Stroke(p, 10, 22, 54, 22, 7, accent, 255);
+        Dot(p, 24, 22, 10, accent, 255);
+        Stroke(p, 10, 44, 54, 44, 7, accent, 255);
+        Dot(p, 41, 44, 10, accent, 255);
         break;
     case SHZ_ICON_SEARCH:
         Tile(p, 0x5e5ce6);

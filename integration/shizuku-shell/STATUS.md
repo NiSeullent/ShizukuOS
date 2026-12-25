@@ -1,6 +1,23 @@
 # Status: SOURCE-ONLY candidate (not run in a guest, no OS qualification, not Windows 10 compatibility)
 
-## Flat menu-bar-and-dock desktop (2026-12-25) — HOST_TESTED preview, guest run of the shell not done
+## Window shadows, snapping, control centre and dark mode (2026-12-25) — GUEST_RUN under QEMU TCG, not run on hardware
+
+- Shared design tokens: `shizukudos/win64/include/shzdesign.h` (shadow, accent and dark palette values). The kernel
+  holds two appearance flags (dark frames, window shadows) that only the shell's process may set; both are off until
+  the shell sets them.
+- Windows-like snapping: drag a title bar to the left/right edge (half), a corner (quarter) or the top (maximise);
+  drag it away to get the old size back. A translucent preview shows the target.
+- Control centre (`src/center.c`, menu bar button or Win+A): dark mode, window shadows, Hangul input, show desktop,
+  settings, all apps. The look is remembered in `E:\SHZ\THEME` when an E: volume exists.
+- Dark mode covers shell surfaces, window frames, menus of the shell and apps built on `appkit.h`. `GetSysColor` is
+  unchanged, so classic Win32 programs stay light.
+- Guest run (QEMU TCG, `shz.desktop`): shadows, snap preview, left snap, tear-off, top-edge maximise, drag-off and
+  green-button restore, control centre and dark mode, driven by injected input and checked by screenshot. The boot
+  had no E: volume, so remembering the look across boots was not exercised.
+- Fixed here: a maximised window lost `WS_MAXIMIZE` when it was fitted to the work area, so it could not be restored.
+- Host checks: `tests/test_theme.c` 218/0 (ASan/UBSan), `shizukudos/tests/test_gfx_auth.py --host-only` PASS.
+
+## Flat menu-bar-and-dock desktop (2026-12-25) — GUEST_RUN under QEMU TCG, not run on hardware
 
 - New theme key `taskbar.style` = `bar` | `dock`. Slade uses `dock` with a flat light palette; Flute and Jade keep
   the bar. `src/dock.c`: a 28 px menu bar (`ShizukuMenuBar`: system menu, active window name, file/go/window menus,
@@ -10,6 +27,14 @@
 - Window frames (28 px caption, three round buttons at the left, 9 px rounded corners) are drawn by
   `shizukudos/kernel64/gfx_wm.c`; hit testing and buttons are in `shizukudos/win64/dlls/user32`. The Wine preview
   draws Wine's own frames, so it shows none of this.
+- Guest run (QEMU TCG, Kernel64 `shz.desktop`, on a local merge of this branch with the kernel and apps branches):
+  desktop, menu bar, dock, file window, maximize into the work area, close with the unsaved-changes prompt, calendar,
+  app list, Hangul typing in the editor and starting the calculator were driven by injected PS/2 input and checked by
+  screenshot. After the pull requests were merged, a clean build of `main` (3bd779e) booted to the same desktop and
+  opened the file window.
+- `tests/run_k64_gui.py` on that merge: frames match the host model pixel for pixel outside the title text. The
+  remaining failures are the same ones the merge shows without this change (caption/GDI text now uses Noto, not the
+  8x16 font the test expects, and the orphaned-window check).
 
 ## Desktop design and usability pass (2026-12-25) — HOST_TESTED preview, not run in a guest
 - Look: anti-aliased vector icons (`icons.c`, `raster.c`), procedural wallpaper for gradient mode (`art.c`), rounded

@@ -2,6 +2,7 @@
  * See winctl.h. Uses only documented user32 calls; failures leave windows where they are. */
 #include "shzcrt.h"
 #include "winctl.h"
+#include "center.h"
 #include "layout.h"
 #include "icons.h"
 #include "gfx.h"
@@ -83,6 +84,8 @@ void ShzSnapWindow(HWND hwnd, UINT vk)
     if (IsZoomed(hwnd) || IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
     if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0) || !GetWindowRect(hwnd, &r)) return;
     w = (wa.right - wa.left) / 2;
+    if (!GetPropW(hwnd, L"ShzSnapSize"))               /* user32 restores this size when the window is dragged away */
+        SetPropW(hwnd, L"ShzSnapSize", (HANDLE)(LONG_PTR)(DWORD)MAKELONG(r.right - r.left, r.bottom - r.top));
     if (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_THICKFRAME)
         SetWindowPos(hwnd, NULL, vk == VK_LEFT ? wa.left : wa.right - w, wa.top, w, wa.bottom - wa.top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
@@ -237,6 +240,7 @@ void ShzSwitcherStep(BOOL backwards)
     }
     ShzStartMenuClose();
     ShzPopupClose();
+    ShzCenterClose();
     g_nlist = 0;
     EnumWindows(Collect, 0);
     if (!g_nlist) return;
