@@ -669,6 +669,32 @@ static void firmware_link_states(void)
     no_leaks(&m);
 }
 
+static void several_ports(void)
+{
+    struct model m;struct ahci_device a={0},b={0},scratch={0};struct ahci_ops ops;struct ahci_config cfg=config();
+    const uint32_t five=P+5u*0x80u,two=P+2u*0x80u;uint8_t output[512];uint32_t linked=0;
+    reset(&m);ops=callbacks(&m);m.regs[0]|=5;m.regs[12/4]=(1u<<0)|(1u<<2)|(1u<<5);
+    m.regs[(five+SSTS)/4]=0x123;m.regs[(five+SIG)/4]=0x101;m.regs[(five+TFD)/4]=0x50;
+    m.regs[(five+CMD)/4]=0xc011;m.regs[(two+PIE)/4]=UINT32_MAX;
+    CHECK(ahci_takeover(&scratch,&ops,&cfg,&linked)==AHCI_OK && linked==((1u<<0)|(1u<<5)));
+    CHECK(!(m.regs[(five+CMD)/4]&0xc011u) && !m.regs[(two+PIE)/4] && !m.allocations && !m.commands);
+    CHECK(scratch.state==AHCI_CLOSED && ahci_close(&scratch)==AHCI_OK);
+    /* Opening one port leaves another owner's running engine alone. */
+    m.regs[(five+CMD)/4]=0xc011;cfg.port=0;
+    CHECK(ahci_open_port(&a,&ops,&cfg)==AHCI_OK && a.port==0 && ahci_read_sector(&a,1,output,512)==0);
+    CHECK(m.regs[(five+CMD)/4]==0xc011u && ahci_close(&a)==0);no_leaks(&m);
+    m.regs[(five+CMD)/4]=0;m.selected_base=five;cfg.port=5;
+    CHECK(ahci_open_port(&b,&ops,&cfg)==AHCI_OK && b.port==5 && ahci_read_sector(&b,2,output,512)==0);
+    CHECK(output[9]==pattern(2,9) && ahci_close(&b)==0);no_leaks(&m);
+    cfg.port=2;CHECK(ahci_open_port(&a,&ops,&cfg)==AHCI_NO_DEVICE);no_leaks(&m);  /* implemented, empty */
+    cfg.port=3;CHECK(ahci_open_port(&a,&ops,&cfg)==AHCI_NO_DEVICE);no_leaks(&m);  /* not implemented */
+    cfg.port=AHCI_AUTO_PORT;CHECK(ahci_open_port(&a,&ops,&cfg)==AHCI_INVALID);
+    CHECK(ahci_takeover(&scratch,&ops,&cfg,NULL)==AHCI_INVALID);
+    reset(&m);memset(&a,0,sizeof(a));ops=callbacks(&m);cfg=config();cfg.port=0;
+    m.regs[(P+SIG)/4]=0xeb140101u;                                  /* an optical drive */
+    CHECK(ahci_open_port(&a,&ops,&cfg)==AHCI_UNSUPPORTED && !m.commands);no_leaks(&m);
+}
+
 int main(void)
 {
     actual_identify_serial();
@@ -680,6 +706,7 @@ int main(void)
     batch_commands_and_clock();batch_errors_and_callback_failures();
     slow_completion();
     firmware_link_states();
+    several_ports();
     printf("PASS: AHCI native core %u assertions; no model DMA freed while active\n",assertions);
     return 0;
 }

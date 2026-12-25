@@ -29,6 +29,15 @@ int close_status = ahci_close(&device);
 /* AHCI_QUARANTINED means keep device, callbacks and DMA memory alive. */
 ```
 
+An HBA with several disks is opened in two steps. `ahci_takeover()` performs the
+controller half of open once (handoff, AHCI mode, stopping every port, link
+bring-up) and returns the bitmap of ports with a link. `ahci_open_port()` then
+starts exactly the configured port with its own `struct ahci_device` and DMA
+page and leaves the other ports untouched, so the instances are independent. The
+exclusive-ownership rule below then applies to the set of instances as a whole,
+and a port may be reopened with `ahci_open_port()` after its instance was closed.
+Kernel64 uses this to register every disk on up to four controllers.
+
 The caller owns the PCI function and the entire HBA exclusively. It must have
 finished firmware storage use, established an uncached MMIO mapping with the true
 ABAR size, enabled PCI memory decoding/bus mastering, and supplied the verified

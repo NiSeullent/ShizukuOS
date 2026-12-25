@@ -374,9 +374,10 @@ static int issue(struct ahci_device *a,uint8_t command,uint64_t lba,unsigned cou
     return get32(memory+4)==expect_bytes ? AHCI_OK : AHCI_DEVICE_ERROR;
 }
 
-int ahci_open(struct ahci_device *a,const struct ahci_ops *ops,const struct ahci_config *cfg)
+/* Validates the caller, reads the HBA's fixed registers. On success `a` is STARTING with nothing owned yet. */
+static int attach(struct ahci_device *a,const struct ahci_ops *ops,const struct ahci_config *cfg)
 {
-    uint32_t i,base,value,signature,count=0; uint64_t max_bus; int result;
+    uint32_t i,count=0; int result;
     struct ahci_ops callbacks; struct ahci_config config;
     if (!a || !ops || !cfg || (a->state!=AHCI_EMPTY && a->state!=AHCI_CLOSED) ||
         !ops->read32 || !ops->write32 || !ops->allocate || !ops->release ||
@@ -398,28 +399,27 @@ int ahci_open(struct ahci_device *a,const struct ahci_ops *ops,const struct ahci
         if (0x100u+(i+1u)*0x80u>a->abar_bytes) return fail(a,AHCI_INVALID);
     }
     if (count>(a->cap&31u)+1u) return fail(a,AHCI_INVALID);
-    if (cfg->port<32 && !(a->ports&(UINT32_C(1)<<cfg->port))) return fail(a,AHCI_NO_DEVICE);
-    if ((result=handoff(a))!=0) return fail(a,result);
-    for(i=0;i<32;++i) if(a->ports&(UINT32_C(1)<<i)) {
-        base=0x100u+i*0x80u;
-        if ((result=wr(a,base+PIE,0))!=0 || (result=stop_port(a,base))!=0)
-            return fail(a,result);
-    }
-    if ((result=link_up(a,cfg->port<32 ? UINT32_C(1)<<cfg->port : a->ports))!=0) return fail(a,result);
-    a->port=AHCI_AUTO_PORT;
-    for(i=0;i<32;++i) if((a->ports&(UINT32_C(1)<<i)) && (cfg->port==AHCI_AUTO_PORT || cfg->port==i)) {
-        base=0x100u+i*0x80u;
-        if ((result=rd(a,base+SSTS,&value))!=0 || (result=rd(a,base+SIG,&signature))!=0)
-            return fail(a,result);
-        /* A connected device may not have delivered its initial D2H signature
-         * while FRE was disabled. Select a candidate without assuming SIG is
-         * valid; final ATA confirmation follows owned FIS-buffer setup. */
-        if ((value&0xf0fu)==0x103u &&
-            (signature==0x00000101 || signature==0 || signature==UINT32_MAX)) {
-            a->port=i; break;
-        }
-    }
-    if(a->port==AHCI_AUTO_PORT) return fail(a,AHCI_NO_DEVICE);
+    return AHCI_OK;
+}
+static int quiet_port(struct ahci_device *a,uint32_t port)
+{
+    const uint32_t base=0x100u+port*0x80u; int result;
+    if ((result=wr(a,base+PIE,0))!=0) return result;
+    return stop_port(a,base);
+}
+/* Firmware handoff, then every implemented port stopped with its interrupts off. */
+static int seize(struct ahci_device *a)
+{
+    uint32_t i; int result;
+    if ((result=handoff(a))!=0) return result;
+    for(i=0;i<32;++i) if(a->ports&(UINT32_C(1)<<i)) if ((result=quiet_port(a,i))!=0) return result;
+    return AHCI_OK;
+}
+/* a->port is stopped and has a link: give it DMA memory, start its engine and identify the disk. */
+static int start_port(struct ahci_device *a)
+{
+    uint32_t value,signature; uint64_t max_bus; int result;
+    const struct ahci_ops *ops=&a->ops;
     a->port_base=0x100u+a->port*0x80u;
     if ((result=rd(a,a->port_base+CI,&value))!=0 || (result=rd(a,a->port_base+SACT,&signature))!=0)
         return fail(a,result);
@@ -460,6 +460,60 @@ int ahci_open(struct ahci_device *a,const struct ahci_ops *ops,const struct ahci
     if ((result=ahci_parse_identify((uint8_t *)a->dma.cpu+DATA_OFFSET,&a->identity))!=0)
         return fail(a,result);
     a->state=AHCI_READY; return AHCI_OK;
+}
+
+int ahci_open(struct ahci_device *a,const struct ahci_ops *ops,const struct ahci_config *cfg)
+{
+    uint32_t i,base,value,signature,wanted; int result;
+    if ((result=attach(a,ops,cfg))!=0) return result;
+    wanted=cfg->port;
+    if (wanted<32 && !(a->ports&(UINT32_C(1)<<wanted))) return fail(a,AHCI_NO_DEVICE);
+    if ((result=seize(a))!=0) return fail(a,result);
+    if ((result=link_up(a,wanted<32 ? UINT32_C(1)<<wanted : a->ports))!=0) return fail(a,result);
+    a->port=AHCI_AUTO_PORT;
+    for(i=0;i<32;++i) if((a->ports&(UINT32_C(1)<<i)) && (wanted==AHCI_AUTO_PORT || wanted==i)) {
+        base=0x100u+i*0x80u;
+        if ((result=rd(a,base+SSTS,&value))!=0 || (result=rd(a,base+SIG,&signature))!=0)
+            return fail(a,result);
+        /* A connected device may not have delivered its initial D2H signature
+         * while FRE was disabled. Select a candidate without assuming SIG is
+         * valid; final ATA confirmation follows owned FIS-buffer setup. */
+        if ((value&0xf0fu)==0x103u &&
+            (signature==0x00000101 || signature==0 || signature==UINT32_MAX)) {
+            a->port=i; break;
+        }
+    }
+    if(a->port==AHCI_AUTO_PORT) return fail(a,AHCI_NO_DEVICE);
+    return start_port(a);
+}
+
+int ahci_takeover(struct ahci_device *a,const struct ahci_ops *ops,const struct ahci_config *cfg,uint32_t *linked)
+{
+    uint32_t i,status,found=0; int result;
+    if (!linked) return AHCI_INVALID;
+    *linked=0;
+    if ((result=attach(a,ops,cfg))!=0) return result;
+    if ((result=seize(a))!=0 || (result=link_up(a,a->ports))!=0) return fail(a,result);
+    for(i=0;i<32;++i) if(a->ports&(UINT32_C(1)<<i)) {
+        if ((result=rd(a,0x100u+i*0x80u+SSTS,&status))!=0) return fail(a,result);
+        if ((status&0xf0fu)==0x103u) found|=UINT32_C(1)<<i;
+    }
+    a->state=AHCI_CLOSED;
+    *linked=found;
+    return AHCI_OK;
+}
+
+int ahci_open_port(struct ahci_device *a,const struct ahci_ops *ops,const struct ahci_config *cfg)
+{
+    uint32_t port; int result;
+    if (!cfg || cfg->port>=32) return AHCI_INVALID;
+    port=cfg->port;
+    if ((result=attach(a,ops,cfg))!=0) return result;
+    if (!(a->ports&(UINT32_C(1)<<port))) return fail(a,AHCI_NO_DEVICE);
+    a->ownership_acquired=1;
+    if ((result=quiet_port(a,port))!=0 || (result=link_up(a,UINT32_C(1)<<port))!=0) return fail(a,result);
+    a->port=port;
+    return start_port(a);
 }
 
 int ahci_read_sectors(struct ahci_device *a,uint64_t lba,unsigned count,void *out,size_t bytes)

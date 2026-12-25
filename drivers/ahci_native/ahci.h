@@ -74,6 +74,16 @@ struct ahci_device {
 /* Takes over the HBA after firmware is finished with it. Stops all implemented
  * ports; leaves nonselected ports stopped. Does not restore firmware state. */
 int ahci_open(struct ahci_device *, const struct ahci_ops *, const struct ahci_config *);
+/* For an HBA with several disks. ahci_takeover() does ahci_open()'s controller
+ * half (handoff, every port stopped, links brought up) and reports the ports
+ * with a link; `scratch` stays unopened and no DMA memory is allocated.
+ * cfg->port is ignored. ahci_open_port() then opens one port (cfg->port < 32)
+ * per struct ahci_device without touching the other ports' engines; it may also
+ * reopen a port whose device was closed after an error. The caller serialises
+ * takeover/open against each other; open devices are independent. */
+int ahci_takeover(struct ahci_device *scratch, const struct ahci_ops *, const struct ahci_config *,
+                  uint32_t *linked_ports);
+int ahci_open_port(struct ahci_device *, const struct ahci_ops *, const struct ahci_config *);
 /* Only one 512-byte sector is supported. Output changes only after completion. */
 int ahci_read_sector(struct ahci_device *, uint64_t lba, void *output, size_t bytes);
 /* One command, 1..4 consecutive sectors within the identified capacity. Output
