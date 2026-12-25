@@ -11,6 +11,11 @@
 #define NOTO_ASSET_PINS_H
 #define NOTO_PIN_LATIN_HEX "8b23d6341a12454e68e35c2c0917f0504104ded6aa3024d18e9d462da06fadd3"
 #define NOTO_PIN_KR_HEX    "6c6af05d3e4ac479f830647fef083fa7014731e5a4f1e825df38c511bc33c57b"
+/* Reproducible second pin set: unmodified upstream files at pinned commits (shizukudos/upstream/manifest.json:
+ * google/fonts NotoSans[wdth,wght].ttf and notofonts/noto-cjk Sans2.004 SubsetOTF/KR/NotoSansKR-Regular.otf), packed by
+ * win64/build.py at the same paths. Used when the exported package above is not what is installed. */
+#define NOTO_UPSTREAM_LATIN_HEX "bfb7bb691513f12e734dc346c03a03f784912432d7e3fa8e56efcf906fe86b3d"
+#define NOTO_UPSTREAM_KR_HEX    "69975a0ac8472717870aefeab0a4d52739308d90856b9955313b2ad5e0148d68"
 #define NOTO_PIN_LATIN_BYTES 635800u
 #define NOTO_PIN_KR_BYTES    1997428u
 #define NOTO_PIN_LATIN_PATH  L"C:\\SHZ\\FONTS\\NotoSans.ttf"

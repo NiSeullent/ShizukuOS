@@ -78,6 +78,11 @@ static NotoStatus noto_open_pinned(void *ctx, NotoProvider **out)
     a.latin_path = NOTO_PIN_LATIN_PATH; a.latin_face = NOTO_PIN_LATIN_FACE; a.latin_sha256 = lpin;
     a.kr_path = NOTO_PIN_KR_PATH; a.kr_face = NOTO_PIN_KR_FACE; a.kr_sha256 = kpin;
     a.cfg = &g_noto_cfg;
+    st = noto_win32_open(&a, out);
+    if (st != NOTO_E_HASH) return st;
+    /* the installed fonts are not the exported package: accept exactly the pinned upstream files instead */
+    if ((st = noto_pin_from_hex(NOTO_UPSTREAM_LATIN_HEX, lpin)) != NOTO_OK) return st;
+    if ((st = noto_pin_from_hex(NOTO_UPSTREAM_KR_HEX, kpin)) != NOTO_OK) return st;
     return noto_win32_open(&a, out);
 }
 

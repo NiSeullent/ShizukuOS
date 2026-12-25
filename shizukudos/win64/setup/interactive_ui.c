@@ -287,7 +287,7 @@ void setup_ui_finish(setup_result_t *result)
 /* Public five-screen flow in the existing SHZSETUP executable. The private
  * sealed-input compatibility entry above remains unchanged. */
 #include "ui_strings.h"
-#include "shz_text_diag.h"
+#include "setup_text.h"
 #define SIMPLE_DISKS 32u
 #define SIMPLE_LOG_BYTES (256u*1024u)
 #define SIMPLE_TIMER 71u
@@ -335,7 +335,7 @@ static void ascii(WCHAR *dst,unsigned cap,const char *src)
 static void fill(HDC dc,RECT r,COLORREF c)
 { HBRUSH b=CreateSolidBrush(c);if(b){FillRect(dc,&r,b);DeleteObject(b);} }
 static int measure(const WCHAR *s,int n,int px)
-{ SIZE z;if(!ShzTextMeasurePxExW(s,n,px,&z,0,0))return -1;return z.cx; }
+{ SIZE z;if(!setup_text_measure(s,n,px,&z))return -1;return z.cx; }
 /* Real proportional wrapping, clipped to the supplied body area. No bitmap
  * fallback is permitted, and UTF-16 pairs never split at a line boundary. */
 static int paragraph(HDC dc,RECT r,const WCHAR *s,int px,COLORREF color,int center)
@@ -354,7 +354,7 @@ static int paragraph(HDC dc,RECT r,const WCHAR *s,int px,COLORREF color,int cent
         }
         if(end==start)break;
         if(end<n&&s[end]!='\n'&&last_space>start){end=last_space;width=measure(s+start,end-start,px);}
-        ShzTextDrawPxW(dc,center?r.left+(r.right-r.left-width)/2:r.left,y,s+start,end-start,color,px);
+        setup_text_draw(dc,center?r.left+(r.right-r.left-width)/2:r.left,y,s+start,end-start,color,px);
         y+=line_h;start=end;if(start<n&&s[start]=='\n')++start;
         while(start<n&&s[start]==' ')++start;
     }
@@ -694,15 +694,15 @@ static LRESULT CALLBACK simple_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
 int setup_ui_run(const plat_t *p,const setup_ui_backend_t *backend,char *answer,size_t capacity,
                  const char *answer_path,const char *payload,setup_result_t *result)
 {
-    WNDCLASSEXW wc;MSG m;DWORD win32;int font_status,width,height,w,h,rc=1;HDC dc;
+    WNDCLASSEXW wc;MSG m;DWORD win32;int width,height,w,h,rc=1;HDC dc;
     if(!p||!answer||!capacity||!answer_path||!payload||!result)return -1;
     memset(&U,0,sizeof U);memset(result,0,sizeof *result);U.p=p;U.backend=backend;
     U.answer=answer;U.answer_cap=capacity;U.answer_path=answer_path;U.payload=payload;
     U.language=SETUP_LANGUAGE_KO;U.selected=SIMPLE_NONE;U.screen=SIMPLE_WELCOME;U.focus=4;
     U.log=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,SIMPLE_LOG_BYTES);if(!U.log)return -1;
     InitializeCriticalSection(&U.lock);simple_active=1;
-    if(!ShzTextFontInit(&win32,&font_status)){
-        printf("SHZ-SETUP Noto unavailable error=%u status=%d writes=0\n",(unsigned)win32,font_status);rc=-1;goto closed;
+    if(!setup_text_init(&win32)){
+        printf("SHZ-SETUP Noto unavailable error=%u writes=0\n",(unsigned)win32);rc=-1;goto closed;
     }
     width=GetSystemMetrics(SM_CXSCREEN);height=GetSystemMetrics(SM_CYSCREEN);
     if(width<640||height<480){rc=-1;goto closed;}
@@ -731,5 +731,5 @@ closed:
     }
     if(U.hwnd){KillTimer(U.hwnd,SIMPLE_TIMER);DestroyWindow(U.hwnd);}
     UnregisterClassW(L"ShizukuSetupWindow",U.module);simple_active=0;
-    DeleteCriticalSection(&U.lock);HeapFree(GetProcessHeap(),0,U.log);ShzTextFontShutdown();return rc;
+    DeleteCriticalSection(&U.lock);HeapFree(GetProcessHeap(),0,U.log);setup_text_shutdown();return rc;
 }
