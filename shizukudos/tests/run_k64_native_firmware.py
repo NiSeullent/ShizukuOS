@@ -27,13 +27,25 @@ def capture_sources():
     This inventory is checked against the builder's own inventory after loading,
     so a new builder dependency cannot silently escape the initial snapshot.
     """
+    # The same inventory as kbuild.source_hashes().
     directories = [SHZ / name for name in
-                   ("kernel32", "kernel64", "kcommon", "abi", "pma_bridge", "win64/include", "dead_screen")]
-    directories += [REPO / "shizukufs/v1/libsfs", REPO / "drivers/ahci_native"]
+                   ("kernel32", "kernel64", "accounts", "kcommon", "abi", "pma_bridge", "win64/include", "dead_screen",
+                    "boot_profile", "supervisor/loader", "supervisor/src", "supervisor/guest", "supervisor/native_win98",
+                    "uefi", "csmwrap/video")]
+    directories += [REPO / name for name in ("shizukufs/v1/libsfs", "drivers/ahci_native", "drivers/common",
+                                             "drivers/shz_laptop", "ntwin32/steam_socket")]
     paths = {p for directory in directories for p in directory.rglob("*")
              if p.is_file() and p.suffix in (".c", ".h", ".asm", ".ld")}
-    paths.update([SHZ / "kbuild.py", SHZ / "tools/shzlib.py", SHZ / "win64/pe_parse.c",
-                  SHZ / "supervisor/src/font8x8_basic.h", Path(__file__).resolve()])
+    paths.update(SHZ / "install" / name for name in
+                 ("native_release_admission.py", "native_release_policy.py", "native_payload_ingest.py",
+                  "private_installer_package.py", "native_capacity_profile.py", "private_installer_iso.py",
+                  "native_build_tool_custody.py"))
+    paths.update(SHZ / "win64/dlls/gdi32" / name for name in ("gdi_font.c", "gdi_font_data.c", "gdi_font.h"))
+    paths.update([SHZ / "kbuild.py", SHZ / "tools/shzlib.py", SHZ / "win64/pe_parse.c", SHZ / "win64/pe_parse.h",
+                  SHZ / "supervisor/src/font8x8_basic.h", SHZ / "supervisor/build.py",
+                  REPO / "tools/shizuku_se_media.py", REPO / "tools/shizuku_image_io.py",
+                  REPO / "tools/shizuku_se_drivers.py", REPO / "tools/build_shizuku_se_iso.py",
+                  Path(__file__).resolve()])
     return {str(p.relative_to(REPO)): p.read_bytes() for p in sorted(paths)}
 
 
@@ -141,9 +153,7 @@ def main():
                 result.check_returncode()
                 return result
             kbuild.run = logged
-            extra = [SHZ / "win64/pe_parse.c", kbuild.STUB_DIR / "standalone64.c",
-                     REPO / "drivers/ahci_native/ahci.c", *sorted((REPO / "shizukufs/v1/libsfs").glob("*.c")),
-                     *kbuild.dead_screen_sources()]
+            extra = [*kbuild.standalone64_extra_sources(), *kbuild.dead_screen_sources()]
             kernel = kbuild.build_kernel("kernel64s", "kernel64", kbuild.K64_FLAGS + ["-DSHZ_STANDALONE"],
                                         "elf64", "elf_x86_64", "KERNEL64S.BIN", extra_c=extra)
             stub = kbuild.build_standalone_stub()
