@@ -534,7 +534,6 @@ static EFI_STATUS csm_boot(EFI_HANDLE image, EFI_BOOT_SERVICES *bs, const bootin
  * is written, so the firmware proves nothing live (this loader, its stack, the firmware's
  * page tables) is there. Kernel64 owns guest-physical [0, ram_size), so ram_size is the end
  * of the run of memory usable after ExitBootServices that starts at 1 MiB. */
-<<<<<<< main
 #ifdef SHZ_PRIVATE_NATIVE_EFI_LOAD
 #define SHZ_PROFILE_STRING_RAW(v) #v
 #define SHZ_PROFILE_STRING(v) SHZ_PROFILE_STRING_RAW(v)
@@ -549,24 +548,6 @@ static const char g_private_native_profile[] __attribute__((used)) =
 #define K64_KERNEL_MAX ((uint64_t)SHZ_K64_KERNEL_FILE_MAX)   /* image file limit (3 MiB), as boot32.c */
 _Static_assert(K64_KERNEL_PA + K64_KERNEL_WINDOW == SHZ_K64_HEAP_GPA && K64_KERNEL_MAX <= K64_KERNEL_WINDOW &&
                !(K64_KERNEL_WINDOW & 0xfffull), "Kernel64 direct boot uses the memholes.h kernel window");
-||||||| base
-#define K64_KERNEL_PA 0x100000ull
-#define K64_KERNEL_WINDOW 0x200000ull           /* zeroed [1 MiB, 3 MiB): image + bss, as boot32.c */
-#define K64_KERNEL_MAX 0x100000ull              /* image file limit, as boot32.c */
-=======
-#ifdef SHZ_PRIVATE_NATIVE_EFI_LOAD
-#define SHZ_PROFILE_STRING_RAW(v) #v
-#define SHZ_PROFILE_STRING(v) SHZ_PROFILE_STRING_RAW(v)
-static const char g_private_native_profile[] __attribute__((used)) =
-    "SHZ-PRIVATE-NATIVE-LOAD:v1:"
-    SHZ_PROFILE_STRING(SHZ_PRIVATE_NATIVE_SOURCE_BYTES) ":"
-    SHZ_PROFILE_STRING(SHZ_PRIVATE_NATIVE_ARCHIVE_BYTES) ":"
-    SHZ_PROFILE_STRING(SHZ_PRIVATE_NATIVE_RAM_BYTES);
-#endif
-#define K64_KERNEL_PA 0x100000ull
-#define K64_KERNEL_WINDOW 0x200000ull           /* zeroed [1 MiB, 3 MiB): image + bss, as boot32.c */
-#define K64_KERNEL_MAX 0x140000ull              /* file-only 1.25 MiB; unchanged image+BSS/heap boundary */
->>>>>>> pub
 #define K64_INITRD_PA 0x2000000ull
 #define K64_INITRD_MAX SHZ_NATIVE_ARCHIVE_DEFAULT_BYTES
 #define K64_LOW_PA 0x1000ull
@@ -1082,15 +1063,6 @@ static EFI_STATUS k64_prepare(EFI_HANDLE image, EFI_BOOT_SERVICES *bs)
         bi->cmdline[i] = g_k64.cmdline[i];
     bi->cmdline[i] = 0;
     bi->cmdline_size = (uint32_t)i;
-<<<<<<< main
-    if(g_storage_known) {
-        bi->storage.magic=SHZ_STORAGE_MAGIC;bi->storage.version=SHZ_STORAGE_VERSION;
-        bi->storage.size=sizeof bi->storage;bi->storage.flags=SHZ_STORAGE_ARCHIVE_READ;
-        bi->storage.boot=g_storage_observation.whole;bi->storage.archive=g_storage_observation.whole;
-        bi->storage.archive_gpa=bi->initrd_gpa;bi->storage.archive_size=bi->initrd_size;
-    }
-||||||| base
-=======
     for (i = 0; i < sizeof bi->install; ++i)   /* all zero unless verified above; bi->size covers it */
         ((volatile uint8_t *)&bi->install)[i] = ((const uint8_t *)&g_k64.install)[i];
     if(g_storage_known) {
@@ -1099,7 +1071,6 @@ static EFI_STATUS k64_prepare(EFI_HANDLE image, EFI_BOOT_SERVICES *bs)
         bi->storage.boot=g_storage_observation.whole;bi->storage.archive=g_storage_observation.whole;
         bi->storage.archive_gpa=bi->initrd_gpa;bi->storage.archive_size=bi->initrd_size;
     }
->>>>>>> pub
     if (!EFI_ERROR(bs->locate_protocol(&gop_guid, 0, (void **)&gop)) && gop) {
         status = sd_gop_select(bs, gop, &fb, &gop_selection);
         if (EFI_ERROR(status)) {
@@ -1486,15 +1457,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         static const struct { const char *name; uint64_t max; } wanted[] = {
             {"KERNEL32.BIN", 8ull << 20}, {"KERNEL64.BIN", 16ull << 20}, {"WIN64.IMG", 64ull << 20}, {"SEABIOS.BIN", W98_ROM_BYTES},
             {"VGACFG.BIN",sizeof(w98_vga_config_t)}, {"VGAROM.BIN",W98_VGA_ROM_BYTES},
-<<<<<<< main
-            {"W98PERS.BIN",sizeof(w98_persist_config_t)}, {"W98INPT.BIN",sizeof(w98_input_policy_t)}};
-||||||| base
-            {"W98PERS.BIN",sizeof(w98_persist_config_t)}};
-=======
-            {"W98PERS.BIN",sizeof(w98_persist_config_t)},
+            {"W98PERS.BIN",sizeof(w98_persist_config_t)}, {"W98INPT.BIN",sizeof(w98_input_policy_t)},
             /* Installed-target manifest; absent keeps the historical unattested route. */
             {"SHZBOOT.MAN", 4096}};
->>>>>>> pub
         size_t w, slot = 0;
         for (w = 0; w < sizeof wanted / sizeof wanted[0]; ++w) {
             uint64_t base = 0, size = 0;
@@ -1504,7 +1469,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
             if (w == 6 && !g_policy.win98_persistence) continue;
             if (w == 7 && !g_policy.win98_input) continue;
             status = load_file(image, bs, wanted[w].name, &base, &size, wanted[w].max);
-            if (status == EFI_NOT_FOUND && ((w < 4 && (w != 3 || !native_win98)) || w == 7))
+            if (status == EFI_NOT_FOUND && ((w < 4 && (w != 3 || !native_win98)) || w == 7 || w == 8))   /* 8: SHZBOOT.MAN */
                 continue;
             if (EFI_ERROR(status)) {
                 say("REFUSED: cannot read guest kernel image ");

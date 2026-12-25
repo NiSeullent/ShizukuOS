@@ -5,6 +5,7 @@
 This reads public certificates and validates their ordinary host chain. It changes
 neither host trust nor TLS policy. Guest verification must still run separately.
 """
+import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -12,6 +13,7 @@ import re
 import ssl
 import struct
 import subprocess
+import sys
 import tempfile
 
 FIXTURES = Path(__file__).resolve().parents[1] / "tests/fixtures/public-trust"
@@ -59,11 +61,19 @@ def load_fixtures(directory=FIXTURES):
         (work / "ca.pem").write_bytes(data["ca-bundle.pem"])
         (work / "leaf.pem").write_bytes(data["server-0.pem"])
         (work / "support.pem").write_bytes(data["server-1.pem"] + data["server-2.pem"])
-        check = subprocess.run(["openssl", "verify", "-no-CApath", "-no-CAstore", "-CAfile", str(work / "ca.pem"),
-                                "-untrusted", str(work / "support.pem"), "-verify_hostname", manifest["server_hostname"],
-                                str(work / "leaf.pem")], capture_output=True, text=True, timeout=30)
+        command = ["openssl", "verify", "-no-CApath", "-no-CAstore", "-CAfile", str(work / "ca.pem"),
+                   "-untrusted", str(work / "support.pem"), "-verify_hostname", manifest["server_hostname"]]
+        # The pinned chain is a snapshot: signatures, anchors and hostname are checked as of its capture time, so an
+        # expired leaf does not stop a clean checkout from building. Whether it is still valid today is recorded below.
+        captured = int(datetime.datetime.fromisoformat(manifest["captured_utc"]).timestamp())
+        check = subprocess.run(command + ["-attime", str(captured), str(work / "leaf.pem")],
+                               capture_output=True, text=True, timeout=30)
         if check.returncode:
-            raise ValueError("captured public chain failed ordinary verification; refresh expired inputs: " + check.stderr)
+            raise ValueError("captured public chain failed ordinary verification; refresh the inputs: " + check.stderr)
+        current = subprocess.run(command + [str(work / "leaf.pem")], capture_output=True, text=True, timeout=30)
+        if current.returncode:
+            print("warning: the pinned public server chain no longer verifies at the current time; guest TLS checks "
+                  "that use it need refreshed inputs", file=sys.stderr)
     if (directory / "manifest.json").read_bytes() != manifest_bytes or any((directory / name).read_bytes() != value for name, value in data.items()):
         raise ValueError("public certificate inputs changed during packaging")
     roots = b"SHZCA001" + struct.pack("<II", 1, len(anchors))
@@ -71,7 +81,8 @@ def load_fixtures(directory=FIXTURES):
     files = [("\\SHZ\\CERTS\\ROOTS.BIN", roots)]
     files += [(f"\\SHZ\\CERTS\\SERVER{i}.CER", item) for i, item in enumerate(server)]
     receipt = {"manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(), "public_anchor_count": len(anchors),
-               "captured_utc": manifest["captured_utc"], "host_chain_verified": True, "guest_chain_verified": False,
+               "captured_utc": manifest["captured_utc"], "host_chain_verified": True, "host_chain_verified_at": manifest["captured_utc"],
+               "host_chain_current": current.returncode == 0, "guest_chain_verified": False,
                "host_trust_modified": False, "tls_verification_disabled": False,
                "files": {name: {"bytes": len(value), "sha256": hashlib.sha256(value).hexdigest()} for name, value in files}}
     return files, receipt
