@@ -1,4 +1,4 @@
-# m98.nyase.kr public route and HTML preservation
+# m98.just-is-quote.my public route and HTML preservation
 
 The user's2026-10-01 direction is to serve the existing hostname on this server
 and change only scoped Nginx routing/response behavior. No Cloudflare account,
@@ -8,7 +8,7 @@ DNS record, other virtual host or client-global configuration was changed.
 
 The running master is PID116330, binary `/srv/opt/nginx/sbin/nginx`, config
 `/srv/conf.d/nginx/nginx.conf`. Active `nginx -T` and listen inspection confirm
-that this master serves port80/443 and includes the exact `m98.nyase.kr` virtual
+that this master serves port80/443 and includes the exact `m98.just-is-quote.my` virtual
 host plus `/srv/m98/nginx/locations.conf`. The exact hostname selects the static
 vhost, ahead of wildcard names. Origin `/` uses `/srv/m98/current/site/index.html`;
 `/vnc.html` and `/vnc_lite.html` redirect to `/`. `/legacy-console/` is an explicit

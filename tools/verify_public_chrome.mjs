@@ -11,7 +11,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve,dirname,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-const ORIGIN='https://m98.nyase.kr', MAX_ISO=512*1024*1024, HTML_LIMIT=2*1024*1024;
+const ORIGIN='https://m98.just-is-quote.my', MAX_ISO=512*1024*1024, HTML_LIMIT=2*1024*1024;
 const require=(ok,why)=>{if(!ok)throw new Error(why);};
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
@@ -20,7 +20,7 @@ let interruption=null;
 export function publicURL(value) {
   require(typeof value==='string'&&!/[\x00-\x20\x7f\\]/.test(value),'unsafe public URL');
   require(!/%(?![a-fA-F0-9]{2})/.test(value),'invalid URL escape');
-  const raw=value.startsWith('/')?value:value.replace(/^https:\/\/m98\.nyase\.kr/,'');
+  const raw=value.startsWith('/')?value:value.replace(/^https:\/\/m98\.just-is-quote\.my/,'');
   const decoded=decodeURIComponent(raw);
   require(decoded.startsWith('/')&&!decoded.startsWith('//')&&!/[\x00-\x20\x7f\\?#]/.test(decoded)&&!decoded.split('/').some(x=>x==='.'||x==='..'),'unsafe public path');
   const u=new URL(value,ORIGIN);
@@ -174,8 +174,8 @@ export async function cleanupOwned({cdp,chrome,xvfb,work}) {
   return {private_profile_and_ISO_removed:errors.length===0,...(errors.length?{cleanup_error:errors.join('; ')}:{})};
 }
 async function normalDNS() {
-  const hosts=await fs.readFile('/etc/hosts','utf8');for(const row of hosts.split('\n'))require(!row.split('#')[0].trim().split(/\s+/).slice(1).some(x=>x.toLowerCase().replace(/\.$/,'')==='m98.nyase.kr'),'target hosts override forbidden');
-  const addresses=(await lookup('m98.nyase.kr',{all:true})).map(x=>x.address);
+  const hosts=await fs.readFile('/etc/hosts','utf8');for(const row of hosts.split('\n'))require(!row.split('#')[0].trim().split(/\s+/).slice(1).some(x=>x.toLowerCase().replace(/\.$/,'')==='m98.just-is-quote.my'),'target hosts override forbidden');
+  const addresses=(await lookup('m98.just-is-quote.my',{all:true})).map(x=>x.address);
   require(addresses.length>0&&addresses.every(isPublicAddress), 'public global-unicast DNS address required');
   return addresses;
 }

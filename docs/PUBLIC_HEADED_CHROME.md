@@ -13,7 +13,7 @@ node --test tools/tests/test_public_chrome.mjs
 node tools/verify_public_chrome.mjs --out /new/evidence --chrome /installed/google-chrome --xvfb /installed/Xvfb
 ```
 
-Supply `--iso-path`, `--iso-sha256` and `--iso-bytes` together for an ISO of at most 512 MiB, matching the public publisher limit. Output must be new. Public URLs are limited to canonical HTTPS paths on m98.nyase.kr. An actual 284,164,096-byte sparse synthetic ISO control exercises full file hashing and PVD validation above the old 256 MiB limit; it is not a shipped ISO or boot proof.
+Supply `--iso-path`, `--iso-sha256` and `--iso-bytes` together for an ISO of at most 512 MiB, matching the public publisher limit. Output must be new. Public URLs are limited to canonical HTTPS paths on m98.just-is-quote.my. An actual 284,164,096-byte sparse synthetic ISO control exercises full file hashing and PVD validation above the old 256 MiB limit; it is not a shipped ISO or boot proof.
 
 Protocol semantics were checked against the [official Browser protocol](https://chromedevtools.github.io/devtools-protocol/tot/Browser/) and [upstream protocol JSON](https://github.com/ChromeDevTools/devtools-protocol/blob/master/json/browser_protocol.json). `allowAndName` names downloads by their GUID; a completed event alone does not guarantee that its file exists, so actual file verification is required. The [Node built-in WebSocket](https://nodejs.org/api/globals.html#class-websocket) avoids a package dependency.
 

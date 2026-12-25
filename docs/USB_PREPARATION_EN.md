@@ -6,7 +6,7 @@ The public bundle carries that test desktop/runtime, included driver packages, m
 
 ## Copy files
 
-1. Download an actually published **USB files ZIP** from the [distribution page](https://m98.nyase.kr/). A plain ISO extraction is insufficient: the USB preparation also extracts the embedded EFI boot image.
+1. Download an actually published **USB files ZIP** from the [distribution page](https://m98.just-is-quote.my/). A plain ISO extraction is insufficient: the USB preparation also extracts the embedded EFI boot image.
 2. Extract every file/folder to an already prepared **empty FAT32 USB root**. `EFI/BOOT/BOOTX64.EFI` and `SHZDOS/` must be directly under that root. Retain source/license folders.
 3. Add your own Windows 98 ISO as root `WIN98.ISO` if desired. The resulting USB is **personal**. Do not publish folders, ZIPs or integrated images containing that media.
 4. Select the USB in an x64 UEFI boot menu with Secure Boot off. This currently starts the **Shizuku component test desktop for Windows 98**.

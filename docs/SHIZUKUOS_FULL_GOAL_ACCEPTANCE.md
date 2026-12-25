@@ -28,7 +28,7 @@
 | 12. 64비트 및 최신 앱 | 실제 x64 process의 input/render/file/network/normal exit를 확인합니다. Chromium, Legcord/Discord, 최신 오픈소스 Office와 Steam의 유용한 기능은 필수이며 import 존재·toolbar만으로 승인하지 않습니다. |
 | 13. ShizukuFS | `shizukufs/`, `sfs_mount.c`. versioned format, durable ordering, crash recovery, access checks, large-file 동작을 확인합니다. 현재 v1은 ext4 on-disk format을 사용합니다. NTFS보다 우수하다는 주장은 같은 하드웨어·cache·durability 조건의 명시한 workload 측정이 있어야 합니다. |
 | 14. 모던·클래식 UX와 테마 | 자체 셸의 Slade/Flute/Jade를 실제 창·controls·taskbar/start·앱에 적용하고 사용자별 저장·cold boot 복원을 확인합니다. 기존 팔레트와 레거시 개인화는 재사용 후보이며 데이터 테마 완성과 구분합니다. |
-| 15. 설치와 ISO 배포 | 자체 installer의 coherent source/artifact로 boot/UEFI install, 소유한 disposable target 쓰기·독립 readback·설치 매체 분리 cold boot·기본 GOP 및 지원 장치를 검증합니다. 허용된 ISO/해시를 nginx `m98.nyase.kr`에 게시하고 외부망 homepage·전체 다운로드를 확인합니다. |
+| 15. 설치와 ISO 배포 | 자체 installer의 coherent source/artifact로 boot/UEFI install, 소유한 disposable target 쓰기·독립 readback·설치 매체 분리 cold boot·기본 GOP 및 지원 장치를 검증합니다. 허용된 ISO/해시를 nginx `m98.just-is-quote.my`에 게시하고 외부망 homepage·전체 다운로드를 확인합니다. |
 
 ## 절대 아키텍처의 필수 승인
 
@@ -59,3 +59,15 @@ applications → browser → media → graphics → Linux subsystem → virtuali
 비공개 Windows media·keys·installed disks·local runtime logs는 공개하지 않습니다.
 한국어·영어 홈페이지와 외부망 접근, VNC 대신 공식 페이지, acceleration과
 Shizuku 기본 GOP 그래픽 요구는 계속 유효합니다.
+
+## 독립 ShizukuDOS 저장소 (2026-10-03 기록)
+
+The user also requires periodic DOS development commits in the independent
+[ShizukuDOS repository](https://github.com/NiSeullent/ShizukuDOS). Treat that
+repository as the standalone DOS shell / ShizukuOS Core, preserving its offline
+default, native ABI, shell and independent source history. Share reviewed DOS
+source changes on tested source epochs, with exact commit/path/hash provenance
+and corresponding licenses. Check dependencies and target-specific behavior;
+three-way source-only classification alone does not prove compatibility. Keep
+Windows startup/frontend/installer changes and private media in their existing
+product lanes. Each repository retains its own build and runtime acceptance.

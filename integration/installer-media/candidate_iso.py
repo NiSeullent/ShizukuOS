@@ -47,7 +47,7 @@ DEFAULT_MAX_PAYLOAD_AGE_H = 24
 ISO_NAME = "shizukuos-installer-candidate.iso"
 TOOL_FILES = ("build_shizuku_se_iso.py", "shizuku_se_media.py", "shizuku_image_io.py", "shizuku_se_drivers.py")
 SUPPORTED_CONDITIONS = [
-    "unreleased candidate; not a release, not published (distribution is only https://m98.nyase.kr)",
+    "unreleased candidate; not a release, not published (distribution is only https://m98.just-is-quote.my)",
     "BIOS: isolinux direct installer entry (mboot.c32, no menu); UEFI: BOOT.INI mode=install menu_timeout=0",
     "both boot Kernel64 with SHZ/SETUP/INSTALL.IMG and shz.setup=interactive shz.noapps",
     "interactive SHZSETUP only; no unattended/QA erase; target is chosen and confirmed in the installer",
@@ -356,7 +356,7 @@ def make_receipt(p: dict, built: dict, pins_path: Path) -> dict:
         ROOT / "shizukudos/install/native_payload_ingest.py", ROOT / "LICENSE"]
     return {
         "schema": SCHEMA, "status": STATUS, "released": False,
-        "distribution_origin": "https://m98.nyase.kr (publication is a separate owner; nothing was published)",
+        "distribution_origin": "https://m98.just-is-quote.my (publication is a separate owner; nothing was published)",
         "supported_conditions": SUPPORTED_CONDITIONS,
         "gates": {name: False for name in FALSE_GATES},
         "gate_note": "false means not established by this builder; none may be flipped without real evidence elsewhere",

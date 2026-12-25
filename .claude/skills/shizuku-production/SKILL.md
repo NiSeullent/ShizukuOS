@@ -47,4 +47,4 @@ with an executable production path tested inside actual ShizukuOS are complete.
 Host checks, screenshots, mock transports and built images have narrower scopes.
 Keep private .codex/task-state.md for long work. Never publish private Windows
 media, guest disks, machine paths or credentials. Final permitted ISO distribution
-uses nginx m98.nyase.kr after applicable release gates, with external access checks.
+uses nginx m98.just-is-quote.my after applicable release gates, with external access checks.

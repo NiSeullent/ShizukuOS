@@ -59,6 +59,10 @@ struct xhci_device {
     /* Optional one-slot session; owned and quarantined with the base DMA. */
     struct xhci_dma device_dma;
     uint32_t device_dma_owned,enabled_slots;
+    /* Multi-slot host session only (xhci_open_host): scratchpad pointer array
+     * page followed by the controller's scratchpad pages. */
+    struct xhci_dma scratch_dma;
+    uint32_t scratch_owned,host_mode;
     uint32_t last_event[4];
     uint32_t transfers_completed,short_events,last_transfer_code,last_transfer_residue;
     uint32_t usb_slot,usb_port,usb_stage,usb_initial_mps,usb_final_mps,usb_evaluates;
@@ -69,6 +73,11 @@ struct xhci_device {
 };
 int xhci_open(struct xhci_device *,const struct xhci_ops *,const struct xhci_config *);
 int xhci_open_one_slot(struct xhci_device *,const struct xhci_ops *,const struct xhci_config *);
+/* Host session for a general USB driver: enables up to `slots` device slots
+ * (clamped to the controller's maximum), provides the scratchpad buffers real
+ * controllers require, and takes ownership from firmware that does not release
+ * it. No device context is allocated; the caller fills DCBAA entries. */
+int xhci_open_host(struct xhci_device *,const struct xhci_ops *,const struct xhci_config *,uint32_t slots);
 int xhci_noop(struct xhci_device *);
 int xhci_close(struct xhci_device *);
 #endif

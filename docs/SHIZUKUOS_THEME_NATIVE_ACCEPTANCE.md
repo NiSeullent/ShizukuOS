@@ -68,4 +68,4 @@ preparation starts no guest and claims no native acceptance. ShizukuDOS must
 replace MS-DOS in the actual Windows 98 installation and boot chain; a Microsoft
 `IO.SYS` chain boot is not replacement evidence. Kernel32 and Kernel64 are for
 the Windows 98 ShizukuDOS path. The public final ShizukuOS 1.0.0 ISO belongs only
-at https://m98.nyase.kr, and private original Windows media stays separate.
+at https://m98.just-is-quote.my, and private original Windows media stays separate.

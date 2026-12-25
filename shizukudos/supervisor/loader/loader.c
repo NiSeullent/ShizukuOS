@@ -556,7 +556,9 @@ _Static_assert(K64_KERNEL_PA + K64_KERNEL_WINDOW == SHZ_K64_HEAP_GPA && K64_KERN
 #define K64_GDT_PA 0x5800ull
 #define K64_GDTR_PA 0x5820ull
 #define K64_RAM_MIN (64ull << 20)               /* boot32.c's minimum */
-#define K64_RAM_MAX SHZ_NATIVE_RAM_DEFAULT_BYTES /* public load policy; PMM supports up to4GiB */
+/* The installed system takes what the boot page tables can map (one PD, 1 GiB): 256 MiB ran the
+ * desktop out of memory at 2560x1440. The installer keeps its own measured budget. */
+#define K64_RAM_MAX SHZ_NATIVE_BOOT_MAPPING_BYTES
 #define K64_ENTRY 0xFFFFFFFF80100000ull
 
 /* Runs from its copy at K64_TRAMP_PA, which both the firmware's identity map and the boot page
@@ -923,7 +925,9 @@ static EFI_STATUS k64_prepare(EFI_HANDLE image, EFI_BOOT_SERVICES *bs)
     g_k64.ram_size = g_k64.plan.ram;
     say("Kernel64 direct boot: RAM [0, ");
     say_dec(g_k64.ram_size >> 20);
-    say(" MiB) (2 MiB aligned, at most 256 MiB), ");
+    say(" MiB) (2 MiB aligned, at most ");
+    say_dec((installer ? SHZ_NATIVE_INSTALLER_RAM_MAX : K64_RAM_MAX) >> 20);
+    say(" MiB), ");
     say_dec(g_k64.plan.count);
     say(" firmware hole(s) below it");
     for (i = 0; i < g_k64.plan.count; ++i) {

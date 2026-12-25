@@ -36,7 +36,7 @@
 
 ## 결과 확인
 
-[기록 미리보기](https://m98.nyase.kr/preview.html)는 실제 게스트의 원본 화면을 보여줍니다. 연결된 라이브 VM으로 표시하지 않습니다.
+[기록 미리보기](https://m98.just-is-quote.my/preview.html)는 실제 게스트의 원본 화면을 보여줍니다. 연결된 라이브 VM으로 표시하지 않습니다.
 
 - [기본 그래픽 검증](SHIZUKU_BASIC_GRAPHICS.md): 실제 Windows 98의 고정 GOP 모드와 GDI 결과.
 - [독립 데스크톱 시험](DESKTOP_BOOT.md): Shizuku 구성요소의 입력·저장·재부팅 결과.

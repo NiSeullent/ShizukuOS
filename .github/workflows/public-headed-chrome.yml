@@ -4,7 +4,7 @@ name: Public headed Chrome acceptance
   workflow_dispatch:
     inputs:
       iso_path:
-        description: 'Optional public .iso path on m98.nyase.kr; supply all three ISO fields'
+        description: 'Optional public .iso path on m98.just-is-quote.my; supply all three ISO fields'
         required: false
         type: string
       iso_sha256:

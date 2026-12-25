@@ -3,7 +3,7 @@
  * timeSetEvent/timeKillEvent) and the waveOut/waveIn/midiOut/midiIn device APIs over the audio drivers of this system.
  *
  * waveOut* (wavout.c) and PlaySound/sndPlaySound (playsnd.c) are real consumers of the ShizukuOS Core audio service
- * (NtShzSound, shizukudos/abi/shz_audio.h): waveOutGetNumDevs is 1 only while Core reports an initialised AC97 function and 0
+ * (NtShzSound, shizukudos/abi/shz_audio.h): waveOutGetNumDevs is 1 only while Core reports an initialised audio function and 0
  * otherwise (then device id 0 is MMSYSERR_BADDEVICEID and the mapper MMSYSERR_NODRIVER). waveIn and all MIDI remain absent:
  * *GetNumDevs is 0, opening fails as documented and handle calls find no open device (MMSYSERR_INVALHANDLE). The mixer*, aux*
  * and joy* families are not exported.

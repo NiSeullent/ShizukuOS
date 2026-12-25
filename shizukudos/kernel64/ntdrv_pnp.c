@@ -20,6 +20,7 @@
 #include "../abi/shz_pnp_catalog.h"
 #include "blk.h"
 #include "laptop_firmware.h"
+#include "nic_ids.h"
 
 /* provider routines implemented in ntdrv_io.c (prototyped there only for the drivers' import tables) */
 NTSTATUS NTAPI IoCreateDevice(DRIVER_OBJECT *drv, uint32_t ext_size, UNICODE_STRING *name, uint32_t type,
@@ -863,6 +864,9 @@ static uint16_t bu_native_match(const pci_dev_t *d)
     if (d->vendor == 0x1af4 && d->device == 0x1050) return SHZ_BRINGUP_DRV_GFX_VIRTIO;                       /* gfx_virtio.c */
     if (d->class_code == 0x03) return SHZ_BRINGUP_DRV_GFX_GOP;                                                /* gfx_gop.c */
     if (d->vendor == 0x10ec && d->device == 0x8139) return SHZ_BRINGUP_DRV_NET_RTL8139;                      /* net_rtl8139.c */
+    if (nic_e1000_family_of(d->vendor, d->device)) return SHZ_BRINGUP_DRV_NET_E1000;                         /* nic_e1000.c */
+    if (nic_is_rtl8168(d->vendor, d->device)) return SHZ_BRINGUP_DRV_NET_RTL8168;                            /* nic_rtl8168.c */
+    if (nic_is_virtio_net(d->vendor, d->device)) return SHZ_BRINGUP_DRV_NET_VIRTIO;                          /* nic_virtio.c */
     if (d->class_code == 0x0c && d->subclass == 0x03 && d->prog_if == 0x30) return SHZ_BRINGUP_DRV_XHCI_UNLINKED;
     if (d->class_code == 0x06 || d->class_code == 0x05) return SHZ_BRINGUP_DRV_PLATFORM;
     return SHZ_BRINGUP_DRV_NONE;

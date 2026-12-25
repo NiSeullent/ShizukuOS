@@ -30,10 +30,10 @@ DOS16 영수증의 `user_boot`는 프로필·정확한 생성 소스 해시·FAT
 
 UEFI 검사는 실제 OVMF → CSMWrap debug 경로의 순서와 guest BIOS 메모리의 CSM 테이블·proxy 서명도 확인합니다. 현재 harness는 Q35/AHCI·표준 VGA와 debug 출력을 제공하는 OVMF 구성을 사용합니다. 다른 펌웨어 로그나 하드웨어에서의 부팅은 별도 검증이 필요합니다. UEFI-CSMWrap에는 Secure Boot 해제와 두 개 이상의 논리 CPU가 필요합니다.
 
-실행 예시는 `shizukudos/README.md`에 있습니다. QEMU TCG 검증은 하드웨어 가속 성공을 뜻하지 않습니다. 물리 USB, native ShizukuDOS의 완전한 MS-DOS 호환성, Windows 98의 실제 GUI/브리지, 8개 최신 앱·드라이버·가속은 계속 남은 구현·검증 목표입니다. 공개 ISO는 m98.nyase.kr 전용이고 GitHub에는 소스·패치를 둡니다. Microsoft 설치 매체나 키는 포함하지 않습니다.
+실행 예시는 `shizukudos/README.md`에 있습니다. QEMU TCG 검증은 하드웨어 가속 성공을 뜻하지 않습니다. 물리 USB, native ShizukuDOS의 완전한 MS-DOS 호환성, Windows 98의 실제 GUI/브리지, 8개 최신 앱·드라이버·가속은 계속 남은 구현·검증 목표입니다. 공개 ISO는 m98.just-is-quote.my 전용이고 GitHub에는 소스·패치를 둡니다. Microsoft 설치 매체나 키는 포함하지 않습니다.
 
 ## English
 
 The normal DOS10 image automatically executes SHZSTART and keeps a permanent DOS prompt. Missing/nonzero startup or SHZSAFE.TAG selects recovery. Existing F5/F8 and RECOVER remain available; conformance disks intentionally ending in SHZEXIT stay explicit developer QA inputs.
 
-This is the pinned FreeDOS/FreeCOM compatibility bootstrap for ShizukuDOS's intended role as the MS-DOS replacement for Windows 98. Kernel32, Kernel64 and WDDMWrapper belong to that Windows 98 architecture. BIOS and UEFI-CSMWrap component tests establish automatic shell startup and actual keyboard/file persistence, not complete DOS compatibility, physical USB support, acceleration or native Windows 98/eight-app completion. ISO distribution is exclusive to m98.nyase.kr; GitHub carries source and patches.
+This is the pinned FreeDOS/FreeCOM compatibility bootstrap for ShizukuDOS's intended role as the MS-DOS replacement for Windows 98. Kernel32, Kernel64 and WDDMWrapper belong to that Windows 98 architecture. BIOS and UEFI-CSMWrap component tests establish automatic shell startup and actual keyboard/file persistence, not complete DOS compatibility, physical USB support, acceleration or native Windows 98/eight-app completion. ISO distribution is exclusive to m98.just-is-quote.my; GitHub carries source and patches.

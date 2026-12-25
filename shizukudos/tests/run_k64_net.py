@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """End-to-end network verification of Kernel64's TCP/IP stack and ws2_32.dll under QEMU (standalone profile, TCG).
 
-Two boots of the same images, each with an RTL8139:
+Two boots of the same images, each with one NIC (--nic: rtl8139, e1000, e1000e, virtio-net-pci or its non-transitional form;
+the guest must bind the matching driver; --machine q35 --behind-root-port puts it on a bridged PCI bus):
 
   direct  guest NIC -> QEMU user-mode networking (SLIRP)       host servers reached as 10.0.2.2
   lossy   guest NIC -> QEMU dgram netdev -> THIS SCRIPT (a frame-level proxy that drops/duplicates/reorders TCP
@@ -18,6 +19,9 @@ hold, half-close), a UDP echo server, a hand-written DNS server, and a mode bann
     ARP, ICMP, TCP and UDP: every frame the guest transmitted must carry valid IP/TCP/UDP/ICMP checksums, DHCP/ARP/ICMP
     must have the values the guest reported, TCP streams reassembled from the capture must equal the expected data, and
     in the lossy run retransmissions and the SYN backoff schedule must be visible on the wire.
+
+--focused boots a copy of WIN64.IMG (written into the output directory) whose \\SHZ\\TESTS holds only T_HELLO.EXE and the
+T_NET_*.EXE programs, so the run does not spend minutes in unrelated self-checking programs.
 
 If the DHCP-provided resolver (SLIRP -> the host's resolver) does not answer, DNS through SLIRP is reported BLOCKED rather
 than faked; the resolver's wire format is still verified against the host DNS server.
@@ -646,24 +650,61 @@ def dhcp_parse(payload):
 
 
 # ---------------------------------------------------------------------------------------------------------- QEMU
+NICS = {  # --nic (the QEMU -device model): the driver's boot line, the pci_claim() owner
+    "rtl8139": ("K64 net: rtl8139 io=", "net_rtl8139"),
+    "e1000": ("K64 net: e1000 8086:100e ", "net_e1000"),
+    "e1000e": ("K64 net: e1000 8086:10d3 ", "net_e1000"),
+    "virtio-net-pci": ("K64 net: virtio-net 1af4:1000 ", "net_virtio"),                        # transitional id
+    "virtio-net-pci-non-transitional": ("K64 net: virtio-net 1af4:1041 ", "net_virtio"),
+}
+
+
+def focused_image(src, dst):
+    """Copy of the SHZARC01 archive `src` without the \\SHZ\\TESTS programs the network run does not look at."""
+    raw = src.read_bytes()
+    if raw[:8] != b"SHZARC01":
+        raise SystemExit(f"{src} is not a SHZARC01 archive")
+    files = []
+    for i in range(struct.unpack_from("<I", raw, 8)[0]):
+        path, off, size = struct.unpack_from("<120sQQ", raw, 16 + 136 * i)
+        path = path.split(b"\0")[0].decode("ascii")
+        m = re.match(r"\\SHZ\\TESTS\\(T_[^\\]*\.EXE)$", path)
+        if m and m.group(1) != "T_HELLO.EXE" and not m.group(1).startswith("T_NET_"):
+            continue
+        files.append((path, raw[off:off + size]))
+    header = 16 + 136 * len(files)
+    blob, entries = bytearray(), b""
+    for path, data in files:
+        blob += bytes(-(header + len(blob)) % 16)
+        entries += struct.pack("<120sQQ", path.encode("ascii"), header + len(blob), len(data))
+        blob += data
+    dst.write_bytes(b"SHZARC01" + struct.pack("<II", len(files), 0) + entries + blob)
+    return dst
+
+
 def qemu_cmd(args, out, mode):
+    nic = args.nic
     accel = "kvm" if (args.accel == "auto" and Path("/dev/kvm").exists()) or args.accel == "kvm" else "tcg"
     serial = out / "serial.log"
     pcap = out / "guest.pcap"
-    cmd = [args.qemu, "-machine", "pc", "-accel", accel, "-cpu", "max", "-m", args.memory, "-nodefaults", "-display", "none",
-           "-kernel", str(K64S / "boot.elf"), "-initrd", f"{K64S / 'KERNEL64S.BIN'},{WIN64 / 'WIN64.IMG'}",
+    cmd = [args.qemu, "-machine", args.machine, "-accel", accel, "-cpu", "max", "-m", args.memory, "-nodefaults", "-display", "none",
+           "-kernel", str(K64S / "boot.elf"), "-initrd", f"{K64S / 'KERNEL64S.BIN'},{args.image}",
            "-serial", f"file:{serial}", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-no-reboot"]
     user = "user,id=u0,net=10.0.2.0/24,host=10.0.2.2,dhcpstart=10.0.2.15,dns=10.0.2.3"
     if mode == "direct":
-        cmd += ["-netdev", user, "-device", f"rtl8139,netdev=u0,mac={GUEST_MAC.hex(':')}",
+        cmd += ["-netdev", user, "-device", f"{nic},netdev=u0,mac={GUEST_MAC.hex(':')}",
                 "-object", f"filter-dump,id=f0,netdev=u0,file={pcap}"]
     else:
         cmd += ["-netdev", "dgram,id=A,local.type=inet,local.host=127.0.0.1,local.port=20001,remote.type=inet,remote.host=127.0.0.1,remote.port=20002",
-                "-device", f"rtl8139,netdev=A,mac={GUEST_MAC.hex(':')}",
+                "-device", f"{nic},netdev=A,mac={GUEST_MAC.hex(':')}",
                 "-object", f"filter-dump,id=f0,netdev=A,file={pcap}",
                 "-netdev", "dgram,id=B,local.type=inet,local.host=127.0.0.1,local.port=20003,remote.type=inet,remote.host=127.0.0.1,remote.port=20004",
                 "-netdev", user,
                 "-netdev", "hubport,id=hb,hubid=1,netdev=B", "-netdev", "hubport,id=hu,hubid=1,netdev=u0"]
+    if args.behind_root_port:                  # the NIC moves to bus 1, as PCIe adapters are on real machines
+        at = next(i for i, a in enumerate(cmd) if a.startswith(f"{nic},netdev="))
+        cmd[at] += ",bus=rp0"
+        cmd[at - 1:at - 1] = ["-device", "pcie-root-port,id=rp0,chassis=1,slot=1"]
     return cmd, serial, pcap, accel
 
 
@@ -717,11 +758,14 @@ def guest_lines(serial, app):
     return re.findall(r"\[win64 " + app + r" pid \d+\] (.*)", serial)
 
 
-def verify(run, mode, ck):
+def verify(run, mode, ck, nic_name):
     s = run["serial"]
     servers = run["servers"]
     ck.add(f"[{mode}] guest run finished before the timeout", not run["timed_out"], f"{run['seconds']:.1f} s, accel={run['accel']}")
     ck.add(f"[{mode}] Kernel64 finished its self-tests with exit 0", "SHZ-EXIT:0" in s and "0 self-test failure(s)" in s)
+    boot_line, owner = NICS[nic_name]
+    line = next((l for l in s.splitlines() if boot_line in l), "")
+    ck.add(f"[{mode}] the guest bound {owner} to the {nic_name} device", bool(line), line[line.find("K64 net:"):] if line else "no driver line")
     for app in ("T_NET_NIC.EXE", "T_NET_LOOP.EXE", "T_NET_WIRE.EXE", "T_NET_LOSSY.EXE"):
         m = re.search(r"K64 win64 app: " + re.escape(app) + r" exit=(-?\d+) faulted=(\d)", s)
         fails = [l for l in guest_lines(s, app) if l.startswith("FAIL")]
@@ -1037,19 +1081,28 @@ def main():
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--memory", default="256")
     ap.add_argument("--seed", type=int, default=20260929)
+    ap.add_argument("--nic", choices=tuple(NICS), default="rtl8139")
+    ap.add_argument("--focused", action="store_true")
+    ap.add_argument("--machine", default="pc", choices=("pc", "q35"))
+    ap.add_argument("--behind-root-port", action="store_true", help="q35: put the NIC on the secondary bus of a PCIe root port")
     ap.add_argument("--skip-lossy", action="store_true")
-    ap.add_argument("--out", default=str(BUILD / "kernel64s" / "net-run"))
+    ap.add_argument("--out", help="default: build/shizukudos/kernel64s/net-run (net-run-NIC for another --nic)")
     args = ap.parse_args()
+    if args.behind_root_port and args.machine != "q35":
+        ap.error("--behind-root-port needs --machine q35")
     for f in (K64S / "boot.elf", K64S / "KERNEL64S.BIN", WIN64 / "WIN64.IMG"):
         if not f.exists():
             raise SystemExit(f"missing {f}: run shizukudos/kbuild.py and shizukudos/win64/build.py first")
-    out = Path(args.out)
+    out = Path(args.out) if args.out else BUILD / "kernel64s" / ("net-run" if args.nic == "rtl8139" else f"net-run-{args.nic}")
+    out.mkdir(parents=True, exist_ok=True)
+    args.image = focused_image(WIN64 / "WIN64.IMG", out / "WIN64.NET.IMG") if args.focused else WIN64 / "WIN64.IMG"
     ck = Checks()
-    record = {"profile": "kernel64-standalone + RTL8139 (QEMU)", "runs": {}, "utc": shzlib.utc_now(), "git": shzlib.git_state()}
+    record = {"profile": f"kernel64-standalone + {args.nic} (QEMU)", "focused_image": args.focused,
+              "machine": args.machine, "behind_root_port": args.behind_root_port, "runs": {}, "utc": shzlib.utc_now(), "git": shzlib.git_state()}
     for mode in (("direct",) if args.skip_lossy else ("direct", "lossy")):
         print(f"== {mode} boot ==")
         run = run_boot(args, mode, out / mode)
-        cap = verify(run, mode, ck)
+        cap = verify(run, mode, ck, args.nic)
         if mode == "lossy":
             verify_lossy(run, ck, cap)
         record["runs"][mode] = {"seconds": round(run["seconds"], 1), "qemu_rc": run["rc"], "timed_out": run["timed_out"], "command": run["cmd"],

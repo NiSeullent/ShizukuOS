@@ -23,7 +23,7 @@ V43의 MinGW stdio 링크 실패도 삭제하지 않았습니다. V44의 부모/
 
 ## 새 작업 환경
 
-Linux x86-64에서 시작합니다. [공식 홈페이지](https://m98.nyase.kr/)의 해당 배포에서 소스 아카이브 또는 Git bundle과 체크섬을 받습니다. 실제 게시된 파일의 SHA-256과 source commit을 먼저 대조합니다. 소스 아카이브는 새 작업 폴더에 풀고, Git bundle을 받았다면 로컬 파일에서 복원합니다. 다음 예의 파일명은 자신이 받은 실제 bundle 이름으로 바꿉니다. 공식 페이지에 게시되지 않은 파일이 존재한다고 가정하지 않습니다.
+Linux x86-64에서 시작합니다. [공식 홈페이지](https://m98.just-is-quote.my/)의 해당 배포에서 소스 아카이브 또는 Git bundle과 체크섬을 받습니다. 실제 게시된 파일의 SHA-256과 source commit을 먼저 대조합니다. 소스 아카이브는 새 작업 폴더에 풀고, Git bundle을 받았다면 로컬 파일에서 복원합니다. 다음 예의 파일명은 자신이 받은 실제 bundle 이름으로 바꿉니다. 공식 페이지에 게시되지 않은 파일이 존재한다고 가정하지 않습니다.
 
 ```sh
 git clone /path/to/official-source.bundle Win98-Modern

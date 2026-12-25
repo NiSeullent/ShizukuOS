@@ -20,6 +20,7 @@
 #include "blk.h"
 #include "fat32.h"
 #include "vfs_mounts.h"
+#include "disk_policy.h"
 
 typedef struct {
     fat32_vol_t fat;
@@ -303,14 +304,14 @@ static int vol_populate(fsvol_t *v, fsnode_t *dir)
 }
 
 /* ---------------------------------------------------------------- mount */
-static int try_mount(blk_dev_t *dev)
+static int try_mount(blk_dev_t *dev, int writable)
 {
     int rc;
     if (dev->sector_size != FAT32_SECTOR) return -1;    /* fat32.c reads 512-byte sectors (4 KiB NVMe formats: no) */
     memset(&dvol.fat, 0, sizeof dvol.fat);
     dvol.fat.read = cb_read; dvol.fat.alloc = cb_alloc; dvol.fat.free = cb_free; dvol.fat.alloc_page = cb_page;
     dvol.fat.read_many = dev->max_sectors > 1 ? cb_read_many : 0;
-    dvol.fat.write = dev->write && !(dev->flags & BLK_F_READONLY) ? cb_write : 0;
+    dvol.fat.write = writable && dev->write && !(dev->flags & BLK_F_READONLY) ? cb_write : 0;
     dvol.fat.ctx = dev; dvol.fat.disk_sectors = dev->sectors;
     rc = fat32_mount(&dvol.fat);
     if (rc) return rc;
@@ -378,12 +379,17 @@ void disk_init(void)
         kprintf("K64 disk: interactive installer profile; file systems are not mounted\n");
         return;
     }
+    /* D: goes to a data volume when there is one. An EFI system or vendor partition is still
+     * readable as D: otherwise, but never written (disk_policy.h). */
     for (d = blk_first(); d && mounted; d = d->next)
-        if (d->flags & BLK_F_PARTITION)
-            mounted = try_mount(d);
+        if ((d->flags & BLK_F_PARTITION) && shz_fat_writable(1, d->mbr_type, d->type_guid))
+            mounted = try_mount(d, 1);
     for (d = blk_first(); d && mounted; d = d->next)   /* superfloppy: the whole device holds the volume */
         if (!(d->flags & BLK_F_PARTITION))
-            mounted = try_mount(d);
+            mounted = try_mount(d, 1);
+    for (d = blk_first(); d && mounted; d = d->next)
+        if ((d->flags & BLK_F_PARTITION) && !shz_fat_writable(1, d->mbr_type, d->type_guid))
+            mounted = try_mount(d, 0);
     {   /* ShizukuFS (ext4 format) volumes on the other partitions: next free drive letters (sfs_mount.c) */
         extern int sfs_probe_all(blk_dev_t *skip);
         sfs_probe_all(mounted ? 0 : dvol.dev);

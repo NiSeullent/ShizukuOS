@@ -166,7 +166,7 @@ class IsoPublication(unittest.TestCase):
         self.assertEqual(metadata['product'], 'ShizukuOS')
         self.assertEqual(metadata['release_target'], '1.0.0')
         self.assertEqual(metadata['release_channel'], 'development')
-        self.assertEqual(metadata['distribution_origin'], 'https://m98.nyase.kr')
+        self.assertEqual(metadata['distribution_origin'], 'https://m98.just-is-quote.my')
         self.assertEqual(candidate.name, 'downloads/shizukuos-development-1234567890ab-' + self.digest[:12] + '.iso')
 
     def desktop_evidence(self):
@@ -503,7 +503,7 @@ class IsoPublication(unittest.TestCase):
     def exact_local_curl(self, base, command, **kwargs):
         # Replace only the external curl transport. Publish/copy/symlink/receipt
         # operations remain real in this isolated directory.
-        name = command[-1].removeprefix('https://m98.nyase.kr/')
+        name = command[-1].removeprefix('https://m98.just-is-quote.my/')
         destination = Path(command[command.index('--output') + 1])
         destination.write_bytes((base / 'current' / 'site' / name).read_bytes())
         return subprocess.CompletedProcess(command, 0, '', '')
@@ -641,7 +641,7 @@ class IsoPublication(unittest.TestCase):
             pass
 
     def local_iso_curl(self, base, command, bad_head=False, **kwargs):
-        name = command[-1].removeprefix('https://m98.nyase.kr/')
+        name = command[-1].removeprefix('https://m98.just-is-quote.my/')
         source = base / 'current' / 'site' / name
         destination = Path(command[command.index('--output') + 1])
         if '--head' in command:

@@ -221,15 +221,19 @@ def build_modules(gfx=None):
             has_main = any(re.search(r"\bDllMain\s*\(", s.read_text()) for s in src)
             base = DLL_BASE + DLL_STRIDE * len(order)
             dll = OUT / f"{name}.dll"
+            third = (__import__("runpy").run_path(str(W64 / "tools" / "mbedtls.py"))["build"](OUT, CC)
+                     if cfg.get("thirdparty") == "mbedtls" else {})     # pinned TLS engine (secur32)
             cmd = [CC, *COMMON, "-DBUILDING_" + name.upper(), "-shared", "-nostdlib", f"-Wl,--entry,{'DllMain' if has_main else '0'}",
                    f"-Wl,--image-base,{base:#x}", "-Wl,--dynamicbase", "-Wl,--subsystem,console", "-Wl,--kill-at",
-                   "-I", W64 / "include", "-I", d, *includes, *src, *extra, *static, OUT / f"{name}.def",
+                   "-I", W64 / "include", "-I", d, *third.get("cflags", []), *includes, *src, *extra, *static,
+                   *third.get("libs", []), OUT / f"{name}.def",
                    version_obj(f"{name}.dll", cfg.get("description", f"{name}.dll")), "-L", OUT,
                    *[f"-l{l}" for l in ["kernel32", "ntdll", *cfg.get("libs", [])]], "-lgcc", "-o", dll]
             run(cmd)
             run([DLLTOOL, "-d", OUT / f"{name}.def", "-l", OUT / f"lib{name}.a", "--kill-at"])
             run([DLLTOOL, "-d", OUT / f"{name}.def", "-y", OUT / f"lib{name}_delay.a", "--kill-at"])  # delay-import lib
-            built[name] = {"dll": dll, "cmd": cmd, "exports": names, "base": base}
+            built[name] = {"dll": dll, "cmd": cmd, "exports": names, "base": base,
+                           "image_files": third.get("image_files", []), "thirdparty": third.get("info")}
             order.append(name)
     return built
 
@@ -565,6 +569,7 @@ def main():
         if name not in overrides:
             files.append((f"\\SHZ\\SYS64\\{name}.dll", m["dll"].read_bytes()))
     files += wine_files
+    files += [entry for m in modules.values() for entry in m["image_files"]]     # TLS root bundle and notices
     files += gfx_files
     packed = {path.upper() for path, _ in files}     # wineport may already pack NotoSans.ttf (same pinned file)
     files += [f for f in load_gfxlibs().font_files(gfx.tree) if f[0].upper() not in packed]
@@ -651,6 +656,7 @@ def main():
         "test_dlls": {n: {"sha256": sha256_file(d), "qa_only": True, "command": [str(x) for x in cmd]}
                       for n, (d, cmd) in test_dlls.items()},
         "wineport": wine_info,
+        "third_party": {n: m["thirdparty"] for n, m in modules.items() if m["thirdparty"]},
         "gfxlibs": gfx_info,
         "desktop": desktop_info,
         "shell": {"default_image": "\\SHZ\\SYS64\\SHIZUKU_SHELL.EXE", "built": "shizuku_shell" in sys_apps,

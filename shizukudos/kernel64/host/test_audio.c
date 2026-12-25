@@ -24,6 +24,7 @@ static uint64_t g_out_len, g_ret;
 int64_t stack_arg(process_t *p, struct regs *r, unsigned n) { (void)p; (void)r; return (int64_t)(n == 5 ? g_out_len : g_ret); }
 int copy_from_user(process_t *p, void *d, uint64_t u, uint64_t n) { (void)p; if (u < 0x10000 || u == 0xdead0000u) return -1; memcpy(d, (void *)(uintptr_t)u, n); return 0; }
 int copy_to_user(process_t *p, uint64_t u, const void *s, uint64_t n) { (void)p; if (u < 0x10000 || u == 0xdead0000u) return -1; memcpy((void *)(uintptr_t)u, s, n); return 0; }
+int shz_auth_sound_control_allowed(process_t *p) { (void)p; return 1; }
 
 /* ---- modelled descriptor engine ---- */
 static int start_fail, fin, hw_present, stop_fail, stop_calls, start_calls, ring_overrun;

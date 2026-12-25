@@ -18,7 +18,7 @@ class BackendAuthority(unittest.TestCase):
    cmd=[compiler,*flags,'-include',str(K/'host/blk_authority_host_shim.h'),str(K/'host/test_blk_authority.c'),str(K/'blk.c'),str(K/'blk_authority.c'),str(K/'boot_storage.c'),str(K/'blk_part.c'),str(K/'vfs_mounts.c'),str(K/'fs.c'),str(K/'archive_source.c'),str(ROOT/'shizukudos/accounts/sha256.c'),'-o',str(binary)]
    compiled=subprocess.run(cmd,capture_output=True,text=True,timeout=30)
    self.assertEqual(compiled.returncode,0,compiled.stderr)
-   for mode in ('write','read','flush'):
+   for mode in ('write','read','flush','memory','memory-unmatched'):
     with self.subTest(mode=mode):
      ran=subprocess.run([binary,mode],capture_output=True,text=True,timeout=20)
      print(mode+': '+ran.stdout,flush=True)

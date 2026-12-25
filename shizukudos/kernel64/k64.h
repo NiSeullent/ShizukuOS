@@ -181,6 +181,7 @@ struct thread {
     uint32_t ready_cpu, on_cpu;                  /* perCPU queue and live-stack ownership */
     uint32_t ap_kernel_cohort;                  /* immutable pre-INIT: 1 historical cohort, 2 restricted work service */
     uint32_t aging_service_left;                /* unrenewable aged-dispatch timer budget; RUNNING only */
+    uint32_t fs_mechanism;                      /* >0: account authority acting for the system (sfs_mount.h) */
 };
 void sched_init(void);
 void sched_switch_complete(void);              /* assembly destination-stack hook, IF clear */

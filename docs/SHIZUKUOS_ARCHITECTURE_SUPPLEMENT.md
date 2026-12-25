@@ -24,5 +24,5 @@ Nix-backed pkgs, 관리형 X 창과 native apps·sound도 최종 시스템의 �
 [전체 승인](SHIZUKUOS_FULL_GOAL_ACCEPTANCE.md)은 실제 ShizukuOS의 실행으로 판정합니다.
 boot만 되는 상태, 소스 연결·PE import·호스트 테스트·화면 목업은 기능 완료가 아닙니다.
 자체 설치·UEFI·실제 드라이버·계정·권한·modern apps와 전체 Core/desktop 기능을
-검증하고 허용된 media만 nginx `m98.nyase.kr`에서 배포합니다. 비공개 원본 설치본,
+검증하고 허용된 media만 nginx `m98.just-is-quote.my`에서 배포합니다. 비공개 원본 설치본,
 매체·키·로컬 경로·로그·인계 자료는 공개하지 않습니다.

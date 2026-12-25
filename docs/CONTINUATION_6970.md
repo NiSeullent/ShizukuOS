@@ -17,7 +17,7 @@ Kernel32/Kernel64 application/reply chain for the final installation.
 
 Use the repository-wide [official delivery guide](OFFICIAL_DISTRIBUTION.md)
 and [new machine guide](CONTINUE_ON_ANOTHER_MACHINE.md) after integrated
-`main` is supplied through the official website, https://m98.nyase.kr.
+`main` is supplied through the official website, https://m98.just-is-quote.my.
 Record the actual source commit and start a new `codex/` branch. Old
 `/root/.../build/` paths in receipts identify historical private artifacts;
 they are not files supplied by a source archive or Git bundle.

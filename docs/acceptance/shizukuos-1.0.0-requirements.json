@@ -1509,7 +1509,7 @@
     {
       "id": "release.official-nginx",
       "category": "distribution",
-      "description": "Final1.0.0 ISO is served exclusively from m98.nyase.kr via nginx; normal-DNS HTTPS body/hash/HEAD/range and KO/EN metadata verified.",
+      "description": "Final1.0.0 ISO is served exclusively from m98.just-is-quote.my via nginx; normal-DNS HTTPS body/hash/HEAD/range and KO/EN metadata verified.",
       "gate": "full_goal",
       "checks": [
         "official nginx normal-DNS HTTPS ISO hash HEAD range and bilingual metadata passed"

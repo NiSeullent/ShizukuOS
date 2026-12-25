@@ -68,7 +68,7 @@ architecture and scope. Original Microsoft-DOS controls, standalone kernels
 and mocked APIs do not establish full product acceptance. Pre-Beta01 is a
 finite milestone with disclosed supported conditions, not full completion.
 
-Use the project installer. ISO distribution is exclusive to https://m98.nyase.kr
+Use the project installer. ISO distribution is exclusive to https://m98.just-is-quote.my
 through nginx. GitHub receives public source/patches only. Never publish
 Microsoft media, keys, installed private disks or secrets. User-provided
 Windows98 code/media remains private; retain upstream licenses and provenance.
@@ -76,3 +76,13 @@ Windows98 code/media remains private; retain upstream licenses and provenance.
 Respect canonical source, VM, media and publication owners. Prepare isolated
 reviewed changes and handoffs; do not alter another session's running inputs.
 User instructions take precedence over older architecture documents.
+
+## Independent ShizukuDOS repository (recorded 2026-10-03)
+
+Periodically commit reviewed shared DOS development to
+https://github.com/NiSeullent/ShizukuDOS as well. That repository has its own
+independent DOS shell / ShizukuOS Core scope and offline build defaults. Preserve
+its separate ABI, shell and local development; inspect dependencies and both
+histories before moving exact source changes. Windows integration, installation
+media and product-specific frontend changes stay in this repository. Source
+sync commits require their own relevant tests and do not inherit VM acceptance.

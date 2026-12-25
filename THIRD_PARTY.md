@@ -82,6 +82,26 @@ Wine and ReactOS are not bundled as complete runtimes. Their NT/Unix kernel depe
   an external dependency of that component, separate from the independently
   authored platform sources below.
 
+## Schannel TLS engine and public root certificates (Win64 runtime)
+
+- `shizukudos/win64/dlls/secur32` implements the Schannel SSPI package with
+  project code (GPL-2.0-only) on [Mbed TLS 3.6.8 LTS](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8).
+  Upstream offers Apache-2.0 OR GPL-2.0-or-later; this combination takes
+  GPL-2.0-or-later (distributed under version 2). `shizukudos/win64/tools/mbedtls.py`
+  downloads the publisher archive into ignored `build/upstream/`, accepts only SHA-256
+  `bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b`, compiles the
+  unmodified sources with `dlls/secur32/tls_config.h` and links them statically into
+  `secur32.dll`. The upstream LICENSE ships in the image as
+  `\SHZ\CERTS\MBEDTLS-LICENSE.TXT`; a distributed image must be accompanied by the
+  corresponding source (that pinned archive, the configuration and the build tool).
+- `shizukudos/win64/data/ca-roots/cacert.pem` is the curl project's unmodified
+  conversion of [Mozilla's root store](https://curl.se/docs/caextract.html) dated
+  2026-12-03 (SHA-256
+  `e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12`), under the
+  [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/); the notice is kept in the
+  file header. The certificates are compiled into `secur32.dll` and the file ships as
+  `\SHZ\CERTS\CACERT.PEM`.
+
 ## Optional Trident script extension
 
 The original `src/m98_trident_script*` embedding and

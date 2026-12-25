@@ -58,4 +58,4 @@ buffer/handle 수명도 유지합니다.
 비공개 `.codex/task-state.md`에는 변경 소스와 실제 검사·실패·다음 연결을 남깁니다.
 공개 인계에는 필요한 소스·라이선스·계약·허용된 증거만 포함하며 비공개 매체 경로,
 체크섬, 로컬 VM 로그·인계 메모와 인증 정보를 포함하지 않습니다.
-ISO는 적용 가능한 release gates를 통과한 뒤 nginx의 `m98.nyase.kr`에서 배포합니다.
+ISO는 적용 가능한 release gates를 통과한 뒤 nginx의 `m98.just-is-quote.my`에서 배포합니다.

@@ -6,7 +6,7 @@ name: Public distribution acceptance
   workflow_dispatch:
     inputs:
       iso_path:
-        description: 'Optional public .iso path on https://m98.nyase.kr (supply all three ISO fields together)'
+        description: 'Optional public .iso path on https://m98.just-is-quote.my (supply all three ISO fields together)'
         required: false
         type: string
       iso_sha256:

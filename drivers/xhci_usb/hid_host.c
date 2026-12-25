@@ -1,0 +1,729 @@
+/* SPDX-License-Identifier: GPL-2.0-only -- original multi-device xHCI USB HID host. */
+#include "hid_host.h"
+#include "../xhci_native/xhci_internal.h"
+
+enum { PORT_CCS=1, PORT_PED=2, PORT_PR=16, PORT_PP=512, PORT_CSC=1u<<17, PORT_PRC=1u<<21,
+       PORT_CHANGES=0x00fe0000u, PORT_KEEP=0x0e00c200u };
+enum { TRB_NORMAL=1, TRB_SETUP=2, TRB_DATA=3, TRB_STATUS=4, TRB_LINK=6,
+       CMD_ENABLE=9, CMD_DISABLE=10, CMD_ADDRESS=11, CMD_CONFIGURE=12, CMD_EVALUATE=13,
+       CMD_RESET_EP=14, CMD_SET_DEQUEUE=16, EV_TRANSFER=32, EV_COMMAND=33, EV_PORT=34 };
+enum { CC_SUCCESS=1, CC_BABBLE=3, CC_TRANSACTION=4, CC_STALL=6, CC_SHORT=13 };
+enum { RING_TRBS=16, QUEUE_DEPTH=8, DEPTH_MAX=5, RECOVERY_MAX=8, ATTEMPTS=3,
+       COMMAND_US=1000000, TRANSFER_US=1000000, EVENTS_PER_PUMP=64 };
+/* Per-device DMA pages. */
+enum { PAGE_OUTPUT=0, PAGE_INPUT=1, PAGE_EP0=2, PAGE_DATA=3, PAGE_RING=4, PAGE_BUFFER=8 };
+#define PAGE 4096u
+#define BUFFER_STRIDE 256u
+
+static uint32_t port_reg(const struct xhci_device *x,uint32_t port)
+{ return x->op_base+0x400u+(port-1u)*16u; }
+static uint32_t rd16(const uint8_t *p) { return (uint32_t)p[0]|((uint32_t)p[1]<<8); }
+static uint8_t *page(struct xhcih_device *d,uint32_t n) { return (uint8_t *)d->dma.cpu+(size_t)n*PAGE; }
+static uint64_t bus(struct xhcih_device *d,uint32_t n) { return d->dma.bus+(uint64_t)n*PAGE; }
+static uint64_t now_us(struct xhcih *h) { return h->x->ops.now_us(h->x->ops.context); }
+static int dsync(struct xhcih *h,struct xhcih_device *d,size_t off,size_t n,int to_device)
+{ return xhci_i_sync(h->x,&d->dma,off,n,to_device); }
+static void trb(uint8_t *p,uint64_t parameter,uint32_t status,uint32_t control)
+{ xhci_i_put64(p,parameter);xhci_i_put32(p+8,status);xhci_i_put32(p+12,control); }
+
+static int pump(struct xhcih *h);
+
+static void delay(struct xhcih *h,uint32_t us)
+{
+    uint64_t start=now_us(h);
+    while(now_us(h)-start<us) {
+        if(pump(h)) return;
+        h->sink.sleep_us(h->sink.context,us<1000u?us:1000u);
+    }
+}
+
+/* ---------------------------------------------------------------- transfer rings */
+/* Reserves the next TRB of a 16-entry ring, publishing the Link TRB at the wrap. */
+static uint32_t ring_next(struct xhcih *h,struct xhcih_device *d,uint32_t ring_page,
+                          uint32_t *index,uint32_t *cycle,uint32_t *slot_cycle)
+{
+    uint32_t offset;
+    if(*index>=RING_TRBS-1u) {
+        uint32_t link=ring_page*PAGE+(RING_TRBS-1u)*16u;
+        trb((uint8_t *)d->dma.cpu+link,bus(d,ring_page),0,((uint32_t)TRB_LINK<<10)|2u|*cycle);
+        (void)dsync(h,d,link,16u,1);
+        *index=0;*cycle^=1u;
+    }
+    offset=ring_page*PAGE+*index*16u;*slot_cycle=*cycle;++*index;return offset;
+}
+static int queue_report(struct xhcih *h,struct xhcih_device *d,uint32_t i)
+{
+    struct xhcih_interface *f=&d->iface[i];uint32_t cycle,offset,n;uint8_t *p;
+    offset=ring_next(h,d,PAGE_RING+i,&f->index,&f->cycle,&cycle);
+    n=(offset-(PAGE_RING+i)*PAGE)/16u;p=(uint8_t *)d->dma.cpu+offset;
+    trb(p,bus(d,PAGE_BUFFER+i)+n*BUFFER_STRIDE,f->transfer,
+        ((uint32_t)TRB_NORMAL<<10)|(1u<<5)|(1u<<2)|(cycle^1u));
+    if(dsync(h,d,offset,16u,1)) return XHCI_IO;
+    xhci_i_put32(p+12,xhci_i_get32(p+12)^1u);
+    return dsync(h,d,offset+12u,4u,1);
+}
+static int doorbell(struct xhcih *h,uint32_t slot,uint32_t target)
+{ return xhci_i_write(h->x,h->x->doorbell_base+slot*4u,target); }
+
+/* ---------------------------------------------------------------- events */
+static void deliver(struct xhcih *h,struct xhcih_device *d,uint32_t i,const uint8_t *r,uint32_t n);
+
+static void transfer_event(struct xhcih *h,const uint32_t *w)
+{
+    uint32_t slot=w[3]>>24,dci=(w[3]>>16)&31u,code=w[2]>>24,residue=w[2]&0xffffffu,i,index;
+    uint64_t pointer=(uint64_t)w[0]|((uint64_t)w[1]<<32),ring;struct xhcih_device *d;
+    if(!h->slot_device[slot]) return;                      /* a disabled slot's stragglers */
+    d=&h->device[h->slot_device[slot]-1u];
+    if(dci==1u) {
+        if(!h->transfer_pending || h->transfer_slot!=slot) return;
+        if(pointer==h->transfer_data && code==CC_SHORT) {
+            h->transfer_short=1;h->transfer_residue=residue;
+        } else if(pointer==h->transfer_status || (code!=CC_SUCCESS && code!=CC_SHORT)) {
+            h->transfer_code=code;h->transfer_pending=0;
+        }
+        return;
+    }
+    for(i=0;i<d->interfaces;++i) {
+        struct xhcih_interface *f=&d->iface[i];uint8_t copy[BUFFER_STRIDE];
+        if(f->dci!=dci || !f->queued_on) continue;
+        if(code==CC_STALL || code==CC_TRANSACTION || code==CC_BABBLE) { f->recover=(uint8_t)code;return; }
+        if(code!=CC_SUCCESS && code!=CC_SHORT) return;     /* stopped/ignored */
+        ring=bus(d,PAGE_RING+i);
+        if(pointer<ring || pointer-ring>=(RING_TRBS-1u)*16u || (pointer&15u) || residue>f->transfer) return;
+        index=(uint32_t)((pointer-ring)/16u);residue=f->transfer-residue;
+        if(dsync(h,d,(PAGE_BUFFER+i)*PAGE+index*BUFFER_STRIDE,f->transfer,0)) return;
+        xhci_i_copy(copy,page(d,PAGE_BUFFER+i)+index*BUFFER_STRIDE,residue);
+        if(!queue_report(h,d,i)) (void)doorbell(h,slot,dci);
+        if(residue) deliver(h,d,i,copy,residue);
+        return;
+    }
+}
+
+/* Consumes posted events. Never blocks. Unknown event types are ignored. */
+static int pump(struct xhcih *h)
+{
+    struct xhci_device *x=h->x;uint32_t n,w[4],i,type,offset,control;uint8_t *event;int r;
+    if(h->dead) return XHCI_CONTROLLER_ERROR;
+    if((r=xhci_i_health(x))!=0) goto fatal;
+    for(n=0;n<EVENTS_PER_PUMP;++n) {
+        offset=XHCI_EVENT_OFFSET+x->event_index*16u;event=(uint8_t *)x->dma.cpu+offset;
+        if((r=xhci_i_sync(x,&x->dma,offset,16u,0))!=0) goto fatal;
+        control=xhci_i_get32(event+12);
+        if((control&1u)!=x->event_cycle) return XHCI_OK;
+        for(i=0;i<3u;++i) w[i]=xhci_i_get32(event+i*4u);
+        w[3]=control;type=(control>>10)&63u;
+        if((r=xhci_i_ack(x))!=0) goto fatal;
+        if(type==EV_TRANSFER) transfer_event(h,w);
+        else if(type==EV_COMMAND) {
+            uint64_t pointer=(uint64_t)w[0]|((uint64_t)w[1]<<32);
+            if(h->command_pending && pointer==h->command_pointer) {
+                h->command_code=w[2]>>24;h->command_slot=w[3]>>24;h->command_pending=0;
+            }
+        } else if(type==EV_PORT) h->port_dirty=1;
+    }
+    return XHCI_OK;
+fatal:
+    h->dead=1;h->last_error=r;return r;
+}
+
+/* One command ring TRB; returns XHCI_COMPLETION_ERROR for a refused command. A
+ * command that never completes means the controller is unusable. */
+static int command(struct xhcih *h,uint32_t type,uint64_t parameter,uint32_t control,uint32_t *slot)
+{
+    struct xhci_device *x=h->x;uint8_t *ring=x->dma.cpu,*p;uint32_t offset;uint64_t start;int r;
+    if(h->dead) return XHCI_CONTROLLER_ERROR;
+    if(x->command_index>=XHCI_COMMAND_TRBS-1u) {
+        uint32_t link=XHCI_COMMAND_OFFSET+(XHCI_COMMAND_TRBS-1u)*16u;
+        trb(ring+link,x->dma.bus+XHCI_COMMAND_OFFSET,0,((uint32_t)TRB_LINK<<10)|2u|x->command_cycle);
+        if((r=xhci_i_sync(x,&x->dma,link,16u,1))!=0) return r;
+        x->command_index=0;x->command_cycle^=1u;
+    }
+    offset=XHCI_COMMAND_OFFSET+x->command_index*16u;p=ring+offset;
+    trb(p,parameter,0,(type<<10)|control|(x->command_cycle^1u));
+    if((r=xhci_i_sync(x,&x->dma,offset,16u,1))!=0) return r;
+    xhci_i_put32(p+12,(type<<10)|control|x->command_cycle);
+    if((r=xhci_i_sync(x,&x->dma,offset+12u,4u,1))!=0) return r;
+    h->command_pointer=x->dma.bus+offset;h->command_pending=1;++x->command_index;
+    if((r=xhci_i_write(x,x->doorbell_base,0))!=0) return r;
+    start=now_us(h);
+    while(h->command_pending) {
+        if((r=pump(h))!=0) return r;
+        if(!h->command_pending) break;
+        if(now_us(h)-start>=COMMAND_US) { h->dead=1;return h->last_error=XHCI_TIMEOUT; }
+        h->sink.sleep_us(h->sink.context,100u);
+    }
+    if(slot) *slot=h->command_slot;
+    return h->command_code==CC_SUCCESS?XHCI_OK:XHCI_COMPLETION_ERROR;
+}
+static uint32_t slot_ep(const struct xhcih_device *d,uint32_t dci)
+{ return ((uint32_t)d->slot<<24)|(dci<<16); }
+
+/* Returns EP0 to a usable state after a STALL, error or timeout. */
+static int ep0_recover(struct xhcih *h,struct xhcih_device *d)
+{
+    uint32_t state;uint64_t dequeue;int r;
+    if(dsync(h,d,h->stride,4u,0)) return XHCI_IO;
+    state=xhci_i_get32(page(d,PAGE_OUTPUT)+h->stride)&7u;
+    if(state==2u) r=command(h,CMD_RESET_EP,0,slot_ep(d,1u),0);
+    else if(state==1u) r=command(h,15u,0,slot_ep(d,1u),0);       /* Stop Endpoint */
+    else r=XHCI_OK;
+    if(r) return r;
+    if(d->ep0_index>=RING_TRBS-1u) {
+        d->ep0_index=0;d->ep0_cycle^=1u;
+        dequeue=bus(d,PAGE_EP0);
+    } else dequeue=bus(d,PAGE_EP0)+d->ep0_index*16u;
+    /* Invalidate anything the failed TD left ahead of the new position. */
+    xhci_i_zero(page(d,PAGE_EP0),RING_TRBS*16u);
+    d->ep0_index=(uint32_t)((dequeue-bus(d,PAGE_EP0))/16u);
+    {
+        uint32_t i;
+        for(i=0;i<RING_TRBS;++i)
+            xhci_i_put32(page(d,PAGE_EP0)+i*16u+12u,d->ep0_cycle^1u);
+    }
+    if(dsync(h,d,PAGE_EP0*PAGE,RING_TRBS*16u,1)) return XHCI_IO;
+    return command(h,CMD_SET_DEQUEUE,dequeue|d->ep0_cycle,slot_ep(d,1u),0);
+}
+
+/* Control transfer on EP0. IN data is left in the device's data page; OUT data
+ * must be placed there by the caller. *actual receives the IN byte count. */
+static int control(struct xhcih *h,struct xhcih_device *d,uint32_t request_type,uint32_t request,
+                   uint32_t value,uint32_t index,uint32_t length,uint32_t *actual)
+{
+    uint32_t offset,cycle,first,first_cycle,in=request_type&0x80u;uint64_t start;int r;
+    if(length>PAGE || h->dead || !d->used) return XHCI_INVALID;
+    if(in && length) {
+        xhci_i_zero(page(d,PAGE_DATA),length);
+        if(dsync(h,d,PAGE_DATA*PAGE,length,1)) return XHCI_IO;
+    } else if(length && dsync(h,d,PAGE_DATA*PAGE,length,1)) return XHCI_IO;
+    first=ring_next(h,d,PAGE_EP0,&d->ep0_index,&d->ep0_cycle,&first_cycle);
+    trb((uint8_t *)d->dma.cpu+first,
+        (uint64_t)request_type|((uint64_t)request<<8)|((uint64_t)value<<16)|((uint64_t)index<<32)|
+        ((uint64_t)length<<48),8u,
+        ((uint32_t)TRB_SETUP<<10)|(1u<<6)|((length?(in?3u:2u):0u)<<16)|(first_cycle^1u));
+    h->transfer_data=0;
+    if(length) {
+        offset=ring_next(h,d,PAGE_EP0,&d->ep0_index,&d->ep0_cycle,&cycle);
+        trb((uint8_t *)d->dma.cpu+offset,bus(d,PAGE_DATA),length,
+            ((uint32_t)TRB_DATA<<10)|(in?(1u<<16)|(1u<<2):0u)|cycle);
+        if(dsync(h,d,offset,16u,1)) return XHCI_IO;
+        h->transfer_data=d->dma.bus+offset;
+    }
+    offset=ring_next(h,d,PAGE_EP0,&d->ep0_index,&d->ep0_cycle,&cycle);
+    trb((uint8_t *)d->dma.cpu+offset,0,0,
+        ((uint32_t)TRB_STATUS<<10)|(1u<<5)|((length&&in)?0u:(1u<<16))|cycle);
+    h->transfer_status=d->dma.bus+offset;
+    if(dsync(h,d,offset,16u,1) || dsync(h,d,first,16u,1)) return XHCI_IO;
+    h->transfer_slot=d->slot;h->transfer_pending=1;h->transfer_short=0;h->transfer_residue=0;h->transfer_code=0;
+    xhci_i_put32((uint8_t *)d->dma.cpu+first+12u,xhci_i_get32((uint8_t *)d->dma.cpu+first+12u)^1u);
+    if(dsync(h,d,first+12u,4u,1) || doorbell(h,d->slot,1u)) { h->transfer_pending=0;return XHCI_IO; }
+    start=now_us(h);
+    while(h->transfer_pending) {
+        if((r=pump(h))!=0) { h->transfer_pending=0;return r; }
+        if(!h->transfer_pending) break;
+        if(now_us(h)-start>=TRANSFER_US) {
+            h->transfer_pending=0;
+            if(ep0_recover(h,d)) d->ep0_broken=1;
+            return XHCI_TIMEOUT;
+        }
+        h->sink.sleep_us(h->sink.context,100u);
+    }
+    if(h->transfer_code!=CC_SUCCESS && h->transfer_code!=CC_SHORT) {
+        if(ep0_recover(h,d)) d->ep0_broken=1;
+        return XHCI_COMPLETION_ERROR;
+    }
+    if(in && length && dsync(h,d,PAGE_DATA*PAGE,length,0)) return XHCI_IO;
+    if(actual) *actual=length-(h->transfer_short?h->transfer_residue:0u);
+    return XHCI_OK;
+}
+static int get(struct xhcih *h,struct xhcih_device *d,uint32_t type,uint32_t request,
+               uint32_t value,uint32_t index,uint32_t length,uint32_t need)
+{
+    uint32_t actual=0;int r=control(h,d,type,request,value,index,length,&actual);
+    return r?r:actual<need?XHCI_BAD_EVENT:XHCI_OK;
+}
+
+/* ---------------------------------------------------------------- contexts */
+static uint8_t *input(struct xhcih *h,struct xhcih_device *d,uint32_t n)
+{ return page(d,PAGE_INPUT)+(size_t)n*h->stride; }
+/* Input slot context = a copy of the output slot context. */
+static int input_from_output(struct xhcih *h,struct xhcih_device *d,uint32_t add)
+{
+    uint32_t i;
+    xhci_i_zero(page(d,PAGE_INPUT),PAGE);
+    if(dsync(h,d,PAGE_OUTPUT*PAGE,h->stride,0)) return XHCI_IO;
+    xhci_i_put32(input(h,d,0)+4,add);
+    for(i=0;i<16u;i+=4u) xhci_i_put32(input(h,d,1)+i,xhci_i_get32(page(d,PAGE_OUTPUT)+i));
+    xhci_i_put32(input(h,d,1)+12,0);
+    return XHCI_OK;
+}
+static int input_command(struct xhcih *h,struct xhcih_device *d,uint32_t type)
+{
+    if(dsync(h,d,PAGE_INPUT*PAGE,PAGE,1)) return XHCI_IO;
+    return command(h,type,bus(d,PAGE_INPUT),(uint32_t)d->slot<<24,0);
+}
+static int address_device(struct xhcih *h,struct xhcih_device *d)
+{
+    uint8_t *slot,*ep0;
+    xhci_i_zero(page(d,PAGE_INPUT),PAGE);
+    xhci_i_put32(input(h,d,0)+4,3u);
+    slot=input(h,d,1);ep0=input(h,d,2);
+    xhci_i_put32(slot,d->route|((uint32_t)d->speed<<20)|(1u<<27));
+    xhci_i_put32(slot+4,(uint32_t)d->root_port<<16);
+    xhci_i_put32(slot+8,(uint32_t)d->tt_slot|((uint32_t)d->tt_port<<8));
+    xhci_i_put32(ep0+4,(d->ep0_packet<<16)|(4u<<3)|(3u<<1));
+    xhci_i_put64(ep0+8,bus(d,PAGE_EP0)|1u);
+    xhci_i_put32(ep0+16,8u);
+    return input_command(h,d,CMD_ADDRESS);
+}
+static uint32_t interval(uint32_t speed,uint32_t b)
+{
+    uint32_t v,e=0;
+    if(!b) b=1;
+    if(speed==3u) { if(b>16u) b=16u;return b-1u; }          /* 125 us exponent */
+    v=b*8u;while(v>1u) { v>>=1;++e; }                        /* floor(log2(8*ms)) */
+    return e<3u?3u:e>10u?10u:e;
+}
+static void endpoint_context(struct xhcih *h,struct xhcih_device *d,uint32_t i)
+{
+    struct xhcih_interface *f=&d->iface[i];uint8_t *ep=input(h,d,f->dci+1u);
+    xhci_i_put32(ep,(uint32_t)f->interval<<16);
+    xhci_i_put32(ep+4,((uint32_t)f->mps<<16)|(7u<<3)|(3u<<1));
+    xhci_i_put64(ep+8,bus(d,PAGE_RING+i)|1u);
+    xhci_i_put32(ep+16,(uint32_t)f->mps|((uint32_t)f->mps<<16));
+}
+
+/* ---------------------------------------------------------------- HID reports */
+static int32_t range_of(const struct shz_hid_layout *l,uint32_t usage,int32_t *minimum)
+{
+    uint32_t i;
+    for(i=0;i<l->count;++i) if(l->fields[i].page==1u && l->fields[i].usage==usage) {
+        *minimum=l->fields[i].minimum;return l->fields[i].maximum;
+    }
+    *minimum=0;return 0;
+}
+static void deliver(struct xhcih *h,struct xhcih_device *d,uint32_t i,const uint8_t *r,uint32_t n)
+{
+    struct xhcih_interface *f=&d->iface[i];struct xhcih_pointer p;
+    ++h->reports;
+    if(f->kind==XHCIH_KEYBOARD) {
+        if(n>=8u && h->sink.keyboard) h->sink.keyboard(h->sink.context,f->id,r);
+        return;
+    }
+    xhci_i_zero(&p,sizeof(p));
+    if(f->kind==XHCIH_BOOT_MOUSE) {
+        if(n<3u) return;
+        p.buttons=r[0]&31u;p.x=(int8_t)r[1];p.y=(int8_t)r[2];
+        if(n>=4u) p.wheel=(int8_t)r[3];
+    } else {
+        struct shz_hid_value v[SHZ_HID_FIELDS];size_t count=0,k;uint32_t axes=0;
+        const struct shz_hid_layout *l=&h->layout[f->layout];
+        if(shz_hid_decode(l,r,n,v,SHZ_HID_FIELDS,&count)!=SHZ_DRIVER_OK) return;
+        for(k=0;k<count;++k) {
+            if(v[k].page==1u && v[k].usage==0x30u) { p.x=v[k].value;p.absolute=!(v[k].flags&4u);axes|=1u; }
+            else if(v[k].page==1u && v[k].usage==0x31u) { p.y=v[k].value;axes|=2u; }
+            else if(v[k].page==1u && v[k].usage==0x38u) p.wheel=v[k].value;
+            else if(v[k].page==9u && v[k].usage>=1u && v[k].usage<=5u && v[k].value)
+                p.buttons|=(uint8_t)(1u<<(v[k].usage-1u));
+        }
+        /* A report without axes (another report ID of this interface) is not pointer input. */
+        if(axes!=3u) return;
+        if(p.absolute) { p.x_max=range_of(l,0x30u,&p.x_min);p.y_max=range_of(l,0x31u,&p.y_min); }
+    }
+    if(h->sink.pointer) h->sink.pointer(h->sink.context,f->id,&p);
+}
+
+/* ---------------------------------------------------------------- attach / detach */
+static void detach(struct xhcih *h,uint32_t index)
+{
+    struct xhcih_device *d=&h->device[index];uint32_t i;int r=XHCI_OK;
+    if(!d->used || d->gone) return;
+    d->gone=1;
+    for(i=1;i<=XHCIH_HUB_PORTS;++i) if(d->child[i]) detach(h,d->child[i]-1u);
+    for(i=0;i<d->interfaces;++i) {
+        struct xhcih_interface *f=&d->iface[i];
+        if(f->queued_on && h->sink.detached) h->sink.detached(h->sink.context,f->id);
+        f->queued_on=0;
+        if(f->kind==XHCIH_MOUSE) h->layout_used[f->layout]=0;
+    }
+    if(d->slot) {
+        h->slot_device[d->slot]=0;
+        r=command(h,CMD_DISABLE,0,(uint32_t)d->slot<<24,0);
+        if(r!=XHCI_TIMEOUT && !h->dead) {
+            xhci_i_put64((uint8_t *)h->x->dma.cpu+d->slot*8u,0);
+            (void)xhci_i_sync(h->x,&h->x->dma,d->slot*8u,8u,1);
+        }
+    }
+    if(d->parent) h->device[d->parent-1u].child[d->parent_port]=0;
+    else if(h->port_child[d->root_port]==index+1u) h->port_child[d->root_port]=0;
+    /* A controller that no longer answers may still own the context pages. */
+    if(!h->dead && r!=XHCI_TIMEOUT) {
+        h->x->ops.release(h->x->ops.context,&d->dma);
+        xhci_i_zero(d,sizeof(*d));
+    }
+}
+
+struct candidate { uint32_t number,subclass,protocol,report_bytes,address,mps,interval; };
+/* HID alternate-0 interfaces with an interrupt-IN endpoint. */
+static uint32_t candidates(const uint8_t *raw,uint32_t total,struct candidate *out,uint32_t max)
+{
+    uint32_t pos=0,len,n=0,in_hid=0;struct candidate c;
+    xhci_i_zero(&c,sizeof(c));
+    while(pos+2u<=total) {
+        len=raw[pos];
+        if(len<2u || len>total-pos) break;
+        if(raw[pos+1]==4u && len>=9u) {
+            if(in_hid && c.address && n<max) out[n++]=c;
+            in_hid=raw[pos+5]==3u && !raw[pos+3];
+            xhci_i_zero(&c,sizeof(c));
+            c.number=raw[pos+2];c.subclass=raw[pos+6];c.protocol=raw[pos+7];
+        } else if(in_hid && raw[pos+1]==0x21u && len>=9u) {
+            if(raw[pos+6]==0x22u) c.report_bytes=rd16(raw+pos+7);
+        } else if(in_hid && raw[pos+1]==5u && len>=7u) {
+            if(!c.address && (raw[pos+3]&3u)==3u && (raw[pos+2]&0x80u)) {
+                c.address=raw[pos+2];c.mps=rd16(raw+pos+4)&0x7ffu;c.interval=raw[pos+6];
+            }
+        }
+        pos+=len;
+    }
+    if(in_hid && c.address && n<max) out[n++]=c;
+    return n;
+}
+
+static int setup_hid(struct xhcih *h,struct xhcih_device *d,const struct candidate *c,uint32_t count)
+{
+    uint32_t i,k,maximum=1u,add=1u;int r;
+    for(i=0;i<count && d->interfaces<XHCIH_INTERFACES;++i) {
+        struct xhcih_interface *f=&d->iface[d->interfaces];uint32_t dci=(c[i].address&15u)*2u+1u,bytes;
+        xhci_i_zero(f,sizeof(*f));
+        if(!(c[i].address&15u) || !c[i].mps || c[i].mps>BUFFER_STRIDE || (add&(1u<<dci))) continue;
+        f->number=(uint8_t)c[i].number;f->dci=(uint8_t)dci;f->mps=(uint16_t)c[i].mps;
+        f->transfer=f->mps;f->interval=(uint16_t)interval(d->speed,c[i].interval);
+        if(c[i].subclass==1u && c[i].protocol==1u) {
+            /* SET_PROTOCOL(boot); SET_IDLE(0) is optional and often stalled. */
+            if(control(h,d,0x21,0x0b,0,c[i].number,0,0)) continue;
+            (void)control(h,d,0x21,0x0a,0,c[i].number,0,0);
+            f->kind=XHCIH_KEYBOARD;f->leds=0xffu;
+            if(f->transfer<8u) f->transfer=8u;
+        } else {
+            for(k=0;k<XHCIH_LAYOUTS && h->layout_used[k];++k) {}
+            if(k<XHCIH_LAYOUTS && c[i].report_bytes && c[i].report_bytes<=SHZ_HID_DESCRIPTOR_MAX &&
+               !get(h,d,0x81,6,0x2200,c[i].number,c[i].report_bytes,c[i].report_bytes) &&
+               shz_hid_parse_report(page(d,PAGE_DATA),c[i].report_bytes,&h->layout[k])==SHZ_DRIVER_OK &&
+               h->layout[k].pointer) {
+                f->kind=XHCIH_MOUSE;f->layout=(uint8_t)k;h->layout_used[k]=1;
+                for(bytes=0,k=0;k<h->layout[f->layout].report_count;++k) {
+                    uint32_t n=(h->layout[f->layout].reports[k].bits+7u)/8u+h->layout[f->layout].numbered;
+                    if(n>bytes) bytes=n;
+                }
+                if(bytes>f->transfer && bytes<=BUFFER_STRIDE) f->transfer=(uint16_t)bytes;
+                (void)control(h,d,0x21,0x0a,0,c[i].number,0,0);
+            } else if(c[i].subclass==1u && c[i].protocol==2u &&
+                      !control(h,d,0x21,0x0b,0,c[i].number,0,0)) {
+                f->kind=XHCIH_BOOT_MOUSE;
+                if(f->transfer<4u) f->transfer=4u;
+            } else continue;
+        }
+        f->cycle=1u;add|=1u<<dci;if(dci>maximum) maximum=dci;
+        ++d->interfaces;                /* detach() now returns its layout */
+        if(d->ep0_broken) return XHCI_IO;
+    }
+    if(!d->interfaces) return XHCI_UNSUPPORTED;
+    if((r=input_from_output(h,d,add))!=0) return r;
+    xhci_i_put32(input(h,d,1),(xhci_i_get32(input(h,d,1))&~(31u<<27))|(maximum<<27));
+    for(i=0;i<d->interfaces;++i) endpoint_context(h,d,i);
+    if((r=input_command(h,d,CMD_CONFIGURE))!=0) return r;
+    for(i=0;i<d->interfaces;++i) {
+        struct xhcih_interface *f=&d->iface[i];
+        f->id=++h->next_id;f->queued_on=1;
+        for(k=0;k<QUEUE_DEPTH;++k) if((r=queue_report(h,d,i))!=0) return r;
+        if((r=doorbell(h,d->slot,f->dci))!=0) return r;
+        ++h->attached;
+        if(h->sink.attached)
+            h->sink.attached(h->sink.context,f->id,f->kind==XHCIH_KEYBOARD,d->root_port,d->vendor,d->product);
+    }
+    return XHCI_OK;
+}
+
+static int setup_hub(struct xhcih *h,struct xhcih_device *d,uint32_t protocol)
+{
+    uint8_t *data=page(d,PAGE_DATA);uint32_t i;int r;
+    if(d->depth>=DEPTH_MAX) return XHCI_UNSUPPORTED;
+    if((r=get(h,d,0xa0,6,0x2900,0,8,7))!=0) return r;
+    d->hub_ports=data[2]>XHCIH_HUB_PORTS?XHCIH_HUB_PORTS:data[2];
+    d->power_good=data[5];
+    d->ttt=d->speed==3u?(uint8_t)((rd16(data+3)>>5)&3u):0u;
+    (void)protocol;                     /* alternate 0 keeps a single TT */
+    if((r=input_from_output(h,d,1u))!=0) return r;
+    xhci_i_put32(input(h,d,1),xhci_i_get32(input(h,d,1))|(1u<<26));
+    xhci_i_put32(input(h,d,1)+4,(xhci_i_get32(input(h,d,1)+4)&0x00ffffffu)|((uint32_t)d->hub_ports<<24));
+    xhci_i_put32(input(h,d,1)+8,(xhci_i_get32(input(h,d,1)+8)&~(3u<<16))|((uint32_t)d->ttt<<16));
+    if((r=input_command(h,d,CMD_CONFIGURE))!=0) return r;
+    d->hub=1;
+    for(i=1;i<=d->hub_ports;++i) if((r=control(h,d,0x23,3,8,i,0,0))!=0) return r;
+    delay(h,(uint32_t)d->power_good*2000u+100000u);
+    h->next_hub_us=0;
+    return XHCI_OK;
+}
+
+/* Addresses and configures the device that was just reset on a port. */
+static int enumerate(struct xhcih *h,uint32_t root_port,uint32_t parent,uint32_t parent_port,
+                     uint32_t speed,uint32_t *stage)
+{
+    struct xhcih_device *d,*p=parent?&h->device[parent-1u]:0;uint8_t *data;
+    struct candidate c[XHCIH_INTERFACES];uint32_t index,i,slot=0,total,value,count,klass,protocol;int r;
+    *stage=1;
+    for(index=0;index<XHCIH_DEVICES && h->device[index].used;++index) {}
+    if(index==XHCIH_DEVICES) return XHCI_NO_MEMORY;
+    d=&h->device[index];xhci_i_zero(d,sizeof(*d));
+    if(!h->x->ops.allocate(h->x->ops.context,XHCIH_DEVICE_PAGES*PAGE,PAGE,
+                           (h->x->hccparams1&1u)?UINT64_MAX:UINT32_MAX,&d->dma)) return XHCI_NO_MEMORY;
+    xhci_i_zero(d->dma.cpu,XHCIH_DEVICE_PAGES*PAGE);
+    d->used=1;d->speed=(uint8_t)speed;d->root_port=(uint8_t)root_port;d->ep0_cycle=1;
+    if(p) {
+        uint32_t shift=(uint32_t)p->depth*4u;
+        d->parent=(uint8_t)parent;d->parent_port=(uint8_t)parent_port;d->depth=(uint8_t)(p->depth+1u);
+        d->route=p->route|(parent_port<<shift);
+        if(speed!=3u) {             /* low/full speed below a high-speed hub uses its TT */
+            if(p->speed==3u) { d->tt_slot=p->slot;d->tt_port=(uint8_t)parent_port; }
+            else { d->tt_slot=p->tt_slot;d->tt_port=p->tt_port; }
+        }
+        p->child[parent_port]=(uint8_t)(index+1u);
+    } else h->port_child[root_port]=(uint8_t)(index+1u);
+    d->ep0_packet=speed==3u?64u:8u;
+    if(dsync(h,d,0,XHCIH_DEVICE_PAGES*PAGE,1)) { r=XHCI_IO;goto fail; }
+    *stage=2;
+    if((r=command(h,CMD_ENABLE,0,(uint32_t)h->port_type[root_port]<<16,&slot))!=0) goto fail;
+    if(!slot || slot>h->x->enabled_slots) { r=XHCI_BAD_EVENT;goto fail; }
+    d->slot=(uint8_t)slot;h->slot_device[slot]=(uint8_t)(index+1u);
+    xhci_i_put64((uint8_t *)h->x->dma.cpu+slot*8u,bus(d,PAGE_OUTPUT));
+    if((r=xhci_i_sync(h->x,&h->x->dma,slot*8u,8u,1))!=0) goto fail;
+    *stage=3;
+    if((r=address_device(h,d))!=0) goto fail;
+    delay(h,10000u);
+    data=page(d,PAGE_DATA);
+    *stage=4;
+    if((r=get(h,d,0x80,6,0x0100,0,8,8))!=0) goto fail;
+    value=data[7];
+    if(speed==1u && value!=d->ep0_packet && (value==8u || value==16u || value==32u || value==64u)) {
+        d->ep0_packet=value;
+        xhci_i_zero(page(d,PAGE_INPUT),PAGE);
+        xhci_i_put32(input(h,d,0)+4,2u);
+        xhci_i_put32(input(h,d,2)+4,value<<16);
+        if((r=input_command(h,d,CMD_EVALUATE))!=0) goto fail;
+    }
+    if((r=get(h,d,0x80,6,0x0100,0,18,18))!=0) goto fail;
+    klass=data[4];protocol=data[6];
+    d->vendor=(uint16_t)rd16(data+8);d->product=(uint16_t)rd16(data+10);
+    *stage=5;
+    if((r=get(h,d,0x80,6,0x0200,0,9,9))!=0) goto fail;
+    total=rd16(data+2);value=data[5];
+    if(data[1]!=2u || total<9u) { r=XHCI_BAD_EVENT;goto fail; }
+    if(total>PAGE) total=PAGE;
+    if((r=get(h,d,0x80,6,0x0200,0,total,total))!=0) goto fail;
+    count=candidates(data,total,c,XHCIH_INTERFACES);
+    if(klass!=9u && !count) return XHCI_OK;  /* another class: stays addressed, unused */
+    *stage=6;
+    if((r=control(h,d,0x00,9,value,0,0,0))!=0) goto fail;
+    *stage=7;
+    r=klass==9u?setup_hub(h,d,protocol):setup_hid(h,d,c,count);
+    if(r==XHCI_UNSUPPORTED) return XHCI_OK;
+    if(!r) return XHCI_OK;
+fail:
+    for(i=0;i<d->interfaces;++i) d->iface[i].queued_on=0;
+    detach(h,index);
+    return r;
+}
+
+/* ---------------------------------------------------------------- root ports */
+static int port_write(struct xhcih *h,uint32_t port,uint32_t state,uint32_t set)
+{ return xhci_i_write(h->x,port_reg(h->x,port),(state&PORT_KEEP)|set); }
+static void failed(struct xhcih *h,uint32_t port,int error,uint32_t stage)
+{
+    ++h->failures;h->last_error=error;
+    if(h->sink.failed) h->sink.failed(h->sink.context,port,error,stage);
+}
+static void root_port(struct xhcih *h,uint32_t port)
+{
+    uint32_t s,stage=0,speed;uint64_t start;int r;
+    if(xhci_i_read(h->x,port_reg(h->x,port),&s) || s==UINT32_MAX) return;
+    if(s&PORT_CHANGES) (void)port_write(h,port,s,s&PORT_CHANGES);
+    if(!(s&PORT_CCS) || (s&PORT_CSC)) {
+        if(h->port_child[port]) detach(h,h->port_child[port]-1u);
+        h->port_attempts[port]=0;
+        if(!(s&PORT_CCS)) return;
+    }
+    if(h->port_child[port] || h->port_attempts[port]>=ATTEMPTS) return;
+    delay(h,100000u);                                              /* connect debounce */
+    if(xhci_i_read(h->x,port_reg(h->x,port),&s) || !(s&PORT_CCS)) return;
+    ++h->port_attempts[port];
+    (void)port_write(h,port,s,(s&PORT_CHANGES)|PORT_PR);
+    start=now_us(h);
+    for(;;) {
+        if(xhci_i_read(h->x,port_reg(h->x,port),&s)) return;
+        if(!(s&PORT_CCS)) return;
+        if((s&PORT_PRC) && !(s&PORT_PR)) break;
+        if(now_us(h)-start>=500000u) { failed(h,port,XHCI_TIMEOUT,0);return; }
+        h->sink.sleep_us(h->sink.context,1000u);
+    }
+    (void)port_write(h,port,s,s&PORT_CHANGES);
+    speed=(s>>10)&15u;
+    if(!(s&PORT_PED) || speed<1u || speed>3u) { failed(h,port,XHCI_UNSUPPORTED,0);return; }
+    delay(h,20000u);                                               /* reset recovery */
+    r=enumerate(h,port,0,0,speed,&stage);
+    if(r) failed(h,port,r,stage);
+    else if(h->port_child[port]) h->port_attempts[port]=0;
+}
+static void scan_root(struct xhcih *h)
+{
+    uint32_t port;
+    for(port=1;port<=h->x->max_ports && port<XHCIH_PORTS && !h->dead;++port)
+        if(h->port_usb2[port]) root_port(h,port);
+}
+
+/* ---------------------------------------------------------------- hubs */
+static void hub_port(struct xhcih *h,uint32_t index,uint32_t port)
+{
+    struct xhcih_device *d=&h->device[index];uint32_t status,change,speed,stage=0;uint64_t start;int r;
+    if(get(h,d,0xa3,0,0,port,4,4)) return;
+    status=rd16(page(d,PAGE_DATA));change=rd16(page(d,PAGE_DATA)+2);
+    if(change&1u) {
+        if(control(h,d,0x23,1,16,port,0,0)) return;
+        if(d->child[port]) detach(h,d->child[port]-1u);
+        d->attempts[port]=0;
+    }
+    if(change&2u) (void)control(h,d,0x23,1,17,port,0,0);
+    if(!(status&1u)) {
+        if(d->child[port]) detach(h,d->child[port]-1u);
+        d->attempts[port]=0;return;
+    }
+    if(d->child[port] || d->attempts[port]>=ATTEMPTS) return;
+    delay(h,100000u);
+    ++d->attempts[port];
+    if(control(h,d,0x23,3,4,port,0,0)) return;                    /* PORT_RESET */
+    start=now_us(h);
+    for(;;) {
+        h->sink.sleep_us(h->sink.context,10000u);
+        if(get(h,d,0xa3,0,0,port,4,4)) return;
+        status=rd16(page(d,PAGE_DATA));change=rd16(page(d,PAGE_DATA)+2);
+        if(change&16u) break;
+        if(now_us(h)-start>=800000u) { failed(h,d->root_port,XHCI_TIMEOUT,0);return; }
+    }
+    (void)control(h,d,0x23,1,20,port,0,0);                        /* C_PORT_RESET */
+    if(!(status&1u) || !(status&2u)) return;
+    speed=(status&0x200u)?2u:(status&0x400u)?3u:1u;
+    delay(h,20000u);
+    r=enumerate(h,d->root_port,index+1u,port,speed,&stage);
+    if(r) failed(h,d->root_port,r,stage);
+    else if(d->child[port]) d->attempts[port]=0;
+}
+static void scan_hubs(struct xhcih *h)
+{
+    uint32_t i,port;
+    for(i=0;i<XHCIH_DEVICES && !h->dead;++i)
+        for(port=1;h->device[i].used && h->device[i].hub && !h->device[i].gone &&
+                   port<=h->device[i].hub_ports && !h->dead;++port) hub_port(h,i,port);
+}
+
+/* ---------------------------------------------------------------- deferred endpoint work */
+static void recover(struct xhcih *h,struct xhcih_device *d,uint32_t i)
+{
+    struct xhcih_interface *f=&d->iface[i];uint32_t code=f->recover,k;int r;
+    f->recover=0;
+    if(++f->recoveries>RECOVERY_MAX) { f->queued_on=0;if(h->sink.detached) h->sink.detached(h->sink.context,f->id);return; }
+    r=command(h,CMD_RESET_EP,0,slot_ep(d,f->dci),0);
+    if(r) return;
+    xhci_i_zero(page(d,PAGE_RING+i),RING_TRBS*16u);
+    if(dsync(h,d,(PAGE_RING+i)*PAGE,RING_TRBS*16u,1)) return;
+    f->index=0;f->cycle=1;
+    if(command(h,CMD_SET_DEQUEUE,bus(d,PAGE_RING+i)|1u,slot_ep(d,f->dci),0)) return;
+    if(code==CC_STALL) (void)control(h,d,0x02,1,0,0x80u|(f->dci>>1),0,0); /* clear ENDPOINT_HALT */
+    for(k=0;k<QUEUE_DEPTH;++k) if(queue_report(h,d,i)) return;
+    (void)doorbell(h,d->slot,f->dci);
+}
+static void service_interfaces(struct xhcih *h)
+{
+    uint32_t n,i;
+    for(n=0;n<XHCIH_DEVICES && !h->dead;++n) {
+        struct xhcih_device *d=&h->device[n];
+        for(i=0;d->used && i<d->interfaces && !h->dead;++i) {
+            struct xhcih_interface *f=&d->iface[i];
+            if(!f->queued_on) continue;
+            if(f->recover) recover(h,d,i);
+            if(f->kind==XHCIH_KEYBOARD && f->leds!=h->leds && !d->ep0_broken) {
+                f->leds=(uint8_t)h->leds;
+                page(d,PAGE_DATA)[0]=(uint8_t)h->leds;
+                (void)control(h,d,0x21,0x09,0x0200,f->number,1,0);      /* SET_REPORT(output) */
+            }
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- host */
+/* Supported Protocol capabilities: which root ports are USB 2.0 and their slot type. */
+static int protocols(struct xhcih *h)
+{
+    struct xhci_device *x=h->x;uint32_t offset=(x->hccparams1>>16)*4u,header,ports,slot,next,i,count=0;
+    int found=0;
+    while(offset && ++count<=256u) {
+        if(xhci_i_read(x,offset,&header)) return XHCI_IO;
+        next=((header>>8)&255u)*4u;
+        if((header&255u)==2u && (header>>24)==2u) {
+            if(xhci_i_read(x,offset+8u,&ports) || xhci_i_read(x,offset+12u,&slot)) return XHCI_IO;
+            for(i=ports&255u;i && i<(ports&255u)+((ports>>8)&255u) && i<XHCIH_PORTS;++i) {
+                h->port_usb2[i]=1;h->port_type[i]=(uint8_t)(slot&31u);found=1;
+            }
+        }
+        if(!next) break;
+        offset+=next;
+    }
+    return found?XHCI_OK:XHCI_UNSUPPORTED;
+}
+int xhcih_open(struct xhcih *h,struct xhci_device *x,const struct xhcih_sink *sink)
+{
+    uint32_t port,s;int r,powered=0;
+    if(!h || !x || !sink || !sink->sleep_us || x->state!=XHCI_READY || !x->host_mode) return XHCI_INVALID;
+    xhci_i_zero(h,sizeof(*h));h->x=x;h->sink=*sink;
+    h->stride=(x->hccparams1&4u)?64u:32u;
+    if((r=protocols(h))!=0) return r;
+    for(port=1;port<=x->max_ports && port<XHCIH_PORTS;++port) {
+        if(xhci_i_read(x,port_reg(x,port),&s) || (s&PORT_PP)) continue;
+        (void)port_write(h,port,s,PORT_PP);powered=1;
+    }
+    delay(h,powered?120000u:20000u);
+    scan_root(h);scan_hubs(h);
+    h->port_dirty=0;
+    return h->dead?h->last_error:XHCI_OK;
+}
+int xhcih_poll(struct xhcih *h)
+{
+    uint64_t now;
+    if(!h || !h->x || h->dead) return XHCI_CONTROLLER_ERROR;
+    if(pump(h)) return h->last_error;
+    service_interfaces(h);
+    now=now_us(h);
+    if(h->port_dirty || now>=h->next_scan_us) {
+        h->port_dirty=0;h->next_scan_us=now+1000000u;
+        scan_root(h);
+    }
+    now=now_us(h);
+    if(now>=h->next_hub_us) { scan_hubs(h);h->next_hub_us=now_us(h)+400000u; }
+    return h->dead?h->last_error:XHCI_OK;
+}
+void xhcih_set_leds(struct xhcih *h,uint32_t leds)
+{ if(h) h->leds=leds&7u; }
+int xhcih_close(struct xhcih *h)
+{
+    uint32_t i,k;int r;
+    if(!h || !h->x) return XHCI_INVALID;
+    for(i=0;i<XHCIH_DEVICES;++i) for(k=0;h->device[i].used && k<h->device[i].interfaces;++k) {
+        if(h->device[i].iface[k].queued_on && h->sink.detached)
+            h->sink.detached(h->sink.context,h->device[i].iface[k].id);
+        h->device[i].iface[k].queued_on=0;
+    }
+    h->dead=1;
+    r=xhci_close(h->x);
+    if(r==XHCI_QUARANTINED) return r;                   /* DMA lifetime continues */
+    for(i=0;i<XHCIH_DEVICES;++i) if(h->device[i].used) h->x->ops.release(h->x->ops.context,&h->device[i].dma);
+    xhci_i_zero(h->device,sizeof(h->device));
+    return r;
+}

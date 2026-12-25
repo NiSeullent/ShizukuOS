@@ -2,7 +2,7 @@
 
 **ShizukuOS**는 자체 데스크톱, 실행 환경과 커널 계층을 갖추는 독립 운영체제입니다. 공통 기반은 **ShizukuOS Core**이며 ShizukuDOS, Kernel32·Kernel64, Driver Layer, Native Runtime, ShizukuVM과 Linux Subsystem을 구성요소로 둡니다.
 
-[공식 홈페이지](https://m98.nyase.kr/) · [다운로드](https://m98.nyase.kr/downloads.html) · [사용자·개발 문서](docs/shizukuos/README.md) · [구현·검증 상태](docs/shizukuos/status.md) · [English](https://m98.nyase.kr/en/)
+[공식 홈페이지](https://m98.just-is-quote.my/) · [다운로드](https://m98.just-is-quote.my/downloads.html) · [사용자·개발 문서](docs/shizukuos/README.md) · [구현·검증 상태](docs/shizukuos/status.md) · [English](https://m98.just-is-quote.my/en/)
 
 ## 현재 개발
 
@@ -28,7 +28,7 @@ ShizukuVM, `chkrnl /mode linux|msdos`, SHZLB.sys Linux sandbox/POSIX, ShizukuLB,
 
 ## 배포·라이선스
 
-ISO는 설치·부팅·드라이버와 해당 버전의 실제 승인 조건을 확인한 뒤 **[m98.nyase.kr](https://m98.nyase.kr/)에서만 배포**합니다. GitHub는 개발 소스·패치·문서를 제공합니다. 배포된 파일의 체크섬과 지원 조건은 다운로드 페이지를 기준으로 확인하세요.
+ISO는 설치·부팅·드라이버와 해당 버전의 실제 승인 조건을 확인한 뒤 **[m98.just-is-quote.my](https://m98.just-is-quote.my/)에서만 배포**합니다. GitHub는 개발 소스·패치·문서를 제공합니다. 배포된 파일의 체크섬과 지원 조건은 다운로드 페이지를 기준으로 확인하세요.
 
 비공개 설치 매체·제품 키·개인 실행 디스크·자격 증명은 공개하지 않습니다. 파일별 프로젝트·외부 코드 라이선스와 출처를 보존합니다. 소스 재사용·export 연결·버전 문자열만으로 Windows 10 전체 호환을 주장하지 않습니다.
 

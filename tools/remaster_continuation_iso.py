@@ -26,7 +26,7 @@ import time
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-SITE = "https://m98.nyase.kr"
+SITE = "https://m98.just-is-quote.my"
 BASE_SHA = "998e0717cb3dc094ed740ae431088f1f91c9fcc37ad90753ccda125ed9d65424"
 RECEIPT_SHA = "09eacc70dd5a5c133a025213be6a187918995e85c61f9ad54335a0a8e27aa971"
 BASE_BYTES = 161480704

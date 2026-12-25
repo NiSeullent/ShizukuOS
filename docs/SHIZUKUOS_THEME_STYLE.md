@@ -36,6 +36,6 @@ produce fresh source-bound PE/OEM/full-byte CPU evidence and genuine guest
 input, painting, saved preference and restart evidence. Existing peer resources,
 providers, probes, installed media and guest state are preserved.
 
-Official product and ISO distribution remains **https://m98.nyase.kr**.
+Official product and ISO distribution remains **https://m98.just-is-quote.my**.
 Only reviewed development files/patches may be public elsewhere; private
 artifacts and local control credentials must remain private.

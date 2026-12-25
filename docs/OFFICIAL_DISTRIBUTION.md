@@ -6,12 +6,12 @@
 
 | 배포물 | 공식 위치 |
 | --- | --- |
-| 홈페이지·ISO·개발 구성요소 다운로드 | [m98.nyase.kr](https://m98.nyase.kr/) |
-| 영문 안내 | [m98.nyase.kr/en/](https://m98.nyase.kr/en/) |
+| 홈페이지·ISO·개발 구성요소 다운로드 | [m98.just-is-quote.my](https://m98.just-is-quote.my/) |
+| 영문 안내 | [m98.just-is-quote.my/en/](https://m98.just-is-quote.my/en/) |
 | 공개 개발 소스·패치 | [GitHub main](https://github.com/NiSeullent/Win98-Modern/tree/main) |
-| 실제 게스트 검증 화면 | [기록 미리보기](https://m98.nyase.kr/preview.html) |
+| 실제 게스트 검증 화면 | [기록 미리보기](https://m98.just-is-quote.my/preview.html) |
 
-**ISO는 m98.nyase.kr에서만 배포합니다.** GitHub 저장소·Release·Pages에 ISO를 올리지 않습니다. 별도의 소유자 전용 Sites 배포는 기존 접근 정책을 유지합니다.
+**ISO는 m98.just-is-quote.my에서만 배포합니다.** GitHub 저장소·Release·Pages에 ISO를 올리지 않습니다. 별도의 소유자 전용 Sites 배포는 기존 접근 정책을 유지합니다.
 
 ## 다운로드에 표시할 내용
 

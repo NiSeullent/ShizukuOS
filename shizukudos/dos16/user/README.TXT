@@ -16,6 +16,6 @@ Kernel64 and WDDMWrapper are Windows 98 components. This current bootstrap
 does not yet load Windows 98 GUI or complete that kernel bridge. Complete
 MS-DOS compatibility and native Windows 98 integration remain goals.
 
-ISO distribution: https://m98.nyase.kr/ . GitHub carries source/patches.
+ISO distribution: https://m98.just-is-quote.my/ . GitHub carries source/patches.
 Keep corresponding FreeDOS/FreeCOM/CSMWrap sources and licences with any
 redistributed binary media. No Microsoft system files or keys are included.

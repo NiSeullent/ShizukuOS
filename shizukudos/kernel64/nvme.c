@@ -22,7 +22,7 @@
  * from the "nvme" worker thread, never from the interrupt handler. BLK_CTL_IRQ_MODE switches MSI-X/INTx/poll live.
  *
  * Errors and recovery: a non-zero CQE status fails the request (logged with SCT/SC). A command outstanding longer
- * than the timeout (default 5 s) triggers a controller reset: CC.EN=0, wait RDY=0, rebuild admin + I/O queues,
+ * than the timeout (default 30 s) triggers a controller reset: CC.EN=0, wait RDY=0, rebuild admin + I/O queues,
  * re-enable interrupts, resubmit every outstanding command from its saved SQE (up to NVME_RETRIES times, then it
  * fails). A controller that does not come back is marked dead and every request fails fast. BLK_CTL_TIMEOUT_TEST puts
  * a READ into the SQ without ringing the doorbell to exercise exactly that path. FLUSH is sent when VWC reports a
@@ -36,7 +36,7 @@
 int nvme_blk_init(void) { return 0; }                   /* Supervisor profile: no passed-through controller */
 #else
 
-#define NVME_MAX_CTRL 2
+#define NVME_MAX_CTRL 8                                 /* "nvme0".."nvme7" */
 #define NVME_MAX_NS 4
 #define NVME_QD 64u                                     /* SQ/CQ entries of the admin and the I/O queue (1 page each) */
 #define NVME_SLOTS 32u                                  /* I/O commands in flight */
@@ -937,7 +937,7 @@ static int ctrl_init(nvme_ctrl_t *c, const pci_dev_t *pd)
     const uint8_t *id;
     c->pci = *pd;
     c->intx_line = -1;
-    c->timeout_ms = 5000;
+    c->timeout_ms = 30000;                              /* a drive in a deep power state or busy with internal work */
     mutex_init(&c->admin_lock);
     sem_init(&c->slot_sem, 0);
     sem_init(&c->worker_sem, 0);
@@ -1008,23 +1008,22 @@ static int ctrl_init(nvme_ctrl_t *c, const pci_dev_t *pd)
 
 int nvme_blk_init(void)
 {
-    pci_dev_t all[32];
-    const unsigned n = pci_enumerate(all, 32);
-    unsigned i, k;
+    pci_dev_t pd;
+    unsigned cursor = 0, k;
     int registered = 0;
-    for (i = 0; i < n && nctrl < NVME_MAX_CTRL; ++i) {
+    while (nctrl < NVME_MAX_CTRL && !pci_next(&cursor, &pd)) {
         nvme_ctrl_t *c;
-        if (all[i].class_code != 1 || all[i].subclass != 8 || all[i].prog_if != 2) continue;
+        if (pd.class_code != 1 || pd.subclass != 8 || pd.prog_if != 2) continue;
         c = &ctrls[nctrl];
         memset(c, 0, sizeof *c);
         c->idx = nctrl;
-        if (ctrl_init(c, &all[i])) { kprintf("K64 nvme%u: initialisation failed\n", c->idx); continue; }
-        pci_claim(&all[i], "nvme (NVMe)");
+        if (ctrl_init(c, &pd)) { kprintf("K64 nvme%u: initialisation failed\n", c->idx); continue; }
+        pci_claim(&pd, "nvme (NVMe)");
         ++nctrl;
         for (k = 0; k < c->nns; ++k)
             if (!blk_register(&c->ns[k].dev)) ++registered;
     }
-    if (!nctrl) kprintf("K64 nvme: no NVMe controller (class 010802) on PCI bus 0\n");
+    if (!nctrl) kprintf("K64 nvme: no NVMe controller (class 010802)\n");
     return registered;
 }
 #endif

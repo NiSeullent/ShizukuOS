@@ -2,7 +2,7 @@
 
 `Public distribution acceptance` runs from a GitHub hosted Ubuntu runner after
 the verifier is merged into `main`. It checks the real public address
-`https://m98.nyase.kr` through normal DNS and certificate-verified HTTPS, then
+`https://m98.just-is-quote.my` through normal DNS and certificate-verified HTTPS, then
 uses the runner's installed Google Chrome to inspect rendered HTML. It does
 not deploy the site, edit DNS, use origin overrides or require secrets.
 
@@ -41,7 +41,7 @@ publisher receipt:
 
 | Input | Required value |
 | --- | --- |
-| `iso_path` | Public `.iso` path on `m98.nyase.kr`, for example `/downloads/release.iso` |
+| `iso_path` | Public `.iso` path on `m98.just-is-quote.my`, for example `/downloads/release.iso` |
 | `iso_sha256` | Exact lowercase 64-character SHA-256 of the published ISO |
 | `iso_bytes` | Exact decimal byte count of the published ISO |
 

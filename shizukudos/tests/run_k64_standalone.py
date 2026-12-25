@@ -164,7 +164,8 @@ def main():
     serial_path.unlink(missing_ok=True)
     cmd = [args.qemu, "-machine", "pc", "-accel", accel, "-cpu", "max", "-m", args.memory, "-nodefaults", "-display", "none",
            "-kernel", str(stub), "-initrd", f"{kernel},{initrd}", "-serial", f"file:{serial_path}",
-           "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-no-reboot"]
+           "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-no-reboot",
+           "-audiodev", "none,id=snd0", "-device", "AC97,audiodev=snd0"]          # T_U_AUDIO plays on it; no host sound
     display_device = DISPLAY_DEVICES[args.display]
     if display_device is not None:
         cmd.extend(["-device", display_device])

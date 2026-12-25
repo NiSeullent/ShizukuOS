@@ -329,7 +329,7 @@ Product metadata identifies the 1.0.0 target as prerelease development. The
 runtime FileVersion retains its NT compatibility value independently of the
 product name and version. This checkpoint is not the final 1.0.0 release.
 
-ISO distribution is exclusive to nginx at https://m98.nyase.kr. GitHub receives
+ISO distribution is exclusive to nginx at https://m98.just-is-quote.my. GitHub receives
 public sources and patches only. No installer ISO, user-provided Microsoft
 media, installed guest image or private validation binary accompanies this
 source checkpoint. The remaining real Windows 98, drivers, acceleration and

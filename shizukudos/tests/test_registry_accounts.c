@@ -63,6 +63,14 @@ void ntdrv_device_handle_closing(kobject_t *o){(void)o;}
 fsnode_t *fs_root_of(char c){(void)c;return 0;}
 fsnode_t *fs_lookup(const char *p){(void)p;return 0;}
 fsnode_t *fs_create(const char *p,int d,int *made){(void)p;(void)d;(void)made;return 0;}
+/* Storage, first-boot and setup boundaries: this realm is volatile and no launch happens here. */
+char sfsk_system_volume(int *writable){if(writable)*writable=0;return 0;}
+void sfsk_mechanism_begin(void){}
+void sfsk_mechanism_end(void){}
+int sfsk_record_get(const char *d,const char *n,void *b,uint32_t c,uint32_t *len,uint64_t *seq){(void)d;(void)n;(void)b;(void)c;(void)len;(void)seq;return -1;}
+int sfsk_record_put(const char *d,const char *n,const void *b,uint32_t len,uint64_t *seq){(void)d;(void)n;(void)b;(void)len;(void)seq;return -1;}
+int setup_target_prepared(process_t *p){(void)p;return 0;}
+void kprintf(const char *fmt,...){(void)fmt;}
 int32_t ldr_create_process_ex(process_t *p,const char *i,const char *c,const char *w,const ldr_create_ex_t *e,process_t **o,thread_t **t){(void)p;(void)i;(void)c;(void)w;(void)e;(void)o;(void)t;return STATUS_NOT_SUPPORTED;}
 void process_terminate(process_t *p,int64_t s,int f){(void)p;(void)s;(void)f;}
 void thread_resume(thread_t *t){(void)t;}

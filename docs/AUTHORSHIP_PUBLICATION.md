@@ -1,7 +1,7 @@
 # Official Authorship development checkpoint
 
 The authorized publication on2026-10-01 adds `/authorship/` and
-`/authorship/handoff.html` to the existing `https://m98.nyase.kr/` official site.
+`/authorship/handoff.html` to the existing `https://m98.just-is-quote.my/` official site.
 The source is `site/authorship/`; main/source continuation instructions are linked
 at `docs/CONTINUE_MODERN_APPS.md`. This is a current development checkpoint, not
 acceptance of completed0.9 or native Windows98 modern app compatibility.

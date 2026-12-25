@@ -10,7 +10,7 @@ only, stages in `/dev/shm`, caps the public payload at 24 MiB and the image at
 30 MiB, and creates a new output without overwriting an existing file. It does
 not run project build recipes, download dependencies, start VMs, mount disks,
 install components, or publish the image. Public ISO distribution remains the
-separate release owner's responsibility through `https://m98.nyase.kr` and nginx.
+separate release owner's responsibility through `https://m98.just-is-quote.my` and nginx.
 
 ## Payload and source coverage
 

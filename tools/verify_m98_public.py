@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-BASE = "https://m98.nyase.kr"
+BASE = "https://m98.just-is-quote.my"
 USER_AGENT = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36")
 
@@ -41,7 +41,7 @@ def check_page(body, headers, status, final_url, kind):
     if status != 200:
         raise ValueError(f"HTTP {status}")
     parsed = urlparse(final_url)
-    if parsed.scheme != "https" or parsed.hostname != "m98.nyase.kr":
+    if parsed.scheme != "https" or parsed.hostname != "m98.just-is-quote.my":
         raise ValueError("Redirect left the official HTTPS hostname")
     if headers.get("cf-mitigated", "").lower() == "challenge":
         raise ValueError("Cloudflare challenge, not the requested page")
@@ -122,7 +122,7 @@ def main(argv=None):
             if response.status != 200 or headers.get("cf-mitigated") == "challenge":
                 raise ValueError("ISO request did not return an ordinary HTTP 200 download")
             parsed = urlparse(response.url)
-            if parsed.scheme != "https" or parsed.hostname != "m98.nyase.kr":
+            if parsed.scheme != "https" or parsed.hostname != "m98.just-is-quote.my":
                 raise ValueError("ISO redirect left the official HTTPS hostname")
             while True:
                 chunk = response.read(1024 * 1024)

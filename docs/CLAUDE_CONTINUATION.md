@@ -58,5 +58,5 @@ operations. Useful native Chromium/Discord/Office/Steam behavior remains a
 separate required application gate, together with the full native desktop,
 Linux, virtualization, sound and native application goals. Coordinate owned VM runs and preserve their
 source/artifact/media and process-exit evidence. Ship the final release through
-nginx at m98.nyase.kr only when its installation/boot/driver gates pass. User
+nginx at m98.just-is-quote.my only when its installation/boot/driver gates pass. User
 Windows media and installed guest images stay private.

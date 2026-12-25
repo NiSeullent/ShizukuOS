@@ -3,9 +3,14 @@
  * host test unchanged. Original implementation of Microsoft's documented PCI identifier and driver-rank contracts.
  */
 #include "ntdrv_catalog.h"
+#include "nic_ids.h"
+
+#define NIC_E1000_HWID(id, fam) "PCI\\VEN_8086&DEV_" #id,
+#define NIC_E1000_ONE(id, fam) +1
+_Static_assert(0 NIC_E1000_ID_LIST(NIC_E1000_ONE) < SHZ_DRVCAT_MAX_ENTRY_IDS, "Intel ids must fit one catalogue entry");
 
 /* One entry per in-kernel backend that really calls pci_claim(); `claim` strings are copied verbatim from those calls
- * (gfx_virtio.c, gfx_fb.c, gfx_gop.c, ahci_blk.c, nvme.c, sdhci.c, net_rtl8139.c). Device classes without an entry
+ * (gfx_virtio.c, gfx_fb.c, gfx_gop.c, ahci_blk.c, nvme.c, sdhci.c, nic_core.c). Device classes without an entry
  * (USB host controllers, audio, bridges, ...) have no attached Kernel64 backend and are reported as NO_DRIVER. */
 const shz_drvcat_entry_t shz_k64_catalog[] = {
     { "gfx_virtio", "Shizuku virtio-gpu display", "gfx_virtio (virtio-gpu)",
@@ -22,6 +27,12 @@ const shz_drvcat_entry_t shz_k64_catalog[] = {
       { "PCI\\CC_0805", 0 }, { 0 }, 0 },
     { "net_rtl8139", "Shizuku Realtek RTL8139 network adapter", "net_rtl8139",
       { "PCI\\VEN_10EC&DEV_8139", 0 }, { 0 }, 0 },
+    { "net_e1000", "Shizuku Intel Gigabit Ethernet adapter", "net_e1000",
+      { NIC_E1000_ID_LIST(NIC_E1000_HWID) 0 }, { 0 }, 0 },
+    { "net_rtl8168", "Shizuku Realtek RTL8111/8168 network adapter", "net_rtl8168",
+      { "PCI\\VEN_10EC&DEV_8168", "PCI\\VEN_10EC&DEV_8161", "PCI\\VEN_10EC&DEV_8136", 0 }, { 0 }, 0 },
+    { "net_virtio", "Shizuku virtio network adapter", "net_virtio",
+      { "PCI\\VEN_1AF4&DEV_1041", "PCI\\VEN_1AF4&DEV_1000", 0 }, { 0 }, 0 },
 };
 const unsigned shz_k64_catalog_count = sizeof shz_k64_catalog / sizeof shz_k64_catalog[0];
 

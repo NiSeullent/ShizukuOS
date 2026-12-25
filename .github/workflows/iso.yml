@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Builds the Kernel64 development ISO, boots it under QEMU (BIOS and UEFI) and keeps it for three days.
+# Same command locally: python3 tools/build_ci_iso.py --boot-test
+# This repository is public: any signed-in GitHub user can download the artifact while it is kept.
+name: Development ISO
+
+'on':
+  push:
+    branches: [main]
+  pull_request:
+    paths: [tools/build_ci_iso.py, .github/workflows/iso.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iso-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  iso:
+    name: Build and boot the development ISO
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Check out the revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+      - name: Install build tools and QEMU
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
+            gcc gcc-multilib clang libclang-rt-18-dev lld llvm mingw-w64 nasm make binutils flex bison openssl \
+            python3 python3-pil python3-pefile qemu-system-x86 ovmf mtools dosfstools xorriso zstd
+      - name: Build and boot the ISO
+        run: python3 -B tools/build_ci_iso.py --boot-test
+      - name: Keep the ISO
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: shizukuos-iso
+          path: |
+            build/ci-iso/shizukuos-*.iso
+            build/ci-iso/shizukuos-*.sha256
+            build/ci-iso/shizukuos-*.json
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - name: Keep serial logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: iso-boot-evidence
+          path: |
+            build/ci-iso/boot-*/serial.log
+            build/ci-iso/boot-*/screen.png
+          if-no-files-found: warn

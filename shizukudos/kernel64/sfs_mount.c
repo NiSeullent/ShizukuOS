@@ -28,6 +28,7 @@
 #include "vfs_mounts.h"
 #include "../../shizukufs/v1/libsfs/sfs.h"
 #include "../../shizukufs/v1/libsfs/sfs_subject.h"
+#include "disk_policy.h"
 #include "auth_policy.h"
 
 /* Account-authority subject export (sysk32_auth.c, 74b0 authority state). */
@@ -51,13 +52,16 @@ static int task_cred(sfs_cred *c, int *kernel)
     sfs_subject_in in;
     int active;
     memset(c, 0, sizeof *c);
-    *kernel = !p;
-    if (!p) return 0;
+    *kernel = !p || t->fs_mechanism;
+    if (*kernel) return 0;
     if (!shz_auth_fs_subject(p, &s, &active)) return SFS_EACCES;
     in.uid = s.uid; in.session = s.session; in.integrity = s.integrity; in.roles = s.roles;
     in.flags = s.flags; in.reserved = s.reserved; in.auth_id = s.auth_id; in.accounts_active = active ? 1u : 0u;
     return sfs_cred_from_subject(&in, c);
 }
+
+void sfsk_mechanism_begin(void) { ++thread_current()->fs_mechanism; }
+void sfsk_mechanism_end(void) { --thread_current()->fs_mechanism; }
 
 /* 0 when the requester may apply `mask` (SFS_MAY_*) to inode `ino`; caller holds v->lock. */
 static int may(sfs_fs *fs, uint32_t ino, uint32_t mask)
@@ -409,6 +413,24 @@ static int vol_shutdown(fsvol_t *fv)
     return rc ? -1 : 0;
 }
 
+/* Hands a directory the authority just made (still owned by uid 0) to an account. A directory
+ * another account already owns is refused, never taken over. */
+int sfsk_claim_dir(fsnode_t *n, uint32_t uid, uint32_t gid, uint16_t mode)
+{
+    sfsk_vol *v;
+    sfs_stat_t st;
+    int rc;
+    if (!n || !n->is_dir) return -1;
+    if (n->backing != FSB_DISK || !n->vol || n->vol->populate != vol_populate) return 0;   /* no owners there */
+    v = n->vol->priv;
+    if (v->ro) return -1;
+    mutex_lock(&v->lock);
+    rc = sfs_stat(v->fs, n->first_cluster, &st);
+    if (!rc && st.uid != uid) rc = st.uid ? SFS_EACCES : sfs_set_owner(v->fs, n->first_cluster, uid, gid, mode);
+    mutex_unlock(&v->lock);
+    return rc ? -1 : 0;
+}
+
 /* ---------------------------------------------------------------- record store + file access policy */
 #define SFSK_PROT_MAX 8
 static struct { sfsk_vol *v; uint32_t ino; } prot[SFSK_PROT_MAX];
@@ -608,12 +630,13 @@ static int probe_one(blk_dev_t *d)
     uint8_t *sb;
     unsigned flags = SFS_MOUNT_CLEAN_ON_SYNC;
     char letter;
-    int rc;
+    int rc, ours;
     if (nvols >= SFSK_MAX || vfs_mount_by_device(d->name) || !d->sector_size || d->sector_size > PAGE_SIZE) return -1;
     sb = kmalloc(PAGE_SIZE);
     if (!sb) return -1;
     rc = blk_read(d, 0, PAGE_SIZE / d->sector_size, sb);          /* bytes 0..4095 hold the superblock at 1024 */
     if (rc || sb[1024 + 0x38] != 0x53 || sb[1024 + 0x39] != 0xEF) { kfree(sb); return -1; }
+    ours = shz_ext_writable(sb + 1024 + 0x78);                    /* another system's ext4 stays untouched */
     kfree(sb);
     v = &vols[nvols];
     memset(v, 0, sizeof *v);
@@ -623,7 +646,7 @@ static int probe_one(blk_dev_t *d)
     memset(&ops, 0, sizeof ops);
     ops.ctx = v;
     ops.read = cb_read;
-    ops.write = d->write && !(d->flags & BLK_F_READONLY) ? cb_write : 0;
+    ops.write = ours && d->write && !(d->flags & BLK_F_READONLY) ? cb_write : 0;
     ops.flush = cb_flush;
     ops.alloc = cb_alloc;
     ops.free = cb_free;

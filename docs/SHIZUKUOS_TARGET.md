@@ -59,6 +59,6 @@ Windows 98 USER/GDI/Explorer·VxD 경로는 선택적 레거시 호환 프로필
 
 완료는 [전체 승인 기준](SHIZUKUOS_FULL_GOAL_ACCEPTANCE.md)의 기능을 실제
 ShizukuOS에서 실행하여 판정합니다. 빌드·호스트 시험·화면 사진만으로 완료하지
-않습니다. 자체 설치 시스템의 ISO는 nginx의 `m98.nyase.kr`에서 배포하고 외부망에서
+않습니다. 자체 설치 시스템의 ISO는 nginx의 `m98.just-is-quote.my`에서 배포하고 외부망에서
 홈페이지·다운로드를 확인합니다. 공개 소스에는 비공개 Microsoft 설치 파일,
 설치된 게스트 디스크·키·로컬 실행 정보를 넣지 않습니다.

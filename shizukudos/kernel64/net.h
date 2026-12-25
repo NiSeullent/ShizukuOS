@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * Kernel64 network stack: declarations shared by net_core.c (Ethernet/ARP/IPv4/ICMP, threads, buffers),
- * net_udp.c, net_tcp.c, net_dhcp.c, net_dns.c, net_sock.c (kernel sockets + syscalls 0x80-0x8f) and the NIC driver
- * net_rtl8139.c.
+ * net_udp.c, net_tcp.c, net_dhcp.c, net_dns.c, net_sock.c (kernel sockets + syscalls 0x80-0x8f) and the NIC layer
+ * nic_core.c with its drivers (net_rtl8139.c, nic_e1000.c, nic_rtl8168.c, nic_virtio.c).
  *
  * Scope and limits (documented once, here):
  *  - IPv4 only. No IPv6, no IP options on transmit, no multicast/IGMP, no source routing, no VLAN.
- *  - One Ethernet interface (RTL8139) plus a software loopback (127.0.0.0/8 and our own address). The NIC and DHCP exist
- *    only in the SHZ_STANDALONE profile (QEMU, no Supervisor): under the Supervisor no device is passed through, so the
+ *  - One Ethernet interface (the first supported controller: Intel e1000/e1000e/PCH, RTL8111/8168, virtio-net, RTL8139)
+ *    plus a software loopback (127.0.0.0/8 and our own address). The NIC and DHCP exist
+ *    only in the SHZ_STANDALONE profile (no Supervisor): under the Supervisor no device is passed through, so the
  *    stack there runs loopback-only and every operation that needs the wire fails with an honest network error.
  *  - TCP: RFC 793 state machine with RFC 5961 challenge ACKs, RFC 6298 retransmission timer with exponential backoff,
  *    RFC 5681 slow start / congestion avoidance / fast retransmit + NewReno recovery, MSS option, Nagle, zero-window
@@ -101,8 +102,8 @@ int32_t bq_read_user(bq_t *q, process_t *p, uint64_t uva, uint32_t n, int consum
 void bq_drop(bq_t *q, uint32_t n);
 void bq_free(bq_t *q);
 
-/* ---- NIC driver interface (net_rtl8139.c) ---- */
-int nic_probe_init(uint8_t mac[6]);             /* 0 = found, initialised, IRQ armed */
+/* ---- NIC interface (nic_core.c; drivers implement nic.h) ---- */
+int nic_probe_init(uint8_t mac[6]);             /* 0 = found and initialised (IRQ armed when the line works) */
 int nic_send(const uint8_t *frame, uint32_t len);
 int nic_link_up(void);
 /* Drains the receive ring, calling `cb` per frame (valid only during the call). Returns frames delivered. */

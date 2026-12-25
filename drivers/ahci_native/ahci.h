@@ -8,7 +8,7 @@
 #define AHCI_SECTOR_BYTES 512u
 #define AHCI_MAX_SECTORS 4u /* remaining 2 KiB of the existing 4 KiB DMA arena */
 #define AHCI_AUTO_PORT 32u
-#define AHCI_POLL_LIMIT 1000000u
+#define AHCI_POLL_LIMIT 1000000u /* polls without the clock advancing */
 enum ahci_result {
     AHCI_OK = 0, AHCI_INVALID = -1, AHCI_UNSUPPORTED = -2,
     AHCI_IO = -3, AHCI_TIMEOUT = -4, AHCI_NO_MEMORY = -5,
@@ -38,7 +38,7 @@ struct ahci_ops {
     void (*relax)(void *);     /* bounded; no driver reentry */
 };
 struct ahci_config {
-    uint32_t pci_class;       /* exactly 0x010601: storage/SATA/AHCI */
+    uint32_t pci_class;       /* 0x010601 (storage/SATA/AHCI) or 0x010400 (Intel RAID mode, see ahci_pci_kind) */
     uint32_t pci_command;     /* caller already enabled memory + bus mastering */
     uint32_t abar_bytes;      /* size of exclusively mapped MMIO BAR */
     uint32_t port;            /* 0..31 or AHCI_AUTO_PORT */
@@ -55,6 +55,26 @@ struct ahci_identity {
     char model[41];
     char serial[21];         /* actual ATA IDENTIFY words10..19, empty if unavailable */
 };
+/* What a PCI storage function is, from its class code (class<<16 | subclass<<8 | prog-if), vendor and the raw value of
+ * config register 0x20 (BAR4). Intel firmware in "RAID"/"RST" mode reports class 01/04 with the same AHCI registers in
+ * BAR5. Intel VMD also reports 01/04, but it is a PCI domain of its own behind 64-bit BARs (0x24 is the upper half of
+ * BAR4, not an ABAR). */
+enum { AHCI_PCI_OTHER = 0, AHCI_PCI_AHCI, AHCI_PCI_INTEL_RAID, AHCI_PCI_INTEL_VMD };
+static inline int ahci_pci_kind(uint32_t class_code, uint32_t vendor, uint32_t bar4_raw)
+{
+    if (class_code == 0x010601) return AHCI_PCI_AHCI;
+    if (vendor != 0x8086 || (class_code >> 8) != 0x0104) return AHCI_PCI_OTHER;
+    return (bar4_raw & 7u) == 4u ? AHCI_PCI_INTEL_VMD : AHCI_PCI_INTEL_RAID;
+}
+/* Intel Matrix (IMSM) RAID keeps its metadata anchor in the second-to-last sector of every member disk. */
+static inline int ahci_is_imsm_anchor(const uint8_t sector[512])
+{
+    static const char sig[] = "Intel Raid ISM Cfg Sig. ";
+    unsigned i;
+    for (i = 0; i < sizeof sig - 1; ++i)
+        if (sector[i] != (uint8_t)sig[i]) return 0;
+    return 1;
+}
 /* Zero initialize. No copying, concurrent calls, IRQ reentry or direct field
  * modification while live. Storage/callbacks must outlive retained DMA. */
 struct ahci_device {
@@ -74,6 +94,16 @@ struct ahci_device {
 /* Takes over the HBA after firmware is finished with it. Stops all implemented
  * ports; leaves nonselected ports stopped. Does not restore firmware state. */
 int ahci_open(struct ahci_device *, const struct ahci_ops *, const struct ahci_config *);
+/* For an HBA with several disks. ahci_takeover() does ahci_open()'s controller
+ * half (handoff, every port stopped, links brought up) and reports the ports
+ * with a link; `scratch` stays unopened and no DMA memory is allocated.
+ * cfg->port is ignored. ahci_open_port() then opens one port (cfg->port < 32)
+ * per struct ahci_device without touching the other ports' engines; it may also
+ * reopen a port whose device was closed after an error. The caller serialises
+ * takeover/open against each other; open devices are independent. */
+int ahci_takeover(struct ahci_device *scratch, const struct ahci_ops *, const struct ahci_config *,
+                  uint32_t *linked_ports);
+int ahci_open_port(struct ahci_device *, const struct ahci_ops *, const struct ahci_config *);
 /* Only one 512-byte sector is supported. Output changes only after completion. */
 int ahci_read_sector(struct ahci_device *, uint64_t lba, void *output, size_t bytes);
 /* One command, 1..4 consecutive sectors within the identified capacity. Output

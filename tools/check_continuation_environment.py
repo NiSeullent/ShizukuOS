@@ -144,7 +144,7 @@ def main(argv=None):
                   bool(missing) or any(packages[n] is None for n in ('pefile', 'PyYAML')) or
                   any(row['status'] not in present for row in archives + caches) or
                   not resources['host_build_disk_floor_met'] or not resources['memory_floor_met'])
-    result = {'schema': 1, 'official_site': 'https://m98.nyase.kr', 'project_root': str(ROOT),
+    result = {'schema': 1, 'official_site': 'https://m98.just-is-quote.my', 'project_root': str(ROOT),
               'python': {'executable': sys.executable, 'version': sys.version.split()[0],
                          'minimum_version_met': sys.version_info >= (3, 10)},
               'linux_host': sys.platform.startswith('linux'), 'tools': tools, 'missing_tools': missing,
@@ -163,7 +163,7 @@ def main(argv=None):
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
-        print('공식 배포처: https://m98.nyase.kr\n작업 위치: ' + str(ROOT))
+        print('공식 배포처: https://m98.just-is-quote.my\n작업 위치: ' + str(ROOT))
         print('읽기 전용 환경 목록입니다. 빌드·native 실행 성공을 인증하지 않습니다.')
         print('누락된 도구: ' + (', '.join(missing) or '없음'))
         print('Python 설치 메타데이터: ' + json.dumps(packages, ensure_ascii=False))

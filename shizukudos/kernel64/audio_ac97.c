@@ -12,6 +12,7 @@
  */
 #include "audio.h"
 #include "pci.h"
+#include "../abi/shz_audio.h"
 #ifdef SHZ_STANDALONE
 #define NABM_PO_BDBAR 0x10
 #define NABM_PO_CIV 0x14
@@ -36,7 +37,7 @@
 
 static pci_dev_t dev;
 static uint16_t nam, nabm;
-static int ready, tried, irq_on, bus_master;
+static int ready, tried, irq_on, irq_ours, bus_master;
 static uint64_t bdl_pa;
 static uint64_t buf_pa[AUDIO_RING_SLOTS];
 static volatile uint32_t irqs;
@@ -106,6 +107,7 @@ static int ac97_probe(audio_hw_info *info)
     ready = 1;
 fill:
     info->vendor = dev.vendor; info->device = dev.device; info->irq_line = irq_on ? dev.irq_line : 0xffffffffu;
+    info->backend = SHZ_SND_BACKEND_AC97;
     return 0;
 fail:                                               /* engine never started: release DMA pages */
     for (i = 0; i < AUDIO_RING_SLOTS; ++i) if (buf_pa[i]) { pmm_free(buf_pa[i]); buf_pa[i] = 0; }
@@ -139,9 +141,10 @@ static int ac97_irq_attach(void)
     const unsigned line = dev.irq_line;
     if (irq_on) return 0;
     if (!pci_intx_ready() || line == 0 || line >= 16 || line == 2) return -1;
-    if (irq_handler_get(standalone_irq_vector(line))) return -1;    /* never take over a line another driver owns */
+    /* Never take over a line another driver owns. After the first stream the handler on the line is our own INTx chain. */
+    if (!irq_ours && irq_handler_get(standalone_irq_vector(line))) return -1;
     if (pci_intx_attach(&dev, irq_fn, 0) < 0) return -1;
-    irq_on = 1;
+    irq_on = irq_ours = 1;
     return 0;
 }
 
@@ -160,7 +163,8 @@ static int ac97_start(unsigned lvi)
     wr32(NABM_PO_BDBAR, (uint32_t)bdl_pa);
     wr16(NABM_PO_SR, SR_W1C);
     wr8(NABM_PO_LVI, (uint8_t)lvi);
-    wr8(NABM_PO_CR, CR_RUN | CR_IOCE | CR_LVBIE | CR_FEIE);
+    /* Without a handler the engine must stay silent on the level-triggered line, or nothing ever acknowledges it. */
+    wr8(NABM_PO_CR, irq_on ? CR_RUN | CR_IOCE | CR_LVBIE | CR_FEIE : CR_RUN);
     return spin_sr(SR_DCH, 0) ? 0 : -1;
 }
 
@@ -265,7 +269,17 @@ void ds_pcm_panic_stop(void) {(void)ac97_stop();panic_pcm=0;}
 
 static const audio_backend ac97 = { ac97_probe, ac97_slot_cpu, ac97_slot_program, ac97_irq_attach, ac97_irq_detach,
                                     ac97_start, ac97_extend, ac97_position, ac97_pause, ac97_stop, ac97_irq_count };
-const audio_backend *audio_backend_get(void) { return &ac97; }
+/* AC97 first (behaviour unchanged where it exists), else Intel HD Audio. With neither, the AC97 table is returned: its
+ * probe keeps failing, so the service reports no device exactly as before. */
+const audio_backend *audio_backend_get(void)
+{
+    static const audio_backend *chosen;
+    audio_hw_info info;
+    if (chosen) return chosen;
+    if (!ac97.probe(&info)) chosen = &ac97;
+    else if (!audio_hda_backend()->probe(&info)) chosen = audio_hda_backend();
+    return chosen ? chosen : &ac97;
+}
 #else
 const audio_backend *audio_backend_get(void) { return 0; }
 #endif

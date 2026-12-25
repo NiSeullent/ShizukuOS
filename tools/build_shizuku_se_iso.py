@@ -161,7 +161,7 @@ def edition_text() -> bytes:
         "The current desktop and installer validate those components;\r\n"
         "the complete Windows 98 DOS/VMM bridge and modern apps remain in development.\r\n"
         "ShizukuDOS 0.1 is retired and is not shipped on this medium.\r\n"
-        "ISO distribution: https://m98.nyase.kr only.\r\n"
+        "ISO distribution: https://m98.just-is-quote.my only.\r\n"
         "GitHub provides public development sources and patches, not ISOs.\r\n"
     ).encode("ascii")
 
@@ -902,7 +902,7 @@ def readme_text(media: dict | None, setup: bool, direct_install: bool = False) -
         "driver wrappers are integrated components of this design.\r\n"
         "The complete DOS/VMM connection and all modern apps are still in development.\r\n"
         "This component build is not proof of completed Windows 98 installation.\r\n"
-        "Public ISO distribution: https://m98.nyase.kr only.\r\n"
+        "Public ISO distribution: https://m98.just-is-quote.my only.\r\n"
         "GitHub: redistributable development files and patches only.\r\n"
         "See LIMITS.TXT, HASHES.TXT, VMPROFIL.TXT and source notices.\r\n"
         + ("PRIVATE: your Microsoft media is included; do not distribute.\r\n" if media else
@@ -1391,7 +1391,7 @@ def main() -> int:
     receipt = {
         "iso": str(iso_path), "bytes": size, "sha256": digest, "private": private,
         "product": "ShizukuOS", "release_target": "1.0.0", "release_channel": "development",
-        "distribution_origin": "https://m98.nyase.kr",
+        "distribution_origin": "https://m98.just-is-quote.my",
         "volume_id": VOLUME_ID, "source_date_epoch": FIXED_EPOCH, "boot_mode": args.boot_mode,
         "boot_profile": "installer" if direct_install else ("desktop" if args.desktop else "self-test"),
         "installed_system_profile": "desktop" if args.desktop else "self-test",

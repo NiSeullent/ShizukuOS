@@ -1,6 +1,6 @@
 # 공식 배포 기준 — 2026-10-01
 
-공식 홈페이지·다운로드·미리보기는 [m98.nyase.kr](https://m98.nyase.kr), 영문판은 [m98.nyase.kr/en/](https://m98.nyase.kr/en/)에서 제공합니다. nginx의 기본 페이지는 공홈이며 이전 VNC 주소도 공홈으로 이동합니다. 개발 VM 콘솔은 별도 명시적 경로에 있습니다.
+공식 홈페이지·다운로드·미리보기는 [m98.just-is-quote.my](https://m98.just-is-quote.my), 영문판은 [m98.just-is-quote.my/en/](https://m98.just-is-quote.my/en/)에서 제공합니다. nginx의 기본 페이지는 공홈이며 이전 VNC 주소도 공홈으로 이동합니다. 개발 VM 콘솔은 별도 명시적 경로에 있습니다.
 
 최신 사용자 지시는 모든 소스 커밋, GitHub `main` 병합과 웹 게시입니다. [GitHub main](https://github.com/NiSeullent/Win98-Modern/tree/main)에서 새 환경으로 clone할 수 있습니다. 이전 GitHub 게시 제한 문구의 원문은 `merge-history/20261001/distribution-policy/`에 보존하며 현재 배포 지시로 적용하지 않습니다.
 

@@ -205,7 +205,8 @@
         "shizukudos/win64/wineport/patches/wine/0007-dwmapi-no-compositor-explicit-failure.patch",
         "shizukudos/win64/wineport/patches/wine/0200-oleaut32-typelib-pe-files-without-data-file-mapping.patch",
                   "shizukudos/win64/wineport/patches/wine/0007-oleacc-local-standard-objects.patch",
-                  "shizukudos/win64/wineport/patches/wine/0008-oleacc-local-interface-transfer.patch"
+                  "shizukudos/win64/wineport/patches/wine/0008-oleacc-local-interface-transfer.patch",
+                  "shizukudos/win64/wineport/patches/wine/0009-crypt32-shizuku-mozilla-roots.patch"
       ]
     },
     "freetype": {

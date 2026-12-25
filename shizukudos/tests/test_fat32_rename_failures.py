@@ -92,7 +92,7 @@ def main():
     backend = ROOT / "shizukudos/kernel64/fat32.c"
     suites = [("fat32", ROOT / "shizukudos/tests/test_fat32_rename_failures.c", b"rollback preserves all durable sectors"),
               ("bridge", ROOT / "shizukudos/tests/test_disk_rename_quarantine.c", b"failed production commit must not publish fsnode metadata")]
-    relative = ("kernel64/fat32.h", "kernel64/disk.c", "kernel64/fs.h", "kernel64/blk.h", "kernel64/blk_part.h",
+    relative = ("kernel64/fat32.h", "kernel64/disk.c", "kernel64/disk_policy.h", "kernel64/fs.h", "kernel64/blk.h", "kernel64/blk_part.h",
                 "kernel64/proc_internal.h", "kernel64/k64.h", "kernel64/ntsys.h", "kcommon/khc.h", "abi/shz_abi.h")
     closure = [backend, *(s[1] for s in suites), *(ROOT / "shizukudos" / x for x in relative), Path(__file__).resolve()]
     before = {str(p.relative_to(ROOT)): sha(p) for p in closure}

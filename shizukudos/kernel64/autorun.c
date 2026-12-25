@@ -89,6 +89,8 @@ unsigned k64_desktop(void)
     /* Installed boots use only the kernel-prepared logon helper, then the
      * actual standard child. Development without installed storage is explicit. */
     if(sfsk_system_volume(0)||k64_cmdline_has("shz.accounts=setup")) {
+        /* The account authority admits only this image as the logon helper (auth_firstboot.h FIRSTBOOT_IMAGE). */
+        image = "C:\\SHZ\\SYS64\\SHZDESK.EXE";
         fsnode_t *origin=fs_lookup(image);ldr_create_ex_t ex;int helper_failure;
         if(!origin||origin->is_dir||!origin->readonly||origin->backing!=FSB_RAM) {
             kprintf("K64 firstboot: trusted archive shell missing\n");return 1;

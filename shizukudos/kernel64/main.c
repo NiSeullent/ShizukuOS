@@ -348,8 +348,14 @@ __attribute__((no_stack_protector)) void kmain(uint64_t bootinfo_pa)
     if(initrd_files>=0) gfx_caption_cache_init();     /* zero-copy immutable font cache, before any process or scheduler */
     else kprintf("K64 caption: renderer=legacy-8x16-ASCII fallback archive=absent-or-rejected\n");
     { extern void disk_init(void); disk_init(); }   /* standalone profile: AHCI disk -> FAT32 volume as D:\ (disk.c) */
-    if(k64_boot_storage_bind(&bootinfo,initrd_files>=0))
-        kprintf("K64 install authority: boot/archive physical mapping unavailable; native claim refused\n");
+    if(k64_boot_storage_bind(&bootinfo,initrd_files>=0)) {
+        /* BIOS, USB and IDE boots cannot name the boot medium. The installer and the first-boot account helper then
+         * trust the loaded archive itself. Unattended setup keeps its own RAM-disk-only rule. */
+        if(!k64_cmdline_has("shz.setup=auto")&&!k64_boot_storage_bind_memory(&bootinfo,initrd_files>=0))
+            kprintf("K64 boot source: boot medium not identified; using the loaded archive in RAM\n");
+        else
+            kprintf("K64 install authority: boot/archive physical mapping unavailable; native claim refused\n");
+    }
     { extern void ntdrv_binding_report(void); ntdrv_binding_report(); }   /* ntdrv_bind.c: PCI -> catalogue -> owner */
     sched_init();
     KASSERT(shz_timer_set(VEC_TIMER, TICK_US) == 0);
@@ -358,6 +364,13 @@ __attribute__((no_stack_protector)) void kmain(uint64_t bootinfo_pa)
 #endif
     sti();
     shz_cpu_bringup_verify();
+#ifdef SHZ_STANDALONE
+    {   /* claims the sound function before any driver load */
+        extern const char *audio_boot_probe(void);
+        const char *sound = audio_boot_probe();
+        if (sound) kprintf("%s: audio: %s ready\n", KVER, sound);
+    }
+#endif
     { extern void k64_auth_store_bind(void); k64_auth_store_bind(); }  /* account realm persistence (auth_store_sfs.c) before any user process */
     if (foundation_mode) {
         hcreg_t state = SHZ_DS_UNUSED;

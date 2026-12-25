@@ -1,20 +1,20 @@
-# m98.nyase.kr 운영·배포
+# m98.just-is-quote.my 운영·배포
 
-공식 사이트는 기존 nginx origin의 정적 파일로 운영합니다. **홈페이지·ISO 다운로드는 [m98.nyase.kr](https://m98.nyase.kr/)**에서 제공하며 공개 범위는 [배포 기준](OFFICIAL_DISTRIBUTION.md)을 따릅니다.
+공식 사이트는 기존 nginx origin의 정적 파일로 운영합니다. **홈페이지·ISO 다운로드는 [m98.just-is-quote.my](https://m98.just-is-quote.my/)**에서 제공하며 공개 범위는 [배포 기준](OFFICIAL_DISTRIBUTION.md)을 따릅니다.
 
 ## 운영 구조
 
 | 위치 | 역할 |
 | --- | --- |
 | `site/` | 한국어·영어 페이지와 공개 자산의 소스 |
-| `site/deploy/m98.nyase.kr.conf` | 사이트 전용 nginx vhost 설정 |
+| `site/deploy/m98.just-is-quote.my.conf` | 사이트 전용 nginx vhost 설정 |
 | `site/deploy/m98-locations.conf` | 정적·다운로드·기존 콘솔 경로 설정 |
 | `/srv/m98/releases/<release>/site` | 불변 정적 릴리스 |
 | `/srv/m98/current` | 현재 릴리스 링크 |
 | `/srv/m98/nginx/locations.conf` | 운영 nginx의 안정된 경로 설정 |
 | `build/m98-self-host/` | 게시·응답 검증 기록 |
 
-기존 운영 vhost는 `/srv/conf.d/nginx/conf.d/m98.nyase.kr.conf`에 있습니다. HTML은 `no-store, no-transform`으로 제공하며 옛 `/vnc.html`·`/vnc_lite.html`은 배포 페이지로 이동합니다. 기존 VM 콘솔은 `/legacy-console/`로 분리되어 있습니다.
+기존 운영 vhost는 `/srv/conf.d/nginx/conf.d/m98.just-is-quote.my.conf`에 있습니다. HTML은 `no-store, no-transform`으로 제공하며 옛 `/vnc.html`·`/vnc_lite.html`은 배포 페이지로 이동합니다. 기존 VM 콘솔은 `/legacy-console/`로 분리되어 있습니다.
 
 기록 미리보기는 원본 게스트 캡처를 사용합니다. 기존 호환성 VM을 새 ShizukuOS 실행 화면으로 표시하지 않습니다. 라이브 연결은 실제 검증한 게스트의 접속 주소가 준비될 때까지 연결되지 않은 상태입니다.
 

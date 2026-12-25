@@ -24,7 +24,7 @@ import time
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
-ORIGIN = 'https://m98.nyase.kr'
+ORIGIN = 'https://m98.just-is-quote.my'
 FLOOR = 22_058_516_480
 RESERVE = 16 * 1024 ** 2
 MAX_ARTIFACT = 8 * 1024 ** 3
@@ -197,7 +197,7 @@ def download_page(public, english=False):
             '</title><style>body{font:16px system-ui;max-width:1100px;margin:3em auto;padding:0 1em;'
             'line-height:1.6}table{border-collapse:collapse;width:100%}td,th{border:1px solid #bbb;'
             'padding:.5em;text-align:left}code{overflow-wrap:anywhere}pre{white-space:pre-wrap}'
-            '.table{overflow:auto}</style></head><body><nav><a href="' + ORIGIN + '/">m98.nyase.kr</a> · '
+            '.table{overflow:auto}</style></head><body><nav><a href="' + ORIGIN + '/">m98.just-is-quote.my</a> · '
             '<a href="' + ('index.html' if english else 'en.html') + '">' +
             ('한국어' if english else 'English') + '</a></nav><h1>' + title + '</h1><p>' + scope +
             '</p><p>' + html.escape(public['iso_provenance_note']) + '</p><p>' + intro +
@@ -236,7 +236,7 @@ def origin_hash(curl, route, output, number, expected_size, insecure):
     headers = output / ('origin-' + str(number) + '.headers')
     errors = output / ('origin-' + str(number) + '.stderr')
     command = [curl, '--disable', '--silent', '--show-error', '--fail', '--noproxy', '*',
-               '--proto', '=https', '--resolve', 'm98.nyase.kr:443:127.0.0.1',
+               '--proto', '=https', '--resolve', 'm98.just-is-quote.my:443:127.0.0.1',
                '--connect-timeout', '5', '--max-time', '180', '--dump-header', str(headers)]
     if insecure:
         command.append('--insecure')

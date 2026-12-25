@@ -6,7 +6,7 @@ build artifacts while preserving the Windows 98 integration path, source,
 licenses, original evidence and all boot-readable logical bytes. Host image
 checks do not establish native Windows 98 startup, installation or modern-app
 completion. ShizukuOS 1.0.0 remains a development candidate. Official ISOs belong
-only on m98.nyase.kr; GitHub hosts source and patches.
+only on m98.just-is-quote.my; GitHub hosts source and patches.
 
 `tools/shizuku_image_io.py` supplies three bounded operations:
 
