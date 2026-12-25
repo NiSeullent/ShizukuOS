@@ -108,7 +108,7 @@ def main():
             compiled=run([cc,*flags,*extra,unit,*linked,'-o',exe],label+'-compile')
             actual=run([exe],label+'-run') if compiled['exit_code']==0 else compiled
             summary=re.findall(r'^checks=(\d+) failures=(\d+)(?: scope=([^\n]+))?$',actual['stdout'],re.M)
-            expected={'test_k64_persistent_ap_migration':1 if a.migration_red else 34,'test_k64_persistent_ap':45,'test_k64_persistent_ap_service':28,'test_k64_persistent_ap_trace':17,'test_k64_ap_dispatch_context':10,'test_k64_ap_dispatch_arch':17,'test_k64_cpu_api':27,'test_k64_runqueue':13}[label]
+            expected={'test_k64_persistent_ap_migration':1 if a.migration_red else 34,'test_k64_persistent_ap':45,'test_k64_persistent_ap_service':28,'test_k64_persistent_ap_trace':17,'test_k64_ap_dispatch_context':10,'test_k64_ap_dispatch_arch':18,'test_k64_cpu_api':27,'test_k64_runqueue':13}[label]
             complete=(len(summary)==1 and int(summary[0][1])==0 and int(summary[0][0])==expected) if label!='test_k64_runqueue' else len(re.findall('^PASS:',actual['stdout'],re.M))==13 and 'FAIL:' not in actual['stdout'] and 'HOST_CONCURRENCY_END: all owners joined' in actual['stdout']
             valid=compiled['exit_code']==0 and actual['exit_code']==0 and not actual['stderr'] and complete
             if a.migration_red:valid=compiled['exit_code']==0 and actual['exit_code']==1 and not actual['stderr'] and 'PRISTINE_PARKED_POLICY: rc=-1 source_mask=2' in actual['stdout'] and 'checks=1 failures=1 scope=actual_C_parked_migration_no_AP' in actual['stdout']

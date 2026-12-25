@@ -124,6 +124,12 @@ int main(void)
     fake_apic[0xb0/4]=7;isr_dispatch(&frame);
     check("actual AP timer route acknowledges before dispatcher callback",tick_calls==1 && eoi_before_tick && shz_smp_cpus[1].timer_irqs==1);
     check("AP task IRQ bypasses shared entropy and device callbacks",random_calls==0 && driver_callbacks==0);
+    /* A thread interrupted before its first push has rsp==top: an empty stack,
+     * not an overrun. Refusing it halted that CPU for good. */
+    const uint64_t base=irq_thread.stack_base;
+    irq_thread.stack_base=frame.rsp-KSTACK_BYTES;fake_apic[0xb0/4]=8;isr_dispatch(&frame);
+    check("AP timer interrupt on an empty task stack is accepted",tick_calls==2 && shz_smp_cpus[1].timer_irqs==2);
+    irq_thread.stack_base=base;
     frame.vector=SHZ_SMP_VEC_RESCHEDULE;fake_apic[0xb0/4]=9;isr_dispatch(&frame);
     check("actual AP F0 route acknowledges before reschedule",reschedule_calls==1 && eoi_before_tick && shz_smp_cpus[1].reschedule_ipis==1);
     check("cohort stop restores private F0 and retains exact F1",!shz_cpu_arch_sched_restore(1) && tables[1]->idt[SHZ_SMP_VEC_RESCHEDULE].ist==1 && !memcmp(&f1,&tables[1]->idt[SHZ_SMP_VEC_TLB],sizeof f1));

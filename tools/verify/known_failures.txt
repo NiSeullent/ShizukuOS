@@ -2,19 +2,8 @@
 # They are still run and printed as KNOWN. Fix them and delete the line; do not add lines to get a
 # new change through.
 
-# AP dispatch and worker modes with 8 CPUs stop with exit 98 (5 of 5 runs each, 4-core host).
-boot: 8 CPU dispatch
-boot: 8 CPU workers
-
-# AP dispatch also fails about 1 boot in 10 with 2 or 4 CPUs ("SMP-DISPATCH admission: ... result=-1").
-intermittent boot: 2 CPU dispatch
-intermittent boot: 4 CPU dispatch
-
 # Guest applications that do not exit 0 under QEMU TCG.
-K64 test FAIL: Win64 app T_GUI_GDI.EXE exits 0 without a fault
 K64 test FAIL: Win64 app T_GUI_NATIVE.EXE exits 0 without a fault
-K64 test FAIL: Win64 app T_RUNTIME_ROOTS.EXE exits 0 without a fault
 K64 test FAIL: Win64 app T_U_AUDIO.EXE exits 0 without a fault
 K64 test FAIL: Win64 app T_W98W64_ECHO.EXE exits 0 without a fault
-K64 test FAIL: Win64 app T_WIN10_SHELLAPI.EXE exits 0 without a fault
 K64 test FAIL: Win64 app T_WSOCK32.EXE exits 0 without a fault

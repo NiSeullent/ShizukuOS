@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../kernel64/cpu_arch_bringup.h"
-static unsigned admitted=1,resources_owned,dispatch_mode,dispatch_count;
+static unsigned admitted=1,resources_owned,dispatch_mode,dispatch_count,workers_mode;
 uint64_t phys_base_va=0xffff800000000000ull;
 shz_smp_cpu_t shz_smp_cpus[SHZ_SMP_MAX_CPUS];
 static uint64_t arch_pa[SHZ_SMP_MAX_CPUS],owned_limit=16384,last_arch_bytes;

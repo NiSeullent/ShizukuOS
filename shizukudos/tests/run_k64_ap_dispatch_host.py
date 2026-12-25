@@ -236,7 +236,7 @@ def main():
         r=run([cc,*unit_flags,*extra,snapshot/rel,*linked_input,'-o',exe],name+'-compile')
         if r.returncode:results.append({'unit':name,'exit':r.returncode,'stage':'compile'});continue
         artifacts[name]=sha(exe.read_bytes());r=run([exe],name+'-run')
-        expected={'test_k64_ap_dispatch_arch':17,'test_k64_ap_dispatch_context':10,'test_k64_ap_dispatch_entry':7}[name]
+        expected={'test_k64_ap_dispatch_arch':18,'test_k64_ap_dispatch_context':10,'test_k64_ap_dispatch_entry':7}[name]
         summary=re.findall(r'^checks=(\d+) failures=(\d+) scope=([^\n]+)$',r.stdout,re.M)
         complete=len(summary)==1 and int(summary[0][0])==expected and int(summary[0][1])==0 and not r.stderr
         results.append({'unit':name,'exit':r.returncode if r.returncode else 0 if complete else 125,'actual_exit':r.returncode,'summary_complete':complete,'expected_checks':expected,'stage':'actual-host','scope':'CPU instructions/table facts/stack boundaries adapted; no AP'})
