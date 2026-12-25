@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * winmm waveOut* over the ShizukuOS Core audio service (NtShzSound, shizukudos/abi/shz_audio.h).
  *
- * There is no emulated device. waveOutGetNumDevs is 1 only while Core QUERY reports an initialised AC97 function, else 0.
+ * There is no emulated device. waveOutGetNumDevs is 1 only while Core QUERY reports an initialised audio function, else 0.
  * A WAVEHDR gets WHDR_DONE and WOM_DONE only when Core reports the write cookie(s) of that header completed (hardware
  * consumed the data) or aborted after a successful RESET; never from elapsed time or the queue timestamp.
  *
@@ -200,10 +200,11 @@ static MMRESULT devcaps(UINT_PTR id, void *out, UINT cb, int wide)
 {
     shz_snd_caps c;
     WAVEOUTCAPSW w;
-    static const char base[] = "ShizukuOS Core AC97 Audio";
+    const char *base = "ShizukuOS Core AC97 Audio";
     unsigned i;
     if (!out || !cb) return MMSYSERR_INVALPARAM;
     if (!xp_present(&c)) return id == (UINT_PTR)WAVE_MAPPER ? MMSYSERR_NODRIVER : MMSYSERR_BADDEVICEID;
+    if (c.backend == SHZ_SND_BACKEND_HDA) base = "ShizukuOS Core HD Audio";
     if (id != 0 && id != (UINT_PTR)WAVE_MAPPER) {
         int ok;
         EnterCriticalSection(&g_wl);

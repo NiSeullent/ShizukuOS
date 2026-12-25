@@ -12,6 +12,7 @@
  */
 #include "audio.h"
 #include "pci.h"
+#include "../abi/shz_audio.h"
 #ifdef SHZ_STANDALONE
 #define NABM_PO_BDBAR 0x10
 #define NABM_PO_CIV 0x14
@@ -106,6 +107,7 @@ static int ac97_probe(audio_hw_info *info)
     ready = 1;
 fill:
     info->vendor = dev.vendor; info->device = dev.device; info->irq_line = irq_on ? dev.irq_line : 0xffffffffu;
+    info->backend = SHZ_SND_BACKEND_AC97;
     return 0;
 fail:                                               /* engine never started: release DMA pages */
     for (i = 0; i < AUDIO_RING_SLOTS; ++i) if (buf_pa[i]) { pmm_free(buf_pa[i]); buf_pa[i] = 0; }
@@ -265,7 +267,17 @@ void ds_pcm_panic_stop(void) {(void)ac97_stop();panic_pcm=0;}
 
 static const audio_backend ac97 = { ac97_probe, ac97_slot_cpu, ac97_slot_program, ac97_irq_attach, ac97_irq_detach,
                                     ac97_start, ac97_extend, ac97_position, ac97_pause, ac97_stop, ac97_irq_count };
-const audio_backend *audio_backend_get(void) { return &ac97; }
+/* AC97 first (behaviour unchanged where it exists), else Intel HD Audio. With neither, the AC97 table is returned: its
+ * probe keeps failing, so the service reports no device exactly as before. */
+const audio_backend *audio_backend_get(void)
+{
+    static const audio_backend *chosen;
+    audio_hw_info info;
+    if (chosen) return chosen;
+    if (!ac97.probe(&info)) chosen = &ac97;
+    else if (!audio_hda_backend()->probe(&info)) chosen = audio_hda_backend();
+    return chosen ? chosen : &ac97;
+}
 #else
 const audio_backend *audio_backend_get(void) { return 0; }
 #endif

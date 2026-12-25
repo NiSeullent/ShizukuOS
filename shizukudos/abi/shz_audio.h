@@ -7,9 +7,10 @@
  *
  * Every in/out structure starts with `uint32_t size` = sizeof(struct); the kernel rejects other sizes.
  * Output of a successful call is returned only if out_len >= sizeof(out struct); *ret_len gets the bytes written.
- * The kernel never returns pointers. Hardware: Intel AC97 (PCI 8086:2415), playback only, fixed 48 kHz stereo signed
- * 16-bit. Source PCM (8/16-bit, mono/stereo, 11025/22050/44100/48000 Hz) is converted by the kernel. One exclusive
- * stream at a time. No capture, no MIDI. With no initialised hardware: QUERY reports present=0 and returns
+ * The kernel never returns pointers. Hardware: Intel AC97 (PCI 8086:2415) or else an Intel High Definition Audio
+ * controller (PCI class 04/03); shz_snd_caps.backend says which. Playback only, fixed 48 kHz stereo signed 16-bit.
+ * Source PCM (8/16-bit, mono/stereo, 11025/22050/44100/48000 Hz) is converted by the kernel. One exclusive stream at a
+ * time. No capture, no MIDI. With no initialised hardware: QUERY reports present=0 and returns
  * STATUS_DEVICE_NOT_READY; every other op returns STATUS_DEVICE_NOT_READY / STATUS_INVALID_HANDLE.
  * Completion semantics: a write cookie is reported only after the hardware consumed (DMA-played) the descriptors that
  * carry its last byte, or as ABORTED after RESET/CLOSE.
@@ -46,6 +47,7 @@ typedef struct shz_snd_output {
 _Static_assert(sizeof(shz_snd_output)==16,"output gain wire layout");
 #define SHZ_SND_BACKEND_NONE 0u
 #define SHZ_SND_BACKEND_AC97 1u
+#define SHZ_SND_BACKEND_HDA 2u
 
 #define SHZ_SND_FMT_8BIT  0x01u        /* caps.bits_mask */
 #define SHZ_SND_FMT_16BIT 0x02u
@@ -63,7 +65,7 @@ _Static_assert(sizeof(shz_snd_output)==16,"output gain wire layout");
 
 typedef struct shz_snd_caps {
     uint32_t size, abi_version;
-    uint32_t present;                  /* 1 only when an AC97 function was initialised and codec ready */
+    uint32_t present;                  /* 1 only when an audio function was initialised and its codec ready */
     uint32_t backend;                  /* SHZ_SND_BACKEND_* */
     uint32_t flags;                    /* SHZ_SND_CAPF_* */
     uint32_t bits_mask, rate_mask;     /* source formats accepted */
