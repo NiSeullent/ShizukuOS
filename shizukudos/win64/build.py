@@ -24,6 +24,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
 import verres  # noqa: E402  (VS_VERSIONINFO resource of every built image)
 import public_trust_fixtures  # noqa: E402  (pinned public CA/chain inputs; never modifies host trust)
 import public_network_catalogs  # noqa: E402  (public services/protocols/hosts, no host settings copied)
+import import_audit  # noqa: E402  (PE import table vs packed DLL export tables)
+sys.path.insert(0, str(Path(__file__).resolve().parent / "gfxlibs"))
 
 W64 = SHZ / "win64"
 OUT = BUILD / "win64"
@@ -182,7 +184,7 @@ def discover_modules():
     return found
 
 
-def build_modules():
+def build_modules(gfx=None):
     pending = {name: (d, cfg) for name, d, cfg in discover_modules()}
     built, order = {}, []
     while pending:
@@ -203,13 +205,24 @@ def build_modules():
                 if any(not p.is_file() or p.is_symlink() for p in src):
                     raise SystemExit(f"{name}: selected production source missing or symlinked")
             names = scan_exports(src, "DLLAPI")
+            # optional: sources shared with other components, and objects of a statically linked graphics library
+            extra = [REPO / n for n in cfg.get("extra_sources", [])]
+            includes = [x for n in cfg.get("extra_includes", []) for x in ("-I", REPO / n)]
+            static = []
+            for lib in cfg.get("static_gfxlibs", []):
+                static += gfx.compile(lib)
+                includes += [x for n in gfx.recipes[lib]["include"] for x in ("-I", n)]
+            if static:
+                static.append(gfx.crtshim())
+            if extra or static:
+                includes += ["-D_UCRT", "-D__USE_MINGW_ANSI_STDIO=0"]
             write_def(OUT / f"{name}.def", f"{name}.dll", names, cfg.get("forwarders", []), cfg.get("ordinals"))
             has_main = any(re.search(r"\bDllMain\s*\(", s.read_text()) for s in src)
             base = DLL_BASE + DLL_STRIDE * len(order)
             dll = OUT / f"{name}.dll"
             cmd = [CC, *COMMON, "-DBUILDING_" + name.upper(), "-shared", "-nostdlib", f"-Wl,--entry,{'DllMain' if has_main else '0'}",
                    f"-Wl,--image-base,{base:#x}", "-Wl,--dynamicbase", "-Wl,--subsystem,console", "-Wl,--kill-at",
-                   "-I", W64 / "include", "-I", d, *src, OUT / f"{name}.def",
+                   "-I", W64 / "include", "-I", d, *includes, *src, *extra, *static, OUT / f"{name}.def",
                    version_obj(f"{name}.dll", cfg.get("description", f"{name}.dll")), "-L", OUT,
                    *[f"-l{l}" for l in ["kernel32", "ntdll", *cfg.get("libs", [])]], "-lgcc", "-o", dll]
             run(cmd)
@@ -242,6 +255,15 @@ def build_crt():
            "-c", W64 / "crt" / "shzcrt.c", "-o", obj]
     run(cmd)
     return obj, cmd
+
+
+def load_gfxlibs():
+    """gfxlibs/build.py (pinned graphics and data libraries), loaded by path: this file is also called build.py."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("gfxlibs_build", W64 / "gfxlibs" / "build.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def build_apps(module_libs=(), crt_obj=None):
@@ -291,7 +313,8 @@ def build_sys_apps(module_libs=(), crt_obj=None):
         exe = OUT / f"{d.name}.exe"
         crt = W64 / "crt"
         cmd = [CC, *COMMON, "-nostdlib", "-Wl,--entry,ShzStart", "-Wl,--subsystem,console", "-Wl,--kill-at",
-               "-Wl,--image-base,0x140000000", "-I", W64 / "include", "-I", crt, "-I", d, *src,
+               "-Wl,--image-base,0x140000000", "-I", W64 / "include", "-I", crt, "-I", d, "-I", OUT / "sdk" / "include",
+               "-I", W64 / "appkit", *src,
                crt_obj if crt_obj is not None else crt / "shzcrt.c",
                version_obj(f"{d.name}.exe", f"ShizukuOS development {d.name}", verres.VFT_APP),
                "-L", OUT, "-lkernel32", "-lntdll", *[f"-l{l}" for l in module_libs], "-lgcc", "-o", exe]
@@ -451,10 +474,12 @@ def build_wineport():
 def runtime_source_paths():
     """Local build inputs, including patches, specs, resources and shipped fixtures."""
     suffixes = {".c", ".cpp", ".cc", ".cxx", ".h", ".s", ".asm", ".rc", ".json", ".py", ".patch",
-                ".def", ".spec", ".pem", ".der", ".bin", ".txt", ".htm", ".html", ".js", ".cmake", ".ini", ".idl", ".rgs"}
+                ".def", ".spec", ".pem", ".der", ".bin", ".txt", ".htm", ".html", ".js", ".cmake", ".ini", ".idl", ".rgs", ".hex", ".bdf", ".pcf"}
     return sorted({p for directory in (W64, SHZ / "install", SHZ / "abi")
                    for p in directory.rglob("*") if p.is_file() and p.suffix.lower() in suffixes}
-                  | {SHZ / "accounts/sha256.c", SHZ / "accounts/sha256.h", SHZ / "kernel64/setup_native_abi.h", NTSYS, SHZ / "tools/shzlib.py", SHZ / "upstream/manifest.json",
+                  | {p for p in (REPO / "integration" / "shizuku-font").glob("*.[ch]")}
+                  | {SHZ / "accounts/account.h", SHZ / "accounts/sha256.c", SHZ / "accounts/sha256.h", SHZ / "kernel64/setup_native_abi.h", NTSYS, SHZ / "tools/shzlib.py", SHZ / "upstream/manifest.json",
+                     SHZ / "kcommon/nt_process_priority.h", SHZ / "kcommon/nt_sched_policy.h",
                      SHZ / "boot_profile/storage/provenance.h",
                      SHZ / "boot_profile/native_installer_capacity.h"})
 
@@ -473,12 +498,15 @@ def main():
     catalog_files, catalog_info = public_network_catalogs.load_catalogs()
     ntdll, ntdll_cmd, ntdll_names = build_ntdll()
     k32, k32_cmd, k32_names = build_kernel32(ntdll_names)
-    modules = build_modules()
+    gfx = load_gfxlibs().Builder(OUT)
+    gfx.sdk()
+    modules = build_modules(gfx)
     native_module_sha256 = {name: sha256_file(module["dll"]) for name, module in modules.items()}
     wine_files, wine_info = build_wineport() if not args.no_wineport else ([], {})
     wine_paths = {path.replace("/", "\\").upper() for path, _ in wine_files}
     overrides = {name for name in modules if f"\\SHZ\\SYS64\\{name}.dll".upper() in wine_paths}
-    runtime_libs = sorted(set(modules) | set(wine_info))
+    gfx_files, gfx_info = gfx.link_dlls()           # needs the ucrtbase and vcruntime140 import libraries
+    runtime_libs = sorted(set(modules) | set(wine_info) | set(gfx_info))
     crt_obj, crt_cmd = build_crt()
     apps = build_apps(runtime_libs, crt_obj)
     setup_exe, _ = build_setup(runtime_libs, crt_obj)
@@ -490,6 +518,9 @@ def main():
         if name not in overrides:
             files.append((f"\\SHZ\\SYS64\\{name}.dll", m["dll"].read_bytes()))
     files += wine_files
+    files += gfx_files
+    packed = {path.upper() for path, _ in files}     # wineport may already pack NotoSans.ttf (same pinned file)
+    files += [f for f in load_gfxlibs().font_files(gfx.tree) if f[0].upper() not in packed]
     files += trust_files
     files += catalog_files
     files += __import__("runpy").run_path(str(W64 / "trident" / "build.py"))["build"](OUT)  # W2 hook: ShizukuTrident (trident/)
@@ -500,6 +531,16 @@ def main():
     files.append(("\\SHZ\\SETUP\\SHZSETUP.EXE", setup_exe.read_bytes()))
     for name, (exe, _) in sorted(sys_apps.items()):
         files.append((f"\\SHZ\\SYS64\\{exe.name.upper()}", exe.read_bytes()))
+    # Default native shell (apps/shizuku_shell): every import must resolve against the DLLs that are really packed into
+    # the same archive; unresolved imports fail the build.
+    shell_import_audit = None
+    if "shizuku_shell" in sys_apps:
+        packed_dlls = {p.rsplit("\\", 1)[-1].lower(): d for p, d in files
+                       if p.upper().startswith("\\SHZ\\SYS64\\") and p.upper().endswith(".DLL")}
+        bad = import_audit.audit(sys_apps["shizuku_shell"][0].read_bytes(), packed_dlls)
+        if bad:
+            raise RuntimeError("shizuku_shell has unresolved imports: " + ", ".join(bad))
+        shell_import_audit = {"unresolved": 0, "dlls_checked": sorted(import_audit.imports(sys_apps["shizuku_shell"][0].read_bytes()))}
     data_dir = W64 / "tests" / "data"
     if data_dir.exists():
         for f in sorted(data_dir.iterdir()):
@@ -551,6 +592,9 @@ def main():
         "test_dlls": {n: {"sha256": sha256_file(d), "qa_only": True, "command": [str(x) for x in cmd]}
                       for n, (d, cmd) in test_dlls.items()},
         "wineport": wine_info,
+        "gfxlibs": gfx_info,
+        "shell": {"default_image": "\\SHZ\\SYS64\\SHIZUKU_SHELL.EXE", "built": "shizuku_shell" in sys_apps,
+                  "import_audit": shell_import_audit, "legacy_selectable": "shz.shell=shzdesk"},
         "public_trust_fixtures": trust_info,
         "public_network_catalogs": catalog_info,
         "setup": {"SHZSETUP.EXE": sha256_file(setup_exe)},
