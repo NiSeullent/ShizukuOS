@@ -68,7 +68,7 @@ def main():
                 if kw.get("capture"):return previous(command,**kw)
                 result=subprocess.run([str(v) for v in command],stdout=log,stderr=subprocess.STDOUT);result.check_returncode();return result
             kbuild.run=logged
-            extra=[ROOT/"shizukudos/win64/pe_parse.c",kbuild.STUB_DIR/"standalone64.c",ROOT/"drivers/ahci_native/ahci.c",*sorted((ROOT/"shizukufs/v1/libsfs").glob("*.c")),*kbuild.dead_screen_sources()]
+            extra=[*kbuild.standalone64_extra_sources(),*kbuild.dead_screen_sources()]
             kernel=kbuild.build_kernel("kernel64s","kernel64",kbuild.K64_FLAGS+["-DSHZ_STANDALONE"],"elf64","elf_x86_64","KERNEL64S.BIN",extra_c=extra)
             stub=kbuild.build_standalone_stub()
         inputs={str(kernel["bin"]):digest(kernel["bin"]),str(kernel["elf"]):digest(kernel["elf"]),str(stub["elf"]):digest(stub["elf"])}

@@ -46,6 +46,19 @@ def kernel_font_sources():
     return [SHZ / "win64/dlls/gdi32" / name for name in ("gdi_font.c", "gdi_font_data.c")]
 
 
+def standalone64_extra_sources():
+    """Sources outside kernel64/ that the standalone Kernel64 links, besides dead_screen_sources().
+    Test kernels that rebuild it use this list too."""
+    drivers = REPO / "drivers"
+    return [SHZ / "win64" / "pe_parse.c", STUB_DIR / "standalone64.c",
+            drivers / "ahci_native" / "ahci.c",
+            drivers / "xhci_native" / "xhci.c", drivers / "xhci_usb" / "xhci_usb.c",
+            drivers / "xhci_usb" / "hid_interrupt.c", drivers / "usb_native" / "ntwu_usb.c",
+            drivers / "shz_laptop" / "hid.c", drivers / "shz_laptop" / "pointer_adapter.c",
+            drivers / "shz_laptop" / "ps2_touchpad.c", drivers / "common" / "device.c",
+            *sorted((REPO / "shizukufs" / "v1" / "libsfs").glob("*.c")), *kernel_font_sources()]
+
+
 def build_standalone_stub(k32=False):
     """Multiboot ELF32 boot stub (see kernel64/standalone/boot32.c) for running a guest kernel without the Supervisor."""
     out = BUILD / ("kernel32s" if k32 else "kernel64s")
@@ -201,14 +214,7 @@ def build_all(args, stack, private_finalize=None):
     # The standalone profile is the only one with a disk: the original AHCI core (drivers/ahci_native) is linked
     # behind kernel64/ahci_blk.c; under the Supervisor no device is passed through and the block registry stays empty.
     k64s = build_kernel("kernel64s", "kernel64", K64_FLAGS + ["-DSHZ_STANDALONE"] + (["-DSHZ_NATIVE_INSTALLER_RELEASE"] if release else []) + private_flags, "elf64", "elf_x86_64",
-                        "KERNEL64S.BIN", extra_c=[SHZ / "win64" / "pe_parse.c", STUB_DIR / "standalone64.c",
-                                                  REPO / "drivers" / "ahci_native" / "ahci.c",
-                                                  REPO / "drivers" / "xhci_native" / "xhci.c", REPO / "drivers" / "xhci_usb" / "xhci_usb.c",
-                                                  REPO / "drivers" / "xhci_usb" / "hid_interrupt.c", REPO / "drivers" / "usb_native" / "ntwu_usb.c",
-                                                  REPO / "drivers" / "shz_laptop" / "hid.c", REPO / "drivers" / "shz_laptop" / "pointer_adapter.c",
-                                                  REPO / "drivers" / "shz_laptop" / "ps2_touchpad.c",
-                                                  REPO / "drivers" / "common" / "device.c", *libsfs, *dead_screen_sources(), *kernel_font_sources(),
-                                                  *([release["source"]] if release else [])])
+                        "KERNEL64S.BIN", extra_c=[*standalone64_extra_sources(), *dead_screen_sources(), *([release["source"]] if release else [])])
     stub = build_standalone_stub()
     k32s = build_kernel("kernel32s", "kernel32", K32_FLAGS + ["-DSHZ_STANDALONE"], "elf32", "elf_i386", "KERNEL32S.BIN",
                         extra_c=[SHZ / "kernel32" / "standalone" / "standalone32.c"])
