@@ -518,15 +518,19 @@ def build_wineport():
 
 def webkit_browser_files(packed):
     """Terrasphere (the ShizukuWebKit browser) as \\SHZ\\SYS64\\TERRASPHERE.EXE with its libc++ runtime, when
-    webkit/port/build_port.py --target Terrasphere has built it. WebKit is not part of this build (it takes about an hour
-    on four cores): without it the image has no browser and the shell hides the entry. `packed` is the upper-case set
-    of paths already in the archive."""
+    webkit/port/build_port.py --target Terrasphere has built it; only with --browser. WebKit is not part of this build.
+    It is opt-in because the program adds about 115 MiB to the boot archive, more than the UEFI loader accepts (64 MiB)
+    and more than the installer's ESP and payload hold (128 MiB): use it for direct Multiboot boots (QEMU -kernel, or a
+    boot menu that loads WIN64.IMG itself). Without it the image has no browser and the shell hides the entry.
+    `packed` is the upper-case set of paths already in the archive."""
     exe = BUILD / "win64/webkit/shizuku/bin/Terrasphere.exe"
     runtime = BUILD / "webkit/toolchain/x86_64-w64-mingw32/bin"
     sources = [exe, runtime / "libc++.dll", runtime / "libunwind.dll"]
     strip = shutil.which("llvm-strip-18") or shutil.which("llvm-strip") or shutil.which("x86_64-w64-mingw32-strip")
-    if not all(f.is_file() for f in sources) or not strip:
-        return []
+    missing = [str(f) for f in sources if not f.is_file()]
+    if missing or not strip:
+        raise SystemExit("--browser: not built (webkit/port/build_port.py --target Terrasphere): "
+                         + (", ".join(missing) or "no llvm-strip"))
     stage = OUT / "webkit-image"
     stage.mkdir(parents=True, exist_ok=True)
     out = []
@@ -558,6 +562,8 @@ def runtime_source_paths():
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--no-wineport", action="store_true", help="do not build/pack the DLLs ported from Wine")
+    ap.add_argument("--browser", action="store_true",
+                    help="pack the built Terrasphere browser into WIN64.IMG (too large for UEFI/installer media)")
     ap.add_argument("--dev-desktop", action="store_true",
                     help="keep the development desktop (apps/shzdesk) as SHZDESK.EXE, as tests/run_k64_desktop.py drives it")
     args = ap.parse_args()
@@ -628,7 +634,8 @@ def main():
             raise RuntimeError("SHZDESK.EXE has unresolved imports: " + ", ".join(bad))
         files += desktop_files if native_desktop else desktop_files[1:]
     desktop_info["default"] = "native shell" if native_desktop else "development desktop (apps/shzdesk)"
-    files += webkit_browser_files({path.upper() for path, _ in files})
+    if args.browser:
+        files += webkit_browser_files({path.upper() for path, _ in files})
     data_dir = W64 / "tests" / "data"
     if data_dir.exists():
         for f in sorted(data_dir.iterdir()):

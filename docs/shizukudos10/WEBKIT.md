@@ -188,11 +188,17 @@ python3 shizukudos/win64/webkit/deps/toolchain.py && python3 shizukudos/win64/we
 python3 shizukudos/win64/webkit/port/build_port.py --target T_WK_RENDER,Terrasphere
 python3 shizukudos/win64/webkit/port/tests/run_wk_render.py
 python3 shizukudos/win64/webkit/port/tests/run_terrasphere.py
-python3 shizukudos/win64/build.py      # packs Terrasphere into WIN64.IMG, so the shell shows it
+python3 shizukudos/win64/build.py --browser   # packs Terrasphere into WIN64.IMG, so the shell shows it
 ```
 
-When `Terrasphere.exe` exists, `win64/build.py` packs it (stripped, with libc++ and libunwind) as
-`\SHZ\SYS64\TERRASPHERE.EXE`; otherwise the image has no browser and the shell hides its entry.
+`win64/build.py --browser` packs the program (stripped, with libc++ and libunwind) as
+`\SHZ\SYS64\TERRASPHERE.EXE`. It is off by default, and the shell hides the entry when the file is absent.
+
+**The browser is not on the ISO or an installed system yet.** The image grows from about 35 MB to about 150 MB, past
+the UEFI loader's 64 MiB boot-archive limit (`boot_profile/native_installer_capacity.h`), the installer's 128 MiB ESP
+and 128 MiB `INSTALL.IMG`, and the 128 MiB ESP of `tools/verify/verify.py`. Only a direct Multiboot boot (QEMU
+`-kernel`) has been run. Shipping it needs the browser loaded from the system volume instead of the boot archive, or a
+much smaller build plus larger limits.
 
 ### 6.4 Open items
 
