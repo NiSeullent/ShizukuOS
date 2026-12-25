@@ -109,6 +109,23 @@ static void test_walk(void)
     CHECK(pci_enumerate(all, 5) == 5, "pci_enumerate() still honours the caller's capacity");
 }
 
+static unsigned command(unsigned b, unsigned d, unsigned f) { return get32(lookup(bdf(b, d, f)), 4) & 0xffffu; }
+
+static void test_enable(void)
+{
+    pci_dev_t nvme = { .bus = 1 }, sata = { .bus = 4 };
+    machine();
+    pci_rescan();
+    put32(lookup(bdf(0, 1, 2)), 4, 0x00100400);                 /* status CAP_LIST, INTx disabled: both must survive */
+    pci_enable(&nvme, 0, 1, 1);
+    CHECK((command(1, 0, 0) & 6) == 6 && (command(0, 1, 1) & 6) == 6, "device and its root port get memory + bus master");
+    CHECK(!(command(0, 1, 2) & 6), "an unrelated root port is left alone");
+    pci_enable(&sata, 0, 1, 1);
+    CHECK((command(3, 0, 0) & 6) == 6 && (command(2, 0, 0) & 6) == 6 && (command(0, 1, 2) & 6) == 6,
+          "every bridge of a switch path gets memory + bus master");
+    CHECK(command(0, 1, 2) == 0x406 && !(command(0, 1, 2) & 1), "other command bits kept, I/O not enabled unasked");
+}
+
 static void test_empty(void)
 {
     pci_dev_t all[4];
@@ -120,6 +137,7 @@ static void test_empty(void)
 int main(void)
 {
     test_walk();
+    test_enable();
     test_empty();
     printf("test_pci_walk: %u checks, %u failed\n", checks, failures);
     return failures ? 1 : 0;

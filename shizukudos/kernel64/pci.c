@@ -134,14 +134,33 @@ uint64_t pci_bar(const pci_dev_t *d, unsigned idx, uint64_t *size, int *is_io)
     return base;
 }
 
+static void command_set(const pci_dev_t *d, uint32_t bits)
+{
+    const uint32_t cmd = pci_cfg_read32(d, 4) & 0xffffu;           /* the status half is write-1-to-clear: write 0 */
+    pci_cfg_write32(d, 4, cmd | bits);
+}
+
+/* The PCI-to-PCI bridge whose secondary bus is `bus`. 0 = found. */
+static int upstream_bridge(unsigned bus, pci_dev_t *out)
+{
+    unsigned cursor = 0;
+    while (!pci_next(&cursor, out))
+        if (((pci_cfg_read32(out, 0x0c) >> 16) & 0x7f) == 1 && ((pci_cfg_read32(out, 0x18) >> 8) & 0xff) == bus)
+            return 0;
+    return -1;
+}
+
 void pci_enable(const pci_dev_t *d, int io, int mem, int bus_master)
 {
-    uint32_t cmd = pci_cfg_read32(d, 4);
-    cmd &= 0xffffu;
-    if (io) cmd |= 1;
-    if (mem) cmd |= 2;
-    if (bus_master) cmd |= 4;
-    pci_cfg_write32(d, 4, cmd);
+    pci_dev_t bridge;
+    unsigned bus = d->bus;
+    command_set(d, (io ? 1u : 0) | (mem ? 2u : 0) | (bus_master ? 4u : 0));
+    /* Behind bridges the function is reachable only if every bridge above forwards its window, and its DMA and MSI
+     * writes go out only if they are bus masters. Firmware need not have enabled a port it did not boot from. */
+    while (bus && !upstream_bridge(bus, &bridge) && bridge.bus < bus) {
+        command_set(&bridge, (io ? 1u : 0) | 2u | 4u);
+        bus = bridge.bus;
+    }
 }
 
 #ifndef PCI_HOST_TEST

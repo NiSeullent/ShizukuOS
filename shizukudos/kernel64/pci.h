@@ -32,6 +32,7 @@ int pci_find(uint16_t vendor, uint16_t device, pci_dev_t *out);
 void pci_rescan(void);
 /* BAR `idx` (0..5): returns the base address (memory BARs may be 64-bit), *size by the write-ones probe, *is_io. 0 when unimplemented. */
 uint64_t pci_bar(const pci_dev_t *d, unsigned idx, uint64_t *size, int *is_io);
+/* Sets the decode/bus-master bits of the function, and memory + bus-master (io too if asked) on every bridge above it. */
 void pci_enable(const pci_dev_t *d, int io, int mem, int bus_master);
 /* Maps [pa, pa+size) uncached at DIRECT_MAP + pa (kernel only) and returns the virtual address; NULL on failure. */
 void *mmio_map(uint64_t pa, uint64_t size);
