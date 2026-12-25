@@ -3,6 +3,7 @@
  * state and published through SHZ_HC_EVIDENCE for independent verification by the host.
  */
 #include "proc_internal.h"
+#include "hardening.h"
 #include "fs.h"
 
 extern void vm_set_demand_range(uint64_t lo, uint64_t hi);
@@ -143,6 +144,12 @@ static void test_user(void)
 {
     int pid_a, pid_b, pid_fault, pid_wild, pid_high, faulted;
     int64_t code_a, code_b, code;
+    /* Before the page accounting below: the probe's page tables stay in the kernel address space. */
+    const uint64_t want = arch_hardening_supported();
+    CHECK("CPU protections offered by CPUID are on", (read_cr4() & (CR4_SMEP | CR4_SMAP | CR4_UMIP)) == want);
+    CHECK("ring 0 cannot read (SMAP) or execute (SMEP) a user page",
+          arch_hardening_probe() == (int64_t)(want & (CR4_SMEP | CR4_SMAP)));
+    CHECK("kernel text is read-only in both mappings and kernel data is not executable", arch_wx_probe() == 7);
     const uint64_t free_before = pmm_free_count();
     const uint32_t gp_before = arch_exception_count(13), pf_before = arch_exception_count(14);
 

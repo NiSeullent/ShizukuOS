@@ -27,7 +27,8 @@ K32_FLAGS = ["-m32", "-march=i486", "-std=gnu11", "-O2", "-Wall", "-Wextra", "-W
 # BMI2 even for integer-only code, which faults on baseline x86-64 CPUs.
 K64_FLAGS = ["-m64", "-march=x86-64", "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-builtin",
              "-fno-pic", "-fno-pie", "-mcmodel=kernel", "-mno-red-zone", "-mgeneral-regs-only",
-             "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-fno-ident", "-fno-common",
+             "-fstack-protector-strong", "-mstack-protector-guard=global",
+             "-fno-asynchronous-unwind-tables", "-fno-ident", "-fno-common",
              "-fwrapv", "-fno-strict-aliasing", "-fno-tree-loop-distribute-patterns"]
 
 

@@ -8,6 +8,7 @@
 #include "cpu_arch_bringup.h"
 #endif
 #include "../dead_screen/native.h"
+#include "hardening.h"
 
 extern void load_gdt(void *gdtr, uint16_t tss_sel);
 extern void load_idt(void *idtr);
@@ -152,6 +153,9 @@ static uint64_t demand_lo, demand_hi;
 uint64_t demand_faults;
 void vm_set_demand_range(uint64_t lo, uint64_t hi) { demand_lo = lo; demand_hi = hi; }
 
+/* Overridden by hardening.c; host tests that compile this file alone keep the empty one. */
+int __attribute__((weak)) arch_probe_fixup(struct regs *r) { (void)r; return 0; }
+
 void isr_dispatch(struct regs *r)
 {
 #ifdef SHZ_STANDALONE
@@ -206,6 +210,8 @@ void isr_dispatch(struct regs *r)
     }
     if (r->vector == 14) {
         const uint64_t addr = read_cr2();
+        if (arch_probe_fixup(r))
+            return;
         if (!(r->cs & 3) && addr >= KWIN_BASE && addr < KWIN_BASE + KWIN_SIZE && !(r->error & 1)) {
             extern int kwin_fault(uint64_t addr);       /* kernel file view page (kwin.c) */
             if (kwin_fault(addr))

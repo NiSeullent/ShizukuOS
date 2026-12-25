@@ -11,8 +11,11 @@
 #include "cpu_bringup.h"
 #include "boot_storage.h"
 #include "laptop_firmware.h"
+#include "laptop_power.h"
+#include "driver_inventory.h"
 #include "ntdrv.h"
 #include "install_identity.h"
+#include "hardening.h"
 
 static shz_bootinfo_t bootinfo;
 int initrd_files = -1;                          /* -1: none or rejected; read by the Win64 self-test */
@@ -32,6 +35,10 @@ int k64_boot_framebuffer(k64_boot_fb_t *out)
         (b->fb_pitch & 3) || b->fb_pitch / 4 < b->fb_width ||
         (uint64_t)b->fb_pitch * b->fb_height > b->fb_size)
         return -1;
+#ifndef SHZ_STANDALONE
+    /* Supervised: only an explicit Supervisor grant (validated + EPT-mapped by supervisor/src/display_grant.c). */
+    if (!(b->flags & SHZ_BIF_FB_SUPERVISOR_GRANT) || (b->fb_base & 0xfff)) return -1;
+#endif
     out->base = b->fb_base;
     out->size = b->fb_size;
     out->width = b->fb_width;
@@ -264,8 +271,9 @@ static void k64_persistent_ap_component(void)
 #endif
 /* ROOT_K64_AP_CONSUMER_END */
 
-void kmain(uint64_t bootinfo_pa)
+__attribute__((no_stack_protector)) void kmain(uint64_t bootinfo_pa)
 {
+    __stack_chk_guard = arch_canary_value();        /* never returns, so its own frame needs no canary */
     const uint64_t initial_cr3=read_cr3();
     /* The boot mapping still shows physical memory at the kernel alias. */
     const shz_bootinfo_t *bi = (const shz_bootinfo_t *)(K64_VIRT_BASE + bootinfo_pa);
@@ -287,6 +295,9 @@ void kmain(uint64_t bootinfo_pa)
         shz_exit(97); /* Malformed peer handoff is a real failure. */
     arch_init();
     mem_init(&bootinfo);
+    arch_harden_cpu();                              /* after mem_init: the boot tables are gone */
+    kprintf("K64 harden: smep=%u smap=%u umip=%u, stack protector on\n", !!(read_cr4() & CR4_SMEP),
+            !!(read_cr4() & CR4_SMAP), !!(read_cr4() & CR4_UMIP));
     shz_cpu_bringup_prepare(&bootinfo,initial_cr3);
     ds_native_init();
     krandom_init(&bootinfo, sizeof bootinfo);       /* before anything that needs random bytes (ASLR, user RNG) */
@@ -311,6 +322,13 @@ void kmain(uint64_t bootinfo_pa)
             kprintf("LAPTOP-FIRMWARE: result=%d snapshot=absent register_access=0\n",result);
         }
     }
+    if(k64_cmdline_has("shz.power=fixed")) {
+        /* Standalone profile only; shz.laptop=probe must have produced the FADT snapshot. The cmdline flag is the
+         * explicit decision that the kernel owns the PM1/reset ports (see laptop_power.h). */
+        const struct k64_laptop_power_policy pol={1u,k64_cmdline_has("shz.power.smi=1")?1u:0u,0u};
+        int pr=k64_laptop_power_init(&pol),ar=pr?pr:k64_laptop_power_arm_button();
+        kprintf("LAPTOP-POWER: init=%d arm_button=%d generation=%llu\n",pr,ar,k64_laptop_power_generation());
+    }
     if (!k64_boot_framebuffer(&fb))
         kprintf("%s: UEFI GOP framebuffer %ux%u, pitch %u, %s, at %llx (%llu KiB): available through "
                 "k64_boot_framebuffer(); the GOP display backend (gfx_gop.c) drives it unless a virtio-gpu is present\n", KVER, fb.width, fb.height, fb.pitch,
@@ -332,6 +350,7 @@ void kmain(uint64_t bootinfo_pa)
     { extern void disk_init(void); disk_init(); }   /* standalone profile: AHCI disk -> FAT32 volume as D:\ (disk.c) */
     if(k64_boot_storage_bind(&bootinfo,initrd_files>=0))
         kprintf("K64 install authority: boot/archive physical mapping unavailable; native claim refused\n");
+    { extern void ntdrv_binding_report(void); ntdrv_binding_report(); }   /* ntdrv_bind.c: PCI -> catalogue -> owner */
     sched_init();
     KASSERT(shz_timer_set(VEC_TIMER, TICK_US) == 0);
 #ifdef SHZ_STANDALONE
@@ -387,6 +406,14 @@ void kmain(uint64_t bootinfo_pa)
      * \SHZ\DRIVERS (only tests/run_k64_ntdrv.py mounts such an image), so default runs are
      * unaffected. See docs/shizukudos10/NTDRV.md and kernel64/ntdrv_*.c. */
     { extern void ntdrv_selftest(void); ntdrv_selftest(); }
+    /* Post-probe driver inventory (driver_inventory.c): every storage/NT-hosted backend has bound by now. Boot thread
+     * context, so the per-backend LBA 0 read may block. Display stays lazy (no START_DISPLAY) and no PnP devnodes are
+     * published here, so default QA evidence keeps its device graph; setupapi reads the rows via the query entry. */
+    /* shz.drvinv=publish (explicit opt-in): native backend functions also become NO-FDO PnP devnodes
+     * (ntdrv_pnp_publish_native) visible through query class 0x103. Off by default: it adds devnodes to the 0x103
+     * graph and consumes NTPNP_PCI#### indices that existing ntdrv/setupapi evidence observes. */
+    driver_inventory_run(DRVINV_RUN_STORAGE_READ | DRVINV_RUN_REPORT |
+                         (k64_cmdline_has("shz.drvinv=publish") ? DRVINV_RUN_PUBLISH_PNP : 0u));
     setup_autostart(&bootinfo);
     { extern void k64_autorun(void); k64_autorun(); }   /* shz.autorun=<control file>: one Win64 program (autorun.c) */
 #ifdef SHZ_STANDALONE

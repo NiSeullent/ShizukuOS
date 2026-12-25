@@ -35,7 +35,9 @@
   "provider_api": [
     "NtwQuerySubsystem64", "NtwCreateProcess64W", "NtwWaitProcess64", "NtwReadConsole64",
     "NtwWriteConsole64", "NtwCloseConsole64", "NtwKillProcess64", "NtwCloseProcess64",
-    "NtwQueryCoreClock", "NtQueryPerformanceCounter", "NtwShutdownCoreClock"
+    "NtwQueryCoreClock", "NtQueryPerformanceCounter", "NtwShutdownCoreClock",
+    "NtwQueryGui64", "NtwAcquireGuiFrame64", "NtwReadGuiFrame64", "NtwReleaseGuiFrame64", "NtwSendGuiInput64", "NtwCloseGui64",
+    "Ntw64AuthLogin", "Ntw64AuthRegister", "Ntw64AuthElevateConfirm"
   ],
   "provider_api_note": "Explicit WIN64 and Core clock APIs; never routed from KERNEL32 imports and absent from the routing table. NtQueryPerformanceCounter has an NTDLL-level contract, selected by explicitly loading NTW32.DLL.",
   "stubs": [

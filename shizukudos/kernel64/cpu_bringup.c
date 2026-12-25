@@ -9,6 +9,7 @@
 #include "cpu_memory_stress.h"
 #include "cpu_tlb.h"
 #include "cpu_tlb_stress.h"
+#include "hardening.h"
 #include "pci.h"
 #include "../boot_profile/win98_foundation.h"
 extern uint64_t arch_timer_irqs(void);
@@ -172,6 +173,7 @@ static void ap_entry(unsigned cpu)
 {
     volatile uint64_t canary=0x534d50415053544bull^cpu;
     if(shz_cpu_arch_enter(cpu)) { shz_cpu_arch_fault(cpu);return; }
+    arch_harden_ap();
     jobs[cpu].actual=shz_smp_this_cpu();jobs[cpu].apic=apic_id();jobs[cpu].cr3=read_cr3();jobs[cpu].stack=(uint64_t)&canary;
     if(shz_cpu_arch_describe(cpu,&jobs[cpu].gdt,&jobs[cpu].idt,&jobs[cpu].tss) || jobs[cpu].actual!=cpu ||
        jobs[cpu].apic!=shz_smp_cpus[cpu].apic_id || jobs[cpu].cr3!=kernel_pml4() || shz_smp_cpu_online(cpu)) {

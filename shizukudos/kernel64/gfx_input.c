@@ -970,8 +970,11 @@ int32_t gfx_syscall_input(process_t *cur, uint64_t arg)
     switch(in.op) {
     case SHZ_IN_GETASYNCKEYSTATE:case SHZ_IN_GETCURSORPOS:case SHZ_IN_SETCURSORPOS:
     case SHZ_IN_SENDINPUT:case SHZ_IN_CLIPCURSOR:case SHZ_IN_GETCLIPCURSOR:
-    case SHZ_IN_CURSORINFO:case SHZ_IN_INFO:
+    case SHZ_IN_CURSORINFO:
         if(!gfx_auth_desktop(cur,1)){st=STATUS_ACCESS_DENIED;goto out;}
+        break;
+    case SHZ_IN_INFO:                   /* device presence is desktop metadata: no foreground window needed */
+        if(!gfx_auth_desktop(cur,0)){st=STATUS_ACCESS_DENIED;goto out;}
         break;
     }
     switch (in.op) {
