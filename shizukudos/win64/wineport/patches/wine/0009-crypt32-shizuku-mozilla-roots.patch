@@ -1,0 +1,67 @@
+--- a/dlls/crypt32/rootstore.c	2026-12-25 05:14:30.557973979 +0000
++++ b/dlls/crypt32/rootstore.c	2026-12-25 05:14:30.619054097 +0000
+@@ -641,6 +641,53 @@
+     }
+ }
+ 
++#ifdef SHZ_NO_HOST_ROOTS
++/* Shizuku: the public Mozilla roots shipped in the image (the same bundle secur32.dll is built from). Without them a
++ * program that verifies a chain itself with CertGetCertificateChain() would treat every public server as untrusted. */
++static void add_shizuku_bundle_certs(HKEY key, HCERTSTORE cached)
++{
++    static const char begin[] = "-----BEGIN CERTIFICATE-----", end[] = "-----END CERTIFICATE-----";
++    char *pem, *pos, *stop;
++    DWORD size, got = 0;
++    HANDLE file;
++
++    file = CreateFileW(L"C:\\SHZ\\CERTS\\CACERT.PEM", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
++    if (file == INVALID_HANDLE_VALUE) return;
++    size = GetFileSize(file, NULL);
++    if (size == INVALID_FILE_SIZE || size > 4 * 1024 * 1024 || !(pem = CryptMemAlloc(size + 1)))
++    {
++        CloseHandle(file);
++        return;
++    }
++    if (!ReadFile(file, pem, size, &got, NULL) || got != size) got = 0;
++    CloseHandle(file);
++    pem[got] = 0;
++
++    for (pos = pem; (pos = strstr(pos, begin)) && (stop = strstr(pos, end)); pos = stop)
++    {
++        PCCERT_CONTEXT cert, existing;
++        DWORD len = 0;
++        BYTE *der;
++
++        stop += sizeof(end) - 1;
++        if (!CryptStringToBinaryA(pos, stop - pos, CRYPT_STRING_BASE64HEADER, NULL, &len, NULL, NULL) ||
++            !(der = CryptMemAlloc(len)))
++            continue;
++        if (CryptStringToBinaryA(pos, stop - pos, CRYPT_STRING_BASE64HEADER, der, &len, NULL, NULL) &&
++            (cert = CertCreateCertificateContext(X509_ASN_ENCODING, der, len)))
++        {
++            if ((existing = CertFindCertificateInStore(cached, X509_ASN_ENCODING, 0, CERT_FIND_EXISTING, cert, NULL)))
++                CertFreeCertificateContext(existing);
++            else
++                CRYPT_SerializeContextToReg(key, 0, pCertInterface, cert);
++            CertFreeCertificateContext(cert);
++        }
++        CryptMemFree(der);
++    }
++    CryptMemFree(pem);
++}
++#endif
++
+ /* Reads certificates from the list of known locations into store.  Stops when
+  * any location contains any certificates, to prevent spending unnecessary time
+  * adding redundant certificates, e.g. when both a certificate bundle and
+@@ -796,8 +843,9 @@
+     sync_trusted_roots_from_known_locations(key, cached);
+ #else
+     /* Shizuku: there is no Unix host whose trusted roots could be imported; the store holds Wine's built-in
+-     * Microsoft roots plus whatever was added to the registry store */
++     * Microsoft roots, the bundled Mozilla roots and whatever was added to the registry store */
+     (void)sync_trusted_roots_from_known_locations;
++    add_shizuku_bundle_certs(key, cached);
+ #endif
+ 
+ done:

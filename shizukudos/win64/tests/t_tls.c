@@ -646,10 +646,51 @@ static void test_network(void)
     WSACleanup();
 }
 
+/* A program that verifies a chain itself (CertGetCertificateChain) must see the bundled public roots in the ROOT store. */
+static void test_bundled_roots(void)
+{
+    HMODULE crypt32 = LoadLibraryW(L"crypt32.dll");
+    HCERTSTORE (WINAPI *open_store)(LPCSTR, DWORD, HCRYPTPROV_LEGACY, DWORD, const void *);
+    PCCERT_CONTEXT (WINAPI *find)(HCERTSTORE, DWORD, DWORD, DWORD, const void *, PCCERT_CONTEXT);
+    BOOL (WINAPI *get_chain)(HCERTCHAINENGINE, PCCERT_CONTEXT, LPFILETIME, HCERTSTORE, PCERT_CHAIN_PARA, DWORD, LPVOID,
+                             PCCERT_CHAIN_CONTEXT *);
+    VOID (WINAPI *free_chain)(PCCERT_CHAIN_CONTEXT);
+    BOOL (WINAPI *free_cert)(PCCERT_CONTEXT);
+    BOOL (WINAPI *close_store)(HCERTSTORE, DWORD);
+    CERT_CHAIN_PARA para;
+    PCCERT_CHAIN_CONTEXT chain = NULL;
+    PCCERT_CONTEXT cert = NULL;
+    HCERTSTORE store;
+    memset(&para, 0, sizeof para);
+    para.cbSize = sizeof para;
+    if (!crypt32) { printf("SKIP: bundled roots in the ROOT store (no crypt32.dll in this image)\n"); return; }
+    open_store = (void *)GetProcAddress(crypt32, "CertOpenStore");
+    find = (void *)GetProcAddress(crypt32, "CertFindCertificateInStore");
+    get_chain = (void *)GetProcAddress(crypt32, "CertGetCertificateChain");
+    free_chain = (void *)GetProcAddress(crypt32, "CertFreeCertificateChain");
+    free_cert = (void *)GetProcAddress(crypt32, "CertFreeCertificateContext");
+    close_store = (void *)GetProcAddress(crypt32, "CertCloseStore");
+    CHECK(open_store && find && get_chain && free_chain && free_cert && close_store, "crypt32 store and chain functions");
+    if (!(open_store && find && get_chain && free_chain && free_cert && close_store)) return;
+    store = open_store(CERT_STORE_PROV_SYSTEM_W, 0, 0,
+                       CERT_SYSTEM_STORE_LOCAL_MACHINE | CERT_STORE_READONLY_FLAG, L"ROOT");
+    if (store) cert = find(store, X509_ASN_ENCODING, 0, CERT_FIND_SUBJECT_STR_W, L"ISRG Root X1", NULL);
+    CHECK(cert != NULL, "the machine ROOT store holds the bundled Mozilla root ISRG Root X1");
+    if (cert) {
+        CHECK(get_chain(NULL, cert, NULL, NULL, &para, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, NULL, &chain) && chain &&
+              !(chain->TrustStatus.dwErrorStatus & CERT_TRUST_IS_UNTRUSTED_ROOT),
+              "CertGetCertificateChain trusts a bundled public root");
+        if (chain) free_chain(chain);
+        free_cert(cert);
+    }
+    if (store) close_store(store, 0);
+}
+
 int main(void)
 {
     test_packages();
     test_credentials_and_first_flight();
+    test_bundled_roots();
     if (GetFileAttributesA("C:\\SHZ\\TESTS\\TLSHOST.TXT") != INVALID_FILE_ATTRIBUTES)
         test_network();
     else
