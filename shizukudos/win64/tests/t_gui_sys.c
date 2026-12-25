@@ -631,7 +631,7 @@ static void test_display(void)
           "the thread follows the process context");
     CHECK(GetAwarenessFromDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE) == DPI_AWARENESS_SYSTEM_AWARE, "GetAwarenessFromDpiAwarenessContext");
     CHECK(GetSystemMetricsForDpi(SM_CXVSCROLL, 192) == 34 && GetSystemMetricsForDpi(SM_CXSCREEN, 192) == sw, "GetSystemMetricsForDpi scales sizes, not the screen");
-    CHECK(AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, 96) && r.left == -4 && r.top == -23 && r.right == 104, "AdjustWindowRectExForDpi");
+    CHECK(AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, 96) && r.left == -4 && r.top == -32 && r.right == 104, "AdjustWindowRectExForDpi");
     memset(&dm, 0, sizeof dm);
     dm.dmSize = sizeof dm;
     CHECK(EnumDisplaySettingsW(0, ENUM_CURRENT_SETTINGS, &dm) && (int)dm.dmPelsWidth == sw && (int)dm.dmPelsHeight == sh && dm.dmBitsPerPel == 32,

@@ -274,7 +274,7 @@ static void test_mouse(void)
     mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0); mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
     drain();
     i = find(WM_LBUTTONDOWN, 0);
-    CHECK(i >= 0 && (g_ev[i].wp & MK_LBUTTON) && LPX(g_ev[i].lp) == 200 && LPY(g_ev[i].lp) == 150 && g_ev[i].lbtn < 0 && g_ev[i].extra == 0x5a5a,
+    CHECK(i >= 0 && (g_ev[i].wp & MK_LBUTTON) && LPX(g_ev[i].lp) == 404 - CX0 && LPY(g_ev[i].lp) == 323 - CY0 && g_ev[i].lbtn < 0 && g_ev[i].extra == 0x5a5a,
           "WM_LBUTTONDOWN: MK_LBUTTON, client position, GetKeyState(VK_LBUTTON) down, GetMessageExtraInfo = dwExtraInfo");
     j = find(WM_LBUTTONDBLCLK, i);
     CHECK(j > i && count(WM_LBUTTONDBLCLK) == 1 && count(WM_LBUTTONDOWN) == 2 && count(WM_LBUTTONUP) == 3,
