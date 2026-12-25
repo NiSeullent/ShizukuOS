@@ -120,9 +120,9 @@ static void mouse(DWORD flags, LONG dx, LONG dy, DWORD data, ULONG_PTR extra)
 
 #define LPX(l) ((int)(short)LOWORD(l))
 #define LPY(l) ((int)(short)HIWORD(l))
-/* window (200,150)-(600,450), WS_OVERLAPPEDWINDOW: client origin (204,173), client 392x273 */
+/* window (200,150)-(600,450), WS_OVERLAPPEDWINDOW: client origin (204,182), client 392x264 */
 #define CX0 204
-#define CY0 173
+#define CY0 182
 
 static void test_keyboard(void)
 {

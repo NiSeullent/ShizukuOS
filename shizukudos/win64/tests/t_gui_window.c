@@ -15,7 +15,7 @@ static UINT g_log[64];
 static int g_nlog, g_paints, g_destroy, g_ncdestroy, g_timers;
 static int index_of(UINT m) { int i; for (i = 0; i < g_nlog; ++i) if (g_log[i] == m) return i; return -1; }
 
-/* Scene, in client coordinates (client area of the window is 392 x 273):
+/* Scene, in client coordinates (client area of the window is 392 x 264):
  *   background white (class brush COLOR_WINDOW+1, erased through WM_ERASEBKGND by BeginPaint)
  *   red   rectangle [20,120) x [20,80)   (FillRect, RGB 255,0,0)
  *   blue  rectangle [150,250) x [20,80)  (FillRect, RGB 0,0,255)
@@ -116,8 +116,8 @@ int main(void)
     GetWindowRect(hwnd, &wr);
     GetClientRect(hwnd, &cr);
     CHECK(wr.left == 100 && wr.top == 80 && wr.right == 500 && wr.bottom == 380, "GetWindowRect is the requested rectangle");
-    CHECK(cr.left == 0 && cr.top == 0 && cr.right == 392 && cr.bottom == 273, "client area = window minus 4 px frame and 19 px caption");
-    ar.left = 0; ar.top = 0; ar.right = 392; ar.bottom = 273;
+    CHECK(cr.left == 0 && cr.top == 0 && cr.right == 392 && cr.bottom == 264, "client area = window minus 4 px frame and 28 px caption");
+    ar.left = 0; ar.top = 0; ar.right = 392; ar.bottom = 264;
     AdjustWindowRectEx(&ar, WS_OVERLAPPEDWINDOW, FALSE, 0);
     CHECK(ar.right - ar.left == 400 && ar.bottom - ar.top == 300, "AdjustWindowRectEx is the inverse of the client computation");
     CHECK(IsWindow(hwnd) && IsWindowVisible(hwnd) && GetForegroundWindow() == hwnd && GetActiveWindow() == hwnd, "the new visible window is active and foreground");

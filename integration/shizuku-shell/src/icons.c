@@ -193,6 +193,84 @@ static void Draw(PEN *p, int kind, uint32_t accent)
         }
         Stroke(p, 32, 7, 32, 31, 6.5f, accent, 255);
         break; }
+    case SHZ_ICON_CALC: {
+        int i;
+        Tile(p, 0x2c2c2e);
+        Flat(p, 13, 12, 38, 12, 3, 0xe5e5ea);
+        for (i = 0; i < 9; ++i)
+            Dot(p, 18 + (float)(i % 3) * 14, 33 + (float)(i / 3) * 9, 3.6f, i % 3 == 2 ? 0xff9f0a : 0xffffff, 255);
+        break; }
+    case SHZ_ICON_PAINT:
+        Tile(p, 0x30b0c7);
+        Stroke(p, 45, 15, 27, 36, 7, 0xffffff, 255);
+        Dot(p, 22, 44, 9, 0xffffff, 255);
+        Dot(p, 45, 45, 5, 0xffd60a, 255);
+        Dot(p, 17, 19, 5, 0xff453a, 255);
+        break;
+    case SHZ_ICON_ARCHIVE: {
+        int i;
+        Tile(p, 0xa2845e);
+        Flat(p, 27, 5, 10, 36, 0, 0x8a6d4a);
+        for (i = 0; i < 6; ++i) Flat(p, i & 1 ? 32 : 27, 8 + (float)i * 5, 5, 4, 0.5f, 0xffffff);
+        Flat(p, 25, 39, 14, 13, 3, 0xffffff);
+        Flat(p, 29, 43, 6, 5, 1.5f, 0x8a6d4a);
+        break; }
+    case SHZ_ICON_TASKS:
+        Tile(p, 0x1c1c1e);
+        Stroke(p, 11, 36, 20, 36, 3.5f, 0x30d158, 255);
+        Stroke(p, 20, 36, 26, 20, 3.5f, 0x30d158, 255);
+        Stroke(p, 26, 20, 35, 47, 3.5f, 0x30d158, 255);
+        Stroke(p, 35, 47, 42, 30, 3.5f, 0x30d158, 255);
+        Stroke(p, 42, 30, 53, 30, 3.5f, 0x30d158, 255);
+        break;
+    case SHZ_ICON_INFO:
+        Tile(p, 0x0a84ff);
+        Dot(p, 32, 19, 5, 0xffffff, 255);
+        Flat(p, 27.5f, 28, 9, 23, 4, 0xffffff);
+        break;
+    case SHZ_ICON_CLOCK:
+        Tile(p, 0x1c1c1e);
+        Dot(p, 32, 32, 21, 0xffffff, 255);
+        Stroke(p, 32, 32, 32, 17, 3.5f, 0x1c1c1e, 255);
+        Stroke(p, 32, 32, 43, 38, 3.5f, 0x1c1c1e, 255);
+        Dot(p, 32, 32, 3.5f, 0xff453a, 255);
+        break;
+    case SHZ_ICON_CHARMAP:
+        Tile(p, 0x5856d6);
+        Flat(p, 13, 13, 38, 38, 6, 0xffffff);
+        Stroke(p, 21, 44, 32, 20, 4.5f, 0x3a3a3c, 255);
+        Stroke(p, 32, 20, 43, 44, 4.5f, 0x3a3a3c, 255);
+        Stroke(p, 26, 36, 38, 36, 4, 0x3a3a3c, 255);
+        break;
+    case SHZ_ICON_SNAKE:
+        Tile(p, 0x34c759);
+        Stroke(p, 14, 46, 32, 46, 9, 0xffffff, 255);
+        Stroke(p, 32, 46, 32, 29, 9, 0xffffff, 255);
+        Stroke(p, 32, 29, 46, 29, 9, 0xffffff, 255);
+        Stroke(p, 46, 29, 46, 20, 9, 0xffffff, 255);
+        Dot(p, 46, 17, 6, 0xffffff, 255);
+        Dot(p, 48, 16, 2, 0x1c1c1e, 255);
+        Dot(p, 17, 17, 5, 0xff453a, 255);
+        break;
+    case SHZ_ICON_REVERSI:
+        Tile(p, 0x248a3d);
+        Dot(p, 22, 22, 9, 0xffffff, 255);
+        Dot(p, 42, 42, 9, 0xffffff, 255);
+        Dot(p, 42, 22, 9, 0x1c1c1e, 255);
+        Dot(p, 22, 42, 9, 0x1c1c1e, 255);
+        break;
+    case SHZ_ICON_SUDOKU: {
+        int i;
+        Tile(p, 0xff9f0a);
+        Flat(p, 12, 12, 40, 40, 4, 0xffffff);
+        for (i = 1; i < 3; ++i) {
+            Flat(p, 12 + (float)i * 13.3f - 1, 12, 2, 40, 0, 0xc7c7cc);
+            Flat(p, 12, 12 + (float)i * 13.3f - 1, 40, 2, 0, 0xc7c7cc);
+        }
+        Dot(p, 18.7f, 18.7f, 3.5f, 0x3a3a3c, 255);
+        Dot(p, 45.3f, 32, 3.5f, 0x0a84ff, 255);
+        Dot(p, 32, 45.3f, 3.5f, 0x3a3a3c, 255);
+        break; }
     case SHZ_ICON_APPS: {
         static const uint32_t c[9] = { 0xff453a, 0xff9f0a, 0xffd60a, 0x30d158, 0x64d2ff, 0x0a84ff, 0x5e5ce6, 0xbf5af2, 0xff375f };
         int i;

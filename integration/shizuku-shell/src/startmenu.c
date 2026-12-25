@@ -11,6 +11,7 @@
  */
 #include "shzcrt.h"
 #include "shell.h"
+#include "dock.h"
 #include "layout.h"
 #include "icons.h"
 #include "catalog.h"
@@ -121,7 +122,7 @@ static void BuildRows(void)
         *y += h;
     }
     g_body_extent = (ly > ry ? ly : ry) + ShzPx(8);
-    maxh = GetSystemMetrics(SM_CYSCREEN) - ShzPx(TH()->taskbar_height) - ShzPx(12);
+    maxh = GetSystemMetrics(SM_CYSCREEN) - ShzMenuBarHeight() - ShzPx(TH()->taskbar_height) - ShzPx(24);
     if (maxh < g_body_top + ROW_H + BAR_H) maxh = g_body_top + ROW_H + BAR_H;
     g_menu_h = g_body_extent + BAR_H;
     if (!g_qlen && g_menu_h < ShzPx(420)) g_menu_h = ShzPx(420);      /* stable size while browsing */

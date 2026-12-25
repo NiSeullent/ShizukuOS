@@ -80,7 +80,8 @@ def prepare_prefix(out, env, theme):
     # are not those programs: launching one in the preview fails, and the preview proves nothing about them.
     sys64 = c / "SHZ/SYS64"
     sys64.mkdir(parents=True, exist_ok=True)
-    for name in ("SAPPHIRE.EXE", "MUZIK.EXE", "GAMES.EXE"):
+    for name in ("SAPPHIRE.EXE", "MUZIK.EXE", "GAMES.EXE", "CALC.EXE", "PAINT.EXE", "ARCHIVE.EXE", "CLOCK.EXE",
+                 "CHARMAP.EXE", "TASKMGR.EXE", "SYSINFO.EXE", "SNAKE.EXE", "REVERSI.EXE", "SUDOKU.EXE"):
         (sys64 / name).write_bytes(b"")
     e = out / "drive_e"
     (e / "SHZ/THEME").mkdir(parents=True, exist_ok=True)
