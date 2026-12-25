@@ -691,7 +691,7 @@ static void paint_popup(HWND hwnd, popup_t *p)
     RECT rc;
     int i, y = 2;
     GetClientRect(hwnd, &rc);
-    FillRect(dc, &rc, GetSysColorBrush(COLOR_MENU));
+    FillRect(dc, &rc, GetSysColorBrush(COLOR_WINDOW));
     SetBkMode(dc, TRANSPARENT);
     mlock();
     m = mget(p->menu);
@@ -700,15 +700,19 @@ static void paint_popup(HWND hwnd, popup_t *p)
         const int dis = (it->state & (MFS_GRAYED | MFS_DISABLED)) != 0, hi = i == p->sel && !(it->type & MFT_SEPARATOR);
         RECT r;
         if (it->type & MFT_SEPARATOR) {
-            r.left = 2; r.right = rc.right - 2; r.top = y + SEP_H / 2 - 1; r.bottom = r.top + 1;
-            FillRect(dc, &r, GetSysColorBrush(COLOR_BTNSHADOW));
-            OffsetRect(&r, 0, 1);
-            FillRect(dc, &r, GetSysColorBrush(COLOR_BTNHIGHLIGHT));
+            r.left = 10; r.right = rc.right - 10; r.top = y + SEP_H / 2; r.bottom = r.top + 1;
+            FillRect(dc, &r, GetSysColorBrush(COLOR_3DSHADOW));
             y += SEP_H;
             continue;
         }
         r.left = 2; r.right = rc.right - 2; r.top = y; r.bottom = y + ITEM_H;
-        if (hi) FillRect(dc, &r, GetSysColorBrush(COLOR_HIGHLIGHT));
+        if (hi) {                                                       /* highlight with the corner pixels cut */
+            RECT a = r, b = r;
+            a.left = 4; a.right = rc.right - 4; b.left = 3; b.right = rc.right - 3;
+            InflateRect(&b, 0, -1);
+            FillRect(dc, &a, GetSysColorBrush(COLOR_HIGHLIGHT));
+            FillRect(dc, &b, GetSysColorBrush(COLOR_HIGHLIGHT));
+        }
         {
             const COLORREF tc = dis ? GetSysColor(COLOR_GRAYTEXT) : hi ? GetSysColor(COLOR_HIGHLIGHTTEXT) : GetSysColor(COLOR_MENUTEXT);
             HFONT f = 0, of = 0;

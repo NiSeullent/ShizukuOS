@@ -20,6 +20,18 @@ static kmutex_t io_lock;
 static int io_lock_ready;
 static volatile int power_request = SHZ_SETUP_POWER_NONE;
 
+/* `shz.setup=auto` is the unattended QA installer that the kernel itself launches from the boot archive. No account is
+ * signed in, so exactly that process generation may use the raw sector calls, and only on RAM block devices; physical
+ * disks stay behind the reviewed public target authority (0xb6) or a signed-in administrator. */
+static process_t *unattended;
+static uint64_t unattended_generation;
+static fsnode_t *unattended_archive;            /* set when the accepted-archive payload is bound, see setup_autostart */
+
+static int is_unattended(const process_t *p)
+{
+    return p && p == unattended && p->saw_generation == unattended_generation;
+}
+
 static blk_dev_t *dev_at(uint64_t index, uint32_t *parent)
 {
     blk_dev_t *d;
@@ -64,6 +76,16 @@ static int32_t blk_query(process_t *p, uint64_t index, uint64_t out, uint64_t si
     return copy_to_user(p, out, &info, sizeof info) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
 }
 
+static int raw_allowed(process_t *p, uint64_t index)
+{
+    char serial[4];
+    blk_dev_t *d;
+    if (shz_auth_saw_force_allowed(p)) return 1;
+    if (!is_unattended(p)) return 0;
+    d = dev_at(index, 0);
+    return d && !blk_ram_serial(d, serial, sizeof serial);
+}
+
 static int32_t blk_io(process_t *p, int write, uint64_t index, uint64_t lba, uint64_t count, uint64_t buf)
 {
     blk_dev_t *d = dev_at(index, 0);
@@ -100,9 +122,9 @@ int32_t sys_ext_setup(process_t *cur, struct regs *r, uint32_t num, uint64_t a1,
 {
     (void)r;
     if ((num==SYS_NtShzSetupBlkRead || num==SYS_NtShzSetupBlkWrite ||
-         num==SYS_NtShzSetupBlkFlush) && !shz_auth_saw_force_allowed(cur))
+         num==SYS_NtShzSetupBlkFlush) && !raw_allowed(cur, a1))
         return STATUS_ACCESS_DENIED;
-    if (num==SYS_NtShzSetupPower && !setup_target_prepared(cur) &&
+    if (num==SYS_NtShzSetupPower && !setup_target_prepared(cur) && !is_unattended(cur) &&
         !shz_auth_saw_force_allowed(cur)) return STATUS_ACCESS_DENIED;
     switch (num) {
     case 0xb5: return setup_native_syscall(cur,a1,a2);
@@ -139,6 +161,19 @@ static int cmdline_has(const char *cmd, const char *word)
     return 0;
 }
 
+/* Runs inside process creation, before the installer's first instruction. */
+static int32_t unattended_prepare(process_t *p, void *unused)
+{
+    (void)unused;
+    if (unattended_archive) {
+        const int32_t st = setup_target_prepare(p, unattended_archive);
+        if (st) return st;
+    }
+    unattended = p;
+    unattended_generation = p->saw_generation;
+    return STATUS_SUCCESS;
+}
+
 void setup_autostart(const shz_bootinfo_t *bi)
 {
     const char *cmd = SHZ_BOOTINFO_HAS(bi, cmdline) ? bi->cmdline : "";
@@ -169,6 +204,12 @@ void setup_autostart(const shz_bootinfo_t *bi)
        archive_source_bound_node("C:\\SHZ\\SETUP\\PAYLOAD\\SYSTEM.ARC")) {
         ex.trusted_image=origin;ex.prepare=setup_target_prepare;ex.prepare_ctx=origin;
     }
+    if (!interactive) {
+        unattended_archive = ex.prepare ? origin : 0;
+        ex.trusted_image = fs_lookup(SETUP_EXE);        /* the loader takes only the readonly boot-archive image */
+        ex.prepare = unattended_prepare;
+        ex.prepare_ctx = 0;
+    }
     st = ldr_create_process_ex(0, SETUP_EXE,
                           interactive ? "SHZSETUP.EXE /interactive" : "SHZSETUP.EXE /unattend C:\\SHZ\\SETUP\\SHZSETUP.INI",
                           "C:\\SHZ\\SETUP", &ex, &p, &t);
@@ -186,6 +227,7 @@ void setup_autostart(const shz_bootinfo_t *bi)
         process_terminate(p, 0x102, 1);
     }
     reaped = proc_wait(p->pid, &code, &faulted);
+    unattended = 0;
     kprintf("K64 setup: SHZSETUP.EXE exit=%d faulted=%d reaped=%d, power request %s\n", (int)code, faulted, reaped,
             power_request == SHZ_SETUP_POWER_REBOOT ? "reboot" : power_request == SHZ_SETUP_POWER_SHUTDOWN ? "shutdown" : "none");
 #ifdef SHZ_STANDALONE

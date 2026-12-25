@@ -34,46 +34,46 @@ int blk_write(blk_dev_t *dev, uint64_t lba, unsigned count, const void *buf)
 
 int main(void)
 {
-    device d; disk_vol_t volume; scenario s; fsnode_t n, before, parent;
+    device d; scenario s; fsnode_t n, before, parent;
     fat32_dirent_t source; uint32_t serial, spc; uint64_t total, avail; char text[12]; int writable, rc;
     blk_dev_t block; uint64_t done; char readbyte = '?';
-    label = "production disk bridge"; memset(&d, 0, sizeof d); memset(&volume, 0, sizeof volume);
+    label = "production disk bridge"; memset(&d, 0, sizeof d); memset(&dvol, 0, sizeof dvol); /* disk_volume_info() accepts only the mounted bridge volume */
     d.disk = malloc(BYTES); CHECK(d.disk != NULL, "RAM device"); s = seed(&d, 0);
-    mount_volume(&d, &volume.fat); volume.vol.priv = &volume; volume.vol.write = vol_write;
-    memset(&block, 0, sizeof block); strcpy(block.name, "memory-only"); volume.dev = &block;
+    mount_volume(&d, &dvol.fat); dvol.vol.priv = &dvol; dvol.vol.write = vol_write;
+    memset(&block, 0, sizeof block); strcpy(block.name, "memory-only"); dvol.dev = &block;
     memset(&n, 0, sizeof n); memset(&parent, 0, sizeof parent);
-    CHECK(find(&volume.fat, 0, s.source_name, &source) == 1, "source readback");
-    n.backing = FSB_DISK; n.vol = &volume.vol; n.parent = &parent;
+    CHECK(find(&dvol.fat, 0, s.source_name, &source) == 1, "source readback");
+    n.backing = FSB_DISK; n.vol = &dvol.vol; n.parent = &parent;
     n.first_cluster = source.first_cluster; n.size = source.size;
     n.dir_cluster = source.dir_cluster; n.dir_offset = source.dir_offset;
     n.ftime_m = 123; n.attrs = FILE_ATTRIBUTE_NORMAL; strcpy(n.name, s.source_name); before = n;
     d.armed = 1; d.fail_write = 1;
-    rc = commit_entry(&volume, &n, 400, 900);
+    rc = commit_entry(&dvol, &n, 400, 900);
     CHECK(rc != 0 && d.hit, "actual metadata write fails");
     CHECK(memcmp(&n, &before, sizeof n) == 0, "failed production commit must not publish fsnode metadata");
     d.armed = 0; d.hit = 0; d.writes = 0; d.fail_write = 0;
-    CHECK(commit_entry(&volume, &n, source.first_cluster, source.size) == 0, "normal metadata commit remains supported");
+    CHECK(commit_entry(&dvol, &n, source.first_cluster, source.size) == 0, "normal metadata commit remains supported");
     CHECK(n.first_cluster == source.first_cluster && n.size == source.size && n.ftime_m != 123, "successful metadata commit publishes actual state");
     CHECK((n.attrs & FILE_ATTRIBUTE_ARCHIVE) && !(n.attrs & FILE_ATTRIBUTE_NORMAL), "successful commit publishes attributes");
     CHECK(disk_volume_info(&n, &serial, text, &total, &avail, &spc, &writable) == 0 && writable, "normal volume reports writable");
-    CHECK(vol_flush(&volume.vol) == 0 && host_flushes == 1, "normal production flush reaches host device boundary");
+    CHECK(vol_flush(&dvol.vol) == 0 && host_flushes == 1, "normal production flush reaches host device boundary");
     d.armed = 1; d.fail_write = 1; d.permanent = 1; d.mode = 2;
-    rc = rename_call(&volume.fat, &s, &source);
+    rc = rename_call(&dvol.fat, &s, &source);
     CHECK(rc == RECOVERY && d.hit, "real torn/permanent rollback poisons mounted FAT");
     before = n;
-    CHECK(vol_write(&volume.vol, &n, 0, "x", 1) != 0, "bridge refuses write on poisoned FAT");
+    CHECK(vol_write(&dvol.vol, &n, 0, "x", 1) != 0, "bridge refuses write on poisoned FAT");
     CHECK(memcmp(&n, &before, sizeof n) == 0, "poisoned write leaves complete node/cache unchanged");
-    CHECK(vol_truncate(&volume.vol, &n, 0) != 0, "bridge refuses truncate on poisoned FAT");
+    CHECK(vol_truncate(&dvol.vol, &n, 0) != 0, "bridge refuses truncate on poisoned FAT");
     CHECK(memcmp(&n, &before, sizeof n) == 0, "poisoned truncate leaves complete node/cache unchanged");
-    CHECK(commit_entry(&volume, &n, 500, 1000) == RECOVERY, "direct metadata commit rejects recovery state");
+    CHECK(commit_entry(&dvol, &n, 500, 1000) == RECOVERY, "direct metadata commit rejects recovery state");
     CHECK(memcmp(&n, &before, sizeof n) == 0, "direct recovery commit preserves cached metadata");
-    CHECK(vol_remove(&volume.vol, &n) != 0, "actual temporary cleanup bridge refused");
+    CHECK(vol_remove(&dvol.vol, &n) != 0, "actual temporary cleanup bridge refused");
     CHECK(memcmp(&n, &before, sizeof n) == 0, "failed cleanup preserves node/cache");
-    CHECK(vol_flush(&volume.vol) != 0 && host_flushes == 1, "poisoned bridge refuses device flush");
-    CHECK(vol_read(&volume.vol, &n, 0, &readbyte, 1, &done) != 0 && done == 0 && readbyte == '?', "poisoned bridge refuses stale-chain data reads");
+    CHECK(vol_flush(&dvol.vol) != 0 && host_flushes == 1, "poisoned bridge refuses device flush");
+    CHECK(vol_read(&dvol.vol, &n, 0, &readbyte, 1, &done) != 0 && done == 0 && readbyte == '?', "poisoned bridge refuses stale-chain data reads");
     CHECK(memcmp(&n, &before, sizeof n) == 0, "poisoned data read leaves node/extent cache unchanged");
     CHECK(disk_volume_info(&n, &serial, text, &total, &avail, &spc, &writable) == 0 && !writable, "poisoned FAT reports not writable despite fsvol callback");
-    d.armed = 0; fat32_unmount(&volume.fat); free(d.disk);
+    d.armed = 0; fat32_unmount(&dvol.fat); free(d.disk);
     printf("PASS: %u production disk quarantine checks\n", checks);
     return 0;
 }

@@ -1,0 +1,8 @@
+{
+  "_comment": "text is rendered by the shared NotoProvider over a statically linked FreeType (gfxlibs)",
+  "libs": ["vcruntime140", "ucrtbase"],
+  "extra_sources": ["integration/shizuku-font/noto_provider.c", "integration/shizuku-font/noto_win32.c",
+                    "shizukudos/win64/dlls/bcrypt/hashes.c"],
+  "extra_includes": ["integration/shizuku-font", "shizukudos/win64/dlls/bcrypt"],
+  "static_gfxlibs": ["freetype"]
+}

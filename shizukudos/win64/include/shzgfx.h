@@ -42,8 +42,9 @@ typedef struct {
 } shz_msg_t;
 
 /* ---- non-client metrics: ONE definition used by the kernel compositor and by user32 (AdjustWindowRectEx,
- *      GetSystemMetrics). Classic (Windows 2000 style) sizes: sizing frame 4, dialog frame 3, border 1, caption 19,
- *      client edge 2. No menu bar exists in this system, so no menu height is ever added. ---- */
+ *      GetSystemMetrics). Sizing frame 4, dialog frame 3, border 1, caption 28, client edge 2. The frame is drawn flat:
+ *      a caption with three round buttons on the left and rounded corners (not when maximised). No menu bar exists in
+ *      this system, so no menu height is ever added. ---- */
 #define SHZ_WS_POPUP 0x80000000u
 #define SHZ_WS_CHILD 0x40000000u
 #define SHZ_WS_MINIMIZE 0x20000000u
@@ -59,7 +60,18 @@ typedef struct {
 #define SHZ_WS_EX_CLIENTEDGE 0x00000200u
 #define SHZ_WS_EX_TOOLWINDOW 0x00000080u
 #define SHZ_WS_EX_NOACTIVATE 0x08000000u
-#define SHZ_CAPTION_H 19
+#define SHZ_CAPTION_H 28
+#define SHZ_WS_SYSMENU 0x00080000u
+#define SHZ_WS_MINIMIZEBOX 0x00020000u
+#define SHZ_WS_MAXIMIZEBOX 0x00010000u
+/* caption buttons: 12 px dots, centres 20 px apart, the first 14 px right of the frame */
+#define SHZ_CAPBTN_D 12
+#define SHZ_CAPBTN_FIRST 14
+#define SHZ_CAPBTN_STEP 20
+#define SHZ_CAPBTN_CLOSE 1
+#define SHZ_CAPBTN_MINIMIZE 2
+#define SHZ_CAPBTN_ZOOM 3
+#define SHZ_CORNER_R 9                  /* radius of a captioned top-level window's corners */
 static inline void shz_nc_insets(uint32_t style, uint32_t exstyle, int32_t *l, int32_t *t, int32_t *r, int32_t *b)
 {
     int32_t frame = 0, cap = 0, edge = (exstyle & SHZ_WS_EX_CLIENTEDGE) ? 2 : 0;
@@ -69,6 +81,35 @@ static inline void shz_nc_insets(uint32_t style, uint32_t exstyle, int32_t *l, i
     if ((style & SHZ_WS_CAPTION) == SHZ_WS_CAPTION) cap = SHZ_CAPTION_H;
     *l = *r = *b = frame + edge;
     *t = frame + cap + edge;
+}
+
+static inline int32_t shz_frame_w(uint32_t style, uint32_t exstyle)
+{
+    if (style & SHZ_WS_THICKFRAME) return 4;
+    if ((style & SHZ_WS_DLGFRAME) || (exstyle & SHZ_WS_EX_DLGMODALFRAME)) return 3;
+    return (style & SHZ_WS_BORDER) ? 1 : 0;
+}
+/* 1 if the window has caption button n (SHZ_CAPBTN_*); a disabled one is drawn grey but does nothing. */
+static inline int shz_capbtn_enabled(uint32_t style, uint32_t exstyle, int n)
+{
+    if ((style & SHZ_WS_CAPTION) != SHZ_WS_CAPTION || !(style & SHZ_WS_SYSMENU)) return 0;
+    if (n == SHZ_CAPBTN_CLOSE) return 1;
+    if (exstyle & SHZ_WS_EX_TOOLWINDOW) return 0;
+    if (n == SHZ_CAPBTN_MINIMIZE) return (style & SHZ_WS_MINIMIZEBOX) != 0;
+    return n == SHZ_CAPBTN_ZOOM && (style & SHZ_WS_MAXIMIZEBOX) != 0;
+}
+/* Which enabled button is at (x, y), measured from the window's top left corner; 0 = none. */
+static inline int shz_capbtn_at(uint32_t style, uint32_t exstyle, int32_t x, int32_t y)
+{
+    const int32_t f = shz_frame_w(style, exstyle), cy = f + SHZ_CAPTION_H / 2;
+    int n;
+    for (n = SHZ_CAPBTN_CLOSE; n <= SHZ_CAPBTN_ZOOM; ++n) {
+        const int32_t cx = f + SHZ_CAPBTN_FIRST + (n - 1) * SHZ_CAPBTN_STEP;
+        if (x >= cx - SHZ_CAPBTN_STEP / 2 && x < cx + SHZ_CAPBTN_STEP / 2 && y >= cy - SHZ_CAPBTN_STEP / 2 &&
+            y < cy + SHZ_CAPBTN_STEP / 2)
+            return shz_capbtn_enabled(style, exstyle, n) ? n : 0;
+    }
+    return 0;
 }
 
 /* ---- callback record: the kernel never calls a window procedure. A thread inside GetMessage/PeekMessage/SendMessage

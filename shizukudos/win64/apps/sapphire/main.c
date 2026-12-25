@@ -4,7 +4,8 @@
  * Viewing is the default and holds only the file's pixels. The image lives in ONE 32 bpp top-down GDI DIB section
  * (CreateDIBSection) selected into a memory DC; GDI drawing tools write into it directly. The editing state (single-level
  * undo snapshot, pen) is allocated lazily at the first modification. Formats: BMP (8/24/32 bpp uncompressed) and PNG
- * (vendored LodePNG decoder). Everything else is refused with a reason, never approximated. Saving writes BMP24 only
+ * (vendored LodePNG decoder), plus JPEG, GIF (first frame), TGA, PSD, WebP, QOI and SVG through the runtime's codec DLLs
+ * (appkit/image.h; transparency is shown over white). Everything else is refused with a reason, never approximated. Saving writes BMP24 only
  * (this build has no PNG encoder); it never overwrites a PNG source.
  *
  * Keys: Ctrl+L type a path, Enter opens. P pen, L line, R rectangle, E ellipse, F filled rectangle; 1-8 colour;
@@ -13,6 +14,7 @@
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "image.h"
 #include "shzcrt.h"
 #include "sapphire_img.h"
 
@@ -23,7 +25,7 @@ enum tool { T_PEN, T_LINE, T_RECT, T_ELLIPSE, T_FILL };
 static HINSTANCE g_inst;
 static HWND g_wnd;
 static WCHAR g_path[PATH_CAP], g_input[PATH_CAP];
-static WCHAR g_status[200] = L"Ctrl+L: type an image path (BMP or PNG), Enter to open.";
+static WCHAR g_status[200] = L"Ctrl+L: type an image path (BMP, PNG, JPEG, GIF, WebP, SVG, ...), Enter to open.";
 static int g_input_mode;
 /* owned image: the DIB section, its memory DC and the originally selected bitmap are released together */
 static HBITMAP g_dib;
@@ -113,6 +115,7 @@ static int open_image_internal(const WCHAR *path, int discard)
     HGDIOBJ old_bitmap;
     void *bits = 0;
     char shown[PATH_CAP];
+    ak_image other = {0, 0, 0};                  /* set when a codec DLL decoded the file */
     narrow(shown, sizeof shown, path);
     if (g_dirty && !discard) {
         say("Unsaved edits: Ctrl+S saves a BMP, Ctrl+D discards them.");
@@ -127,6 +130,16 @@ static int open_image_internal(const WCHAR *path, int discard)
         return 0;
     }
     st = sap_probe(file, len, &info);            /* every dimension is validated before the pixel allocation below */
+    if (st == SAP_E_FORMAT && len <= SAP_MAX_FILE && ak_image_decode(&other, file, (DWORD)len)) {
+        if ((size_t)other.w * (size_t)other.h <= SAP_MAX_PIXELS) {
+            memset(&info, 0, sizeof info);
+            info.width = (uint32_t)other.w; info.height = (uint32_t)other.h;
+            st = SAP_OK;
+        } else {
+            ak_image_free(&other);
+            st = SAP_E_TOO_BIG;
+        }
+    }
     if (st != SAP_OK) {
         say("%s: %s.", shown, sap_status_text(st));
         printf("SAPPHIRE REFUSED op=probe path=%s reason=%s\n", shown, sap_status_text(st));
@@ -145,11 +158,23 @@ static int open_image_internal(const WCHAR *path, int discard)
         if (mem) DeleteDC(mem);
         if (dib) DeleteObject(dib);
         sap_free(file);
+        ak_image_free(&other);
         say("Cannot allocate a %ux%u bitmap (error %lu).", info.width, info.height, (unsigned long)err);
         printf("SAPPHIRE ERROR op=dib w=%u h=%u error=%lu\n", info.width, info.height, (unsigned long)err);
         return 0;
     }
-    st = sap_decode(file, len, &info, (uint32_t *)bits, (size_t)info.width * info.height);
+    if (other.px) {
+        size_t i, n = (size_t)info.width * info.height;
+        for (i = 0; i < n; ++i) {                /* flatten on white into 0x00RRGGBB */
+            uint32_t c = other.px[i], a = c >> 24;
+            ((uint32_t *)bits)[i] = (((((c >> 16) & 255) * a + 255 * (255 - a)) / 255) << 16) |
+                                    (((((c >> 8) & 255) * a + 255 * (255 - a)) / 255) << 8) |
+                                    (((c & 255) * a + 255 * (255 - a)) / 255);
+        }
+        ak_image_free(&other);
+        st = SAP_OK;
+    } else
+        st = sap_decode(file, len, &info, (uint32_t *)bits, (size_t)info.width * info.height);
     sap_free(file);
     if (st != SAP_OK) {
         DeleteDC(mem); DeleteObject(dib);
@@ -170,8 +195,8 @@ static int open_image_internal(const WCHAR *path, int discard)
     g_mem_old = old_bitmap;
     memcpy(g_path, path, sizeof g_path);
     g_is_bmp_source = info.kind == SAP_BMP;
-    say("%s  %dx%d  %s", shown, g_w, g_h, info.kind == SAP_PNG ? "PNG" : "BMP");
-    printf("SAPPHIRE OPENED path=%s format=%s width=%d height=%d\n", shown, info.kind == SAP_PNG ? "png" : "bmp", g_w, g_h);
+    say("%s  %dx%d  %s", shown, g_w, g_h, info.kind == SAP_PNG ? "PNG" : info.kind == SAP_BMP ? "BMP" : "picture");
+    printf("SAPPHIRE OPENED path=%s format=%s width=%d height=%d\n", shown, info.kind == SAP_PNG ? "png" : info.kind == SAP_BMP ? "bmp" : "codec", g_w, g_h);
     InvalidateRect(g_wnd, 0, TRUE);
     return 1;
 }

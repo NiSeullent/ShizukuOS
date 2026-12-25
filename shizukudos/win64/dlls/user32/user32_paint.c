@@ -204,34 +204,52 @@ DLLAPI BOOL WINAPI UnionRect(LPRECT out, const RECT *a, const RECT *b)
 }
 
 /* ---------------------------------------------------------------- colours and brushes */
-static const COLORREF classic_colors[31] = {
-    RGB(192, 192, 192), RGB(0, 128, 128), RGB(0, 0, 128), RGB(128, 128, 128), RGB(192, 192, 192), RGB(255, 255, 255), RGB(0, 0, 0),
-    RGB(0, 0, 0), RGB(0, 0, 0), RGB(255, 255, 255), RGB(192, 192, 192), RGB(192, 192, 192), RGB(128, 128, 128), RGB(0, 0, 128),
-    RGB(255, 255, 255), RGB(192, 192, 192), RGB(128, 128, 128), RGB(128, 128, 128), RGB(0, 0, 0), RGB(192, 192, 192),
-    RGB(255, 255, 255), RGB(0, 0, 0), RGB(223, 223, 223), RGB(0, 0, 0), RGB(255, 255, 225), RGB(192, 192, 192), RGB(0, 0, 255),
-    RGB(16, 132, 208), RGB(181, 181, 181), RGB(0, 0, 128), RGB(192, 192, 192)
+static const COLORREF flat_colors[31] = {
+    /* scrollbar, background, active/inactive caption, menu, window, window frame */
+    RGB(242, 242, 244), RGB(0, 128, 128), RGB(236, 236, 236), RGB(246, 246, 246), RGB(246, 246, 247), RGB(255, 255, 255), RGB(180, 180, 184),
+    /* menu text, window text, caption text, active/inactive border, app workspace, highlight */
+    RGB(29, 29, 31), RGB(0, 0, 0), RGB(29, 29, 31), RGB(236, 236, 236), RGB(246, 246, 246), RGB(209, 209, 214), RGB(0, 100, 210),
+    /* highlight text, 3d face, 3d shadow, gray text, button text, inactive caption text */
+    RGB(255, 255, 255), RGB(236, 236, 236), RGB(199, 199, 204), RGB(142, 142, 147), RGB(29, 29, 31), RGB(153, 153, 158),
+    /* 3d highlight, 3d dark shadow, 3d light, info text, info background, (unused), hot light */
+    RGB(255, 255, 255), RGB(174, 174, 178), RGB(242, 242, 244), RGB(0, 0, 0), RGB(255, 255, 255), RGB(236, 236, 236), RGB(0, 100, 210),
+    /* gradient captions, menu highlight, menu bar */
+    RGB(236, 236, 236), RGB(246, 246, 246), RGB(0, 100, 210), RGB(246, 246, 247)
 };
 
 COLORREF u32_syscolor(int index)
 {
-    return index >= 0 && index < 31 ? classic_colors[index] : 0;
+    return index >= 0 && index < 31 ? flat_colors[index] : 0;
 }
 
 static HBRUSH g_sysbrush[31];
 HBRUSH u32_sysbrush(int index)
 {
     if (index < 0 || index >= 31) return 0;
-    if (!g_sysbrush[index]) g_sysbrush[index] = ShzGdiCreateStockSolidBrush(classic_colors[index]);
+    if (!g_sysbrush[index]) g_sysbrush[index] = ShzGdiCreateStockSolidBrush(flat_colors[index]);
     return g_sysbrush[index];
 }
 
 DLLAPI DWORD WINAPI GetSysColor(int index)
 {
     if (index < 0 || index >= 31) return 0;
-    return classic_colors[index];
+    return flat_colors[index];
 }
 
 DLLAPI HBRUSH WINAPI GetSysColorBrush(int index) { return u32_sysbrush(index); }
+
+/* The work area is what the shell's bars leave free: a menu bar docked at the top and the taskbar or dock at the
+ * bottom. It is derived from those windows, so it is the same in every process and is correct again when the shell
+ * exits. SPI_SETWORKAREA is not supported. */
+void u32_work_area(RECT *wa, LONG width, LONG height)
+{
+    HWND bar = FindWindowW(L"ShizukuMenuBar", 0), tray = FindWindowW(L"Shell_TrayWnd", 0);
+    RECT r;
+    wa->left = 0; wa->top = 0; wa->right = width; wa->bottom = height;
+    if (bar && IsWindowVisible(bar) && GetWindowRect(bar, &r) && r.top <= 0 && r.bottom > 0 && r.bottom < height / 4) wa->top = r.bottom;
+    if (tray && IsWindowVisible(tray) && GetWindowRect(tray, &r) && r.top > height / 2 && r.top < height && r.right - r.left > 0)
+        wa->bottom = r.top;
+}
 
 /* ---------------------------------------------------------------- drawing helpers */
 DLLAPI int WINAPI FillRect(HDC hdc, const RECT *rc, HBRUSH br)
@@ -299,6 +317,23 @@ DT_ASSERT(DT_WORD_ELLIPSIS, SHZ_TL_DT_WORD_ELLIPSIS); DT_ASSERT(DT_NOFULLWIDTHCH
 DT_ASSERT(DT_HIDEPREFIX, SHZ_TL_DT_HIDEPREFIX); DT_ASSERT(DT_PREFIXONLY, SHZ_TL_DT_PREFIXONLY);
 
 typedef struct { HDC hdc; DWORD err; } dt_ctx_t;
+
+/* Menus and message boxes measure before they have a DC; they draw with the default font, so a private memory DC
+ * that keeps the default font gives the same advances gdi32 draws with. */
+int u32_text_px(LPCWSTR s, int n)
+{
+    static HDC measure_dc;
+    HDC dc = measure_dc;
+    SIZE sz;
+    if (n <= 0) return 0;
+    if (!dc) {
+        HDC fresh = CreateCompatibleDC(0);
+        if (!fresh) return n * 8;                       /* no GDI: a nominal advance keeps the layout usable */
+        if (InterlockedCompareExchangePointer((PVOID *)&measure_dc, fresh, 0) != 0) DeleteDC(fresh);
+        dc = measure_dc;
+    }
+    return GetTextExtentPoint32W(dc, s, n, &sz) ? sz.cx : n * 8;
+}
 
 static int dt_fail(dt_ctx_t *c)
 {
@@ -532,7 +567,7 @@ DLLAPI BOOL WINAPI SystemParametersInfoW(UINT action, UINT param, PVOID pv, UINT
     switch (action) {
     case SPI_GETWORKAREA:
         if (!pv || !u32_display(&di)) { SetLastError(pv ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER); return FALSE; }
-        ((RECT *)pv)->left = 0; ((RECT *)pv)->top = 0; ((RECT *)pv)->right = (LONG)di.width; ((RECT *)pv)->bottom = (LONG)di.height;
+        u32_work_area((RECT *)pv, (LONG)di.width, (LONG)di.height);
         return TRUE;
     case SPI_GETWHEELSCROLLLINES:
         if (!pv) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }

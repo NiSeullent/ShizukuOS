@@ -12,7 +12,7 @@
 #define GREEN 0xff224466u
 #define RED 0xff102030u
 #define BLUE 0xffabcdefu
-#define FACE 0x00c0c0c0u
+#define FACE 0x00ecececu
 static DWORD view[WIDTH*HEIGHT];
 static LRESULT CALLBACK window_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
 {

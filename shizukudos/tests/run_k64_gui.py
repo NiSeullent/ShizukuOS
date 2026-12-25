@@ -164,9 +164,26 @@ def paint_text(canvas, x0, y0, text, color):
                     canvas[(x0 + 8 * i + x, y0 + y)] = color
 
 
-FACE = (192, 192, 192)
-NAVY = (0, 0, 128)
-GRAY = (128, 128, 128)
+# window chrome, written from the description in kernel64/gfx_wm.c and win64/include/shzgfx.h
+FRAME, CAPTION = 4, 28                          # WS_OVERLAPPEDWINDOW: sizing frame and caption height
+CLIENT_TOP = FRAME + CAPTION                    # client origin below the window's top edge
+FACE = (0xEC, 0xEC, 0xEC)                       # dialog face and active chrome
+CHROME = {True: (FACE, (0xB4, 0xB4, 0xB8), (0x1D, 0x1D, 0x1F)),          # active: face, border, title
+          False: ((0xF6, 0xF6, 0xF6), (0xD2, 0xD2, 0xD6), (0x99, 0x99, 0x9E))}
+LINE = (0xD4, 0xD4, 0xD8)
+DOT_OFF = (0xD1, 0xD1, 0xD6)
+DOTS = ((0xFF, 0x5F, 0x57), (0xFE, 0xBC, 0x2E), (0x28, 0xC8, 0x40))       # close, minimise, zoom
+CORNER = 9
+
+
+def mix(under, over, a16):
+    return tuple((u * (16 - a16) + o * a16) >> 4 for u, o in zip(under, over))
+
+
+def cover(px, py, cx, cy, r):
+    """how many of the 4x4 samples of pixel (px,py) lie inside the circle (cx,cy,r); arithmetic in eighths"""
+    return sum((px * 8 + 2 * i + 1 - cx * 8) ** 2 + (py * 8 + 2 * j + 1 - cy * 8) ** 2 <= (r * 8) ** 2
+               for j in range(4) for i in range(4))
 
 
 def check_outside_is_desktop(img, rep, name, windows):
@@ -191,35 +208,31 @@ def check_outside_is_desktop(img, rep, name, windows):
 
 
 def frame_checks(img, rep, name, l, t, r, b, active, title):
-    """the classic thick-frame overlapped window frame drawn by the kernel compositor (documented in gfx_wm.c draw_nc)"""
-    cap = NAVY if active else GRAY
-    ok = (img.px(l, t) == (192, 192, 192) and img.px(l + 1, t + 1) == (255, 255, 255) and img.px(r - 1, b - 1) == (0, 0, 0) and
-          img.px(r - 2, b - 2) == (128, 128, 128) and img.px(l + 2, t + 2) == FACE and img.px(l + 3, t + 3) == FACE)
-    rep.check(f"{name}: 4-pixel bevelled sizing frame (corner pixels)", ok,
-              f"{img.px(l, t)} {img.px(l + 1, t + 1)} {img.px(r - 1, b - 1)} {img.px(r - 2, b - 2)}")
-    canvas = {}
-    tcol = (255, 255, 255) if active else (192, 192, 192)
-    paint_text(canvas, l + 4 + 4, t + 4 + 1, title, tcol)
-    wrong = None
-    for y in range(t + 4, t + 4 + 18):
-        for x in range(l + 4, r - 4):
-            want = canvas.get((x, y), cap)
-            if img.px(x, y) != want:
-                wrong = f"({x},{y}) is {img.px(x, y)}, want {want}"
-                break
-        if wrong:
-            break
-    rep.check(f"{name}: {'active' if active else 'inactive'} caption bar {cap} with the title text in the 8x16 font", wrong is None, wrong or "")
-    rep.rect(img, f"{name}: 1-pixel face line below the caption", l + 4, t + 4 + 18, r - 4, t + 4 + 19, FACE)
+    """the flat overlapped window chrome drawn by the kernel compositor, over the bare desktop"""
+    model = Screen()
+    model.window(l, t, r, b, active, title, FACE)
+    exp = model.data()
+
+    def same(x0, y0, x1, y1):
+        for y in range(y0, y1):
+            want = exp[(y * W + x0) * 3:(y * W + x1) * 3]
+            if img.row(y, x0, x1) != want:
+                x = next(x for x in range(x0, x1) if img.px(x, y) != tuple(want[(x - x0) * 3:(x - x0) * 3 + 3]))
+                return f"({x},{y}) is {img.px(x, y)}, want {tuple(want[(x - x0) * 3:(x - x0) * 3 + 3])}"
+        return None
+    wrong = same(l, t, r, t + CLIENT_TOP)
+    rep.check(f"{name}: flat caption with three round buttons, rounded corners and the centred title", wrong is None, wrong or "")
+    wrong = same(l, t + CLIENT_TOP, l + FRAME, b) or same(r - FRAME, t + CLIENT_TOP, r, b) or same(l, b - FRAME, r, b)
+    rep.check(f"{name}: 4-pixel sizing frame with a 1-pixel border and rounded bottom corners", wrong is None, wrong or "")
 
 
 def verify_window(img, rep):
     L, T, R, B = 100, 80, 500, 380
-    cx, cy = L + 4, T + 4 + 19
+    cx, cy = L + FRAME, T + CLIENT_TOP
     check_outside_is_desktop(img, rep, "window", [(L, T, R, B)])
     frame_checks(img, rep, "window", L, T, R, B, True, "Shizuku Test")
     expect = {}
-    for y in range(273):
+    for y in range(264):
         for x in range(392):
             expect[(x, y)] = (255, 255, 255)
     for y in range(20, 80):
@@ -237,15 +250,15 @@ def verify_window(img, rep):
     paint_text(text, 20, 100, "Hello GUI", (0, 0, 0))
     expect.update(text)
     wrong = None
-    for y in range(273):
+    for y in range(264):
         for x in range(392):
             if img.px(cx + x, cy + y) != expect[(x, y)]:
                 wrong = f"client ({x},{y}) is {img.px(cx + x, cy + y)}, want {expect[(x, y)]}"
                 break
         if wrong:
             break
-    rep.check("window: the 392x273 client area matches the painted scene pixel for pixel (bg, 2 rects, line, text, pen+brush box)", wrong is None,
-              wrong or "all 106,896 client pixels identical")
+    rep.check("window: the 392x264 client area matches the painted scene pixel for pixel (bg, 2 rects, line, text, pen+brush box)", wrong is None,
+              wrong or "all 103,488 client pixels identical")
 
 
 # ---------------------------------------------------------------- the pointer sprite (spec: win64/include/shzpointer.h)
@@ -284,18 +297,50 @@ class Screen:
         self.fill(l, b - 1, r, b, br)
         self.fill(r - 1, t, r, b, br)
 
+    def get(self, x, y):
+        return tuple(self.rows[y][x * 3:x * 3 + 3])
+
     def window(self, l, t, r, b, active, title, client_rgb):
-        """A WS_OVERLAPPEDWINDOW (4-pixel sizing frame, 19-pixel caption) as documented in kernel64/gfx_wm.c draw_nc."""
-        self.fill(l, t, r, b, FACE)
-        self.ring(l, t, r, b, (192, 192, 192), (0, 0, 0))
-        self.ring(l + 1, t + 1, r - 1, b - 1, (255, 255, 255), (128, 128, 128))
-        self.fill(l + 4, t + 4, r - 4, t + 4 + 18, NAVY if active else GRAY)
+        """A WS_OVERLAPPEDWINDOW (4-pixel sizing frame, 28-pixel caption) as documented in kernel64/gfx_wm.c draw_nc."""
+        face, border, ink = CHROME[active]
+        under = {}
+        corners = ((l, t, l + CORNER, t + CORNER), (r - CORNER, t, r - CORNER, t + CORNER),
+                   (l, b - CORNER, l + CORNER, b - CORNER), (r - CORNER, b - CORNER, r - CORNER, b - CORNER))
+        for x0, y0, _, _ in corners:
+            for y in range(y0, y0 + CORNER):
+                for x in range(x0, x0 + CORNER):
+                    under[(x, y)] = self.get(x, y)
+        self.fill(l, t, r, b, face)
+        self.ring(l, t, r, b, border, border)
+        for x0, y0, ccx, ccy in corners:               # outside the curve the pixels below show through
+            for y in range(y0, y0 + CORNER):
+                for x in range(x0, x0 + CORNER):
+                    out = cover(x, y, ccx, ccy, CORNER)
+                    inside = cover(x, y, ccx, ccy, CORNER - 1)
+                    self.put(x, y, mix(under[(x, y)], mix(border, face, inside * 16 // out), out) if out else under[(x, y)])
+        cl, ct, cr = l + FRAME, t + FRAME, r - FRAME
+        self.fill(cl, ct + CAPTION - 1, cr, ct + CAPTION, LINE)
+        for n in range(3):
+            self.dot(cl + 14 + 20 * n, ct + CAPTION // 2, DOTS[n] if active else DOT_OFF, n)
+        tx = max((cl + cr - 8 * len(title)) // 2, cl + 70)     # centred, clear of the buttons
         canvas = {}
-        paint_text(canvas, l + 8, t + 5, title, (255, 255, 255) if active else (192, 192, 192))
+        paint_text(canvas, tx, ct + (CAPTION - 16) // 2, title, ink)
         for (x, y), c in canvas.items():
-            if l + 4 <= x < r - 4 and t + 4 <= y < t + 22:
+            if x < cr - 8:
                 self.put(x, y, c)
-        self.fill(l + 4, t + 23, r - 4, b - 4, client_rgb)
+        self.fill(cl, t + CLIENT_TOP, cr, b - FRAME, client_rgb)
+
+    def dot(self, cx, cy, rgb, glyph):
+        """a 12-pixel round caption button; the glyph (x, -, +) sits in its middle 6x6 pixels, darkened"""
+        for y in range(cy - 6, cy + 6):
+            for x in range(cx - 6, cx + 6):
+                a, dx, dy = cover(x, y, cx, cy, 6), x - cx, y - cy
+                c = rgb
+                if -3 <= dx <= 2 and -3 <= dy <= 2 and ((glyph == 0 and (dx == dy or dx == -1 - dy)) or
+                                                        (glyph == 1 and dy == 0) or (glyph == 2 and (dy == 0 or dx == 0))):
+                    c = mix(rgb, (0, 0, 0), 9)
+                if a:
+                    self.put(x, y, mix(self.get(x, y), c, a))
 
     def pointer(self, x, y):
         """the arrow with its hot spot (0,0) at (x,y): 'X' black, '.' white, ' ' transparent"""
@@ -453,11 +498,10 @@ def child_window(s, ox, oy, rect, kind, color, boxes):
     L, T, R, B = ox + l, oy + t, ox + r, oy + b
     s.fill(L, T, R, B, FACE)
     if kind == "border":
-        s.ring(L, T, R, B, (0, 0, 0), (0, 0, 0))
+        s.ring(L, T, R, B, CHROME[True][1], CHROME[True][1])
         inset = 1
     elif kind == "edge":
-        s.ring(L, T, R, B, (128, 128, 128), (255, 255, 255))
-        s.ring(L + 1, T + 1, R - 1, B - 1, (64, 64, 64), (192, 192, 192))
+        s.ring(L + 1, T + 1, R - 1, B - 1, LINE, LINE)
         inset = 2
     else:
         inset = 0
@@ -470,8 +514,8 @@ def child_scene(order):
     """order: list of (name, rect in parent client coordinates), bottom to top"""
     s = Screen()
     s.window(100, 100, 500, 400, True, "Parent", FACE)
-    ox, oy = 104, 123
-    s.clip = (ox, oy, ox + 392, oy + 273)
+    ox, oy = 104, 132
+    s.clip = (ox, oy, ox + 392, oy + 264)
     spec = {"C1": ("border", (255, 0, 0), [(5, 5, 15, 15)]), "C2": ("edge", (0, 0, 255), [(5, 5, 15, 15)]),
             "C3": ("plain", (0, 160, 0), [(5, 5, 15, 15), (80, 80, 95, 95)])}
     for name, rect in order:
@@ -523,10 +567,10 @@ def verify_status(img, rep):
 
 def gpu2d_screen(patched):
     """T_GPU_2D.EXE: window (300,200)-(700,500), white client, blue [20,120)x[20,80), after the update a yellow
-    [40,72)x[40,56) (client coordinates; client origin = window + (4, 23))"""
+    [40,72)x[40,56) (client coordinates; client origin = window + (4, 32))"""
     s = Screen()
     s.window(300, 200, 700, 500, True, "GPU 2D", (255, 255, 255))
-    ox, oy = 304, 223
+    ox, oy = 304, 232
     s.fill(ox + 20, oy + 20, ox + 120, oy + 80, BLUE)
     if patched:
         s.fill(ox + 40, oy + 40, ox + 72, oy + 56, (255, 255, 0))
@@ -629,11 +673,11 @@ def verify_input_echo(serial, rep):
     rep.check("input: PS/2 keyboard messages echoed by the guest equal the host's own US-layout expectation",
               got == want, f"got {got[:16]} want {want}")
     mv = phases.get("mouse", [])
-    cl = 444 - 204 | (353 - 173) << 16
+    cl = 444 - 204 | (353 - 182) << 16
     downs = [x for x in mv if x.startswith("LDOWN")]
     ups = [x for x in mv if x.startswith("LUP")]
     moves = [x for x in mv if x.startswith("MOVE")]
-    rep.check("input: PS/2 mouse: moves then LDOWN/LUP at client (240,180) = pointer (404,323) + (40,30) - client origin (204,173)",
+    rep.check("input: PS/2 mouse: moves then LDOWN/LUP at client (240,171) = pointer (404,323) + (40,30) - client origin (204,182)",
               bool(moves) and moves[-1] == f"MOVE wp=0 lp={cl:08x}" and downs == [f"LDOWN wp=1 lp={cl:08x}"] and ups == [f"LUP wp=0 lp={cl:08x}"] and
               mv.index(downs[0]) > mv.index(moves[-1]), f"{mv}")
     wh = phases.get("wheel", [])

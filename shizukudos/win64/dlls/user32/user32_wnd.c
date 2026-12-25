@@ -172,6 +172,19 @@ void u32_notify_activation(uint64_t now, uint64_t prev)
     }
 }
 
+/* The kernel maximises to the whole screen and knows nothing of the shell's bars: fit a maximised top-level window
+ * to the work area, and keep a newly shown caption from starting underneath a top menu bar. */
+static void place_in_work_area(HWND hwnd, int cmd, int first_show)
+{
+    const DWORD style = (DWORD)GetWindowLongW(hwnd, GWL_STYLE);
+    RECT wa, wr;
+    if ((style & WS_CHILD) || !SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0) || !GetWindowRect(hwnd, &wr)) return;
+    if (cmd == SW_MAXIMIZE && (style & WS_CAPTION) == WS_CAPTION)
+        SetWindowPos(hwnd, 0, wa.left, wa.top, wa.right - wa.left, wa.bottom - wa.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    else if (first_show && (style & WS_CAPTION) == WS_CAPTION && !(style & (WS_MAXIMIZE | WS_MINIMIZE)) && wr.top < wa.top)
+        SetWindowPos(hwnd, 0, wr.left, wa.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 DLLAPI BOOL WINAPI ShowWindow(HWND hwnd, int cmd)
 {
     shz_show_t s;
@@ -198,6 +211,7 @@ DLLAPI BOOL WINAPI ShowWindow(HWND hwnd, int cmd)
     s.cmd = (uint32_t)cmd;
     st = NtUserShowWindow(&s);
     if (st < 0) { u32_err(st); return FALSE; }
+    if (cmd != SW_HIDE) place_in_work_area(hwnd, cmd, !s.was_visible);
     if (had_pos && u32_wq(hwnd, SHZ_WQ_POS, 0, &p1) && (p0.rect.left != p1.rect.left || p0.rect.top != p1.rect.top))
         u32_send_size_move(hwnd, 1, 0);
     if (had_client && u32_wq(hwnd, SHZ_WQ_CLIENT, 0, &q1) &&

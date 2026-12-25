@@ -99,7 +99,8 @@ class ShellGuest(base.Guest):
                 self.keys(qcodes.get(c, c.lower()))
 
     def run(self, command):
-        self.click(45 * self.scale // 100, 145 * self.scale // 100, double=True)
+        # Win+R is the shell's registered Run hotkey; it does not depend on where the desktop icons sit.
+        self.keys("meta_l", "r")
         time.sleep(0.3)
         # Opening the real Run window starts a fresh command entry.
         self.type_command(command)
