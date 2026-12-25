@@ -22,13 +22,19 @@
 /* ReactOS IsSpecialHWND: the tray window and the desktop window are never tasks. */
 static BOOL IsSpecialHWND(HWND hwnd)
 {
-    return hwnd == g_shell.tray || (g_shell.desktop != NULL && hwnd == g_shell.desktop);
+    return hwnd == g_shell.tray || hwnd == GetDesktopWindow() || (g_shell.desktop != NULL && hwnd == g_shell.desktop);
 }
 
 /* ReactOS IsTaskWnd: visible, not special, not WS_EX_TOOLWINDOW, and (WS_EX_APPWINDOW or no owner). */
+static BOOL IsTrayClass(HWND hwnd)        /* a tray of another shell is not a task either */
+{
+    WCHAR cls[16];
+    return GetClassNameW(hwnd, cls, 16) > 0 && !lstrcmpW(cls, L"Shell_TrayWnd");
+}
+
 BOOL ShzIsTaskWnd(HWND hwnd)
 {
-    if (IsWindow(hwnd) && IsWindowVisible(hwnd) && !IsSpecialHWND(hwnd)) {
+    if (IsWindow(hwnd) && IsWindowVisible(hwnd) && !IsSpecialHWND(hwnd) && !IsTrayClass(hwnd)) {
         DWORD ex = (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         if (((ex & WS_EX_APPWINDOW) || GetWindow(hwnd, GW_OWNER) == NULL) && !(ex & WS_EX_TOOLWINDOW))
             return TRUE;

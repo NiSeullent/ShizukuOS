@@ -188,7 +188,7 @@ static void Filter(void)
     if (Calculate(query,calc_text)) AddHit(HIT_CALC,0,NULL,calc_text);
     for (unsigned i=0; i<ShzCommandCount(); ++i) {
         const SHZ_COMMAND_INFO *c=ShzCommandAt(i);
-        if (Contains(c->name,query) || Contains(c->keywords,query)) AddHit(HIT_COMMAND,c->id,NULL,c->name);
+        if (ShzCommandAvailable(c) && (Contains(c->name,query) || Contains(c->keywords,query))) AddHit(HIT_COMMAND,c->id,NULL,c->name);
     }
     ShzTasksRefresh();
     for (int i=0; i<g_shell.ntasks; ++i) {
@@ -399,6 +399,16 @@ HWND ShzSearchOpen(void)
     ShowWindow(search_window,SW_SHOW); SetForegroundWindow(search_window); SetFocus(search_window);
     printf("SHZ-SEARCH open local-only=1 worker=%u\n",worker?1u:0u);
     return search_window;
+}
+HWND ShzSearchOpenQuery(const WCHAR *text)
+{
+    HWND hwnd=ShzSearchOpen();
+    if (hwnd && text) {
+        SIZE_T n=0;
+        while (text[n] && n+1<SEARCH_QUERY) { query[n]=text[n]; ++n; }
+        query[n]=0; Filter();
+    }
+    return hwnd;
 }
 BOOL ShzSearchCanExit(void)
 {

@@ -1,5 +1,5 @@
 /*
- * ShizukuOS shell candidate: start menu popup (flat list, keyboard + mouse).
+ * ShizukuOS shell candidate: start menu popup (search box, programs, places, session exit; keyboard + mouse).
  *
  * Lifecycle adapted from ReactOS Explorer (pinned commit ce41f2e98e0450ce624c5fc6155fb671af7cc3b5):
  *   - traywnd.cpp CTrayWindow popup positioning relative to the start button (lines ~2947-2990) and the
@@ -11,125 +11,182 @@
  */
 #include "shzcrt.h"
 #include "shell.h"
+#include "dock.h"
 #include "layout.h"
 #include "icons.h"
 #include "catalog.h"
+#include "search.h"
+#include "gfx.h"
+#include "popup.h"
+#include "calendar.h"
+#include "shz_text_diag.h"
 
-/* Windows 7-style two-column popup: staged apps/window list left, shortcuts right, Exit bar at the bottom.
- * Displays narrower than two columns need fall back to the original single column at theme start_width. */
-#define MENU_MAXW (GetSystemMetrics(SM_CXSCREEN) > 4 ? GetSystemMetrics(SM_CXSCREEN)-4 : 1)
-#define MENU_W MenuWidth()
-#define HDR_H  ShzPx(56)                    /* compact identity header; only real product name/subtitle, no profile */
-#define MENU_PAD ShzPx(8)
-#define ROW_H  g_row_height                    /* shared paint/hit/popup geometry */
-#define SEP_H  ShzPx(TH()->menu_sep_height)
-#define MAX_TASK_ROWS 8                     /* array bound; the theme's start.max_task_rows (1..8) limits the used rows */
-#define MAX_ROWS (15 + MAX_TASK_ROWS) /* 10 actions, 3 headers, 2 separators */
+typedef enum { K_HEADER, K_COMMAND, K_FIND, K_LINE, K_EXIT } KIND;
+typedef struct { KIND kind; SHZ_COMMAND id; int column; RECT r; const WCHAR *text; int icon; } ROW;
 
-typedef enum { K_HEADER, K_COMPUTER, K_FILES, K_RUN, K_TASK, K_SEP, K_EXIT, K_SETTINGS, K_APP, K_DOCUMENTS, K_SEARCH } KIND;
-/* 'task' is a string id for fixed rows; task rows carry a snapshot (hwnd+title) taken in BuildRows so the 1 s
- * task-table compaction cannot retarget a row. The hwnd is revalidated with IsWindow at activation. */
-typedef struct { KIND kind; int task; int theme; int column; HWND hwnd; WCHAR title[96]; } ROW;
+#define QUERY_CAP 128
+#define MAX_ROWS 48
+static const SHZ_COMMAND places[] = { SHZ_CMD_FILES, SHZ_CMD_DOCUMENTS, SHZ_CMD_SEARCH, SHZ_CMD_SETTINGS, SHZ_CMD_RUN };
 static ROW g_rows[MAX_ROWS];
-/* IDs reference the one shared command catalogue; labels and dispatch are not
- * another application registry. */
-static const SHZ_COMMAND left_commands[] = { SHZ_CMD_TEXT, SHZ_CMD_SAPPHIRE, SHZ_CMD_MUZIK, SHZ_CMD_GAMES };
-static const SHZ_COMMAND right_commands[] = { SHZ_CMD_DOCUMENTS, SHZ_CMD_FILES, SHZ_CMD_SEARCH, SHZ_CMD_SETTINGS, SHZ_CMD_RUN };
-static int g_nrows, g_sel = -1;
-static int g_row_height;
-static RECT g_rect[MAX_ROWS];   /* single geometry source for paint, hit test and popup size */
-static int g_two_col, g_menu_h, g_menu_scroll, g_body_end, g_body_extent, g_split;
-static int MenuWidth(void)
-{
-    return ShzClamp(ShzPx(TH()->start_width), 1, MENU_MAXW);
-}
+static int g_nrows, g_sel = -1, g_scroll, g_menu_w, g_menu_h, g_body_top, g_body_end, g_body_extent, g_split;
+static WCHAR g_query[QUERY_CAP], g_find_label[QUERY_CAP + 32], g_line_label[QUERY_CAP + 32];
+static int g_qlen;
+static HWND g_previous;
 static unsigned g_menu_epoch;   /* nonzero uint32, incremented per actual open (0 skipped on wrap) */
 
-static void LayoutRows(void);
-static void AddCommand(SHZ_COMMAND id, int column)
+#define PAD ShzPx(12)
+#define ROW_H ShzClamp(ShzPx(TH()->menu_row_height), ShzPx(30), ShzPx(48))
+#define HEAD_H ShzPx(28)
+#define SEARCH_H ShzPx(40)
+#define BAR_H ShzPx(54)
+
+static WCHAR Fold(WCHAR c) { return c >= L'A' && c <= L'Z' ? (WCHAR)(c + 32) : c; }
+
+static BOOL Contains(const WCHAR *hay, const WCHAR *needle)
 {
-    if (g_nrows >= MAX_ROWS) return;
-    ROW *r=&g_rows[g_nrows++];
-    r->column=column; r->theme=id;
-    r->kind=id==SHZ_CMD_FILES?K_FILES:id==SHZ_CMD_DOCUMENTS?K_DOCUMENTS:
-        id==SHZ_CMD_SEARCH?K_SEARCH:id==SHZ_CMD_SETTINGS?K_SETTINGS:id==SHZ_CMD_RUN?K_RUN:K_APP;
-    for (unsigned n=0;n<ShzCommandCount();++n) {
-        const SHZ_COMMAND_INFO *c=ShzCommandAt(n);
-        if (c->id==id) { ShzWcsCopy(r->title,96,c->name); break; }
+    for (; *hay; ++hay) {
+        const WCHAR *a = hay, *b = needle;
+        while (*b && Fold(*a) == Fold(*b)) { ++a; ++b; }
+        if (!*b) return TRUE;
     }
+    return !*needle;
 }
+
+static BOOL IsPlace(SHZ_COMMAND id)
+{
+    unsigned i;
+    for (i = 0; i < sizeof places / sizeof places[0]; ++i) if (places[i] == id) return TRUE;
+    return FALSE;
+}
+
+static ROW *Add(KIND kind, int column, const WCHAR *text, int icon, SHZ_COMMAND id)
+{
+    ROW *r;
+    if (g_nrows >= MAX_ROWS) return NULL;
+    r = &g_rows[g_nrows++];
+    ZeroMemory(r, sizeof *r);
+    r->kind = kind; r->column = column; r->text = text; r->icon = icon; r->id = id;
+    return r;
+}
+
+static void AddCommand(const SHZ_COMMAND_INFO *c, int column)
+{
+    Add(K_COMMAND, column, c->name, c->icon, c->id);
+}
+
+static BOOL Selectable(int i) { return i >= 0 && i < g_nrows && g_rows[i].kind != K_HEADER; }
+
+/* Rows for the current query, then their rectangles (one geometry source for paint, hit test and window size). */
 static void BuildRows(void)
 {
-    int i, task_limit, available;
-    g_row_height=ShzClamp(ShzPx(TH()->menu_row_height),ShzPx(28),ShzPx(48));
-    available=GetSystemMetrics(SM_CYSCREEN)-ShzPx(TH()->taskbar_height)-HDR_H-ShzPx(84)-2*SEP_H;
-    available-=10*g_row_height;
-    task_limit=available>0?available/g_row_height:0;
-    task_limit=ShzClamp(task_limit,0,TH()->start_max_task_rows);
-    g_nrows=0; g_menu_scroll=0; memset(g_rows,0,sizeof g_rows);
-    ShzTasksRefresh();
-    g_rows[g_nrows].kind=K_HEADER; g_rows[g_nrows++].task=IDS_PROGRAMS;
-    for (unsigned n=0;n<sizeof left_commands/sizeof left_commands[0];++n) AddCommand(left_commands[n],0);
-    g_rows[g_nrows].kind=K_HEADER; g_rows[g_nrows].column=1;g_rows[g_nrows++].task=IDS_SHORTCUTS;
-    for (unsigned n=0;n<sizeof right_commands/sizeof right_commands[0];++n) AddCommand(right_commands[n],1);
-    g_rows[g_nrows].kind=K_SEP; ++g_nrows;
-    g_rows[g_nrows].kind=K_HEADER; g_rows[g_nrows++].task=IDS_WINDOW_LIST;
-    for (i=0;i<g_shell.ntasks && i<MAX_TASK_ROWS && i<task_limit;++i) {
-        ROW *r=&g_rows[g_nrows++];r->kind=K_TASK;r->hwnd=g_shell.tasks[i].hwnd;
-        ShzWcsCopy(r->title,96,g_shell.tasks[i].title);
+    unsigned n;
+    int i, ly, ry, width, maxh, two;
+    g_nrows = 0;
+    g_menu_w = ShzClamp(ShzPx(TH()->start_width), 1, GetSystemMetrics(SM_CXSCREEN) > 8 ? GetSystemMetrics(SM_CXSCREEN) - 8 : 1);
+    two = !g_qlen && g_menu_w >= ShzPx(400);
+    if (!g_qlen) {
+        Add(K_HEADER, 0, ShzStr(IDS_PROGRAMS), -1, 0);
+        for (n = 0; n < ShzCommandCount(); ++n) {
+            const SHZ_COMMAND_INFO *c = ShzCommandAt(n);
+            if (c->id != SHZ_CMD_EXIT && !IsPlace(c->id) && ShzCommandAvailable(c)) AddCommand(c, 0);
+        }
+        Add(K_HEADER, two, ShzStr(IDS_SHORTCUTS), -1, 0);
+        for (n = 0; n < sizeof places / sizeof places[0]; ++n) {
+            const SHZ_COMMAND_INFO *c = ShzCommandFind(places[n]);
+            if (c) AddCommand(c, two);
+        }
+    } else {
+        for (n = 0; n < ShzCommandCount() && g_nrows < MAX_ROWS - 4; ++n) {
+            const SHZ_COMMAND_INFO *c = ShzCommandAt(n);
+            if (ShzCommandAvailable(c) && (Contains(c->name, g_query) || Contains(c->keywords, g_query))) AddCommand(c, 0);
+        }
+        ShzWcsCopy(g_find_label, QUERY_CAP + 32, L"\uD30C\uC77C\uC5D0\uC11C \uCC3E\uAE30: ");   /* 파일에서 찾기: */
+        ShzWcsCat(g_find_label, QUERY_CAP + 32, g_query);
+        Add(K_FIND, 0, g_find_label, SHZ_ICON_SEARCH, 0);
+        ShzWcsCopy(g_line_label, QUERY_CAP + 32, L"\uBA85\uB839 \uC2E4\uD589: ");              /* 명령 실행: */
+        ShzWcsCat(g_line_label, QUERY_CAP + 32, g_query);
+        Add(K_LINE, 0, g_line_label, SHZ_ICON_RUN, 0);
     }
-    g_rows[g_nrows].kind=K_SEP; ++g_nrows;
-    g_rows[g_nrows].kind=K_EXIT;g_rows[g_nrows++].task=IDS_EXIT_SHELL;
-    LayoutRows();
-}
+    Add(K_EXIT, 0, ShzStr(IDS_EXIT_SHELL), SHZ_ICON_POWER, SHZ_CMD_EXIT);
 
-static BOOL Selectable(int i) { return i >= 0 && i < g_nrows && g_rows[i].kind != K_HEADER && g_rows[i].kind != K_SEP; }
-
-static int RowHeight(int i) { return g_rows[i].kind == K_SEP ? SEP_H : g_rows[i].kind == K_HEADER ? ShzPx(28) : ROW_H; }
-
-/* Assign every row a rectangle. g_rows order/indices are unchanged; only placement differs:
- * rows 0..3 (Programs + apps) and the window list stay left, shortcut rows 4..8 go right, the final
- * separator + Exit span the bottom. Narrow display: all rows stacked in one column as before. */
-static void LayoutRows(void)
-{
-    int w=MENU_W,ly=HDR_H,ry=HDR_H,last=g_nrows-1;
-    g_two_col=w>=ShzPx(400);
-    g_split=g_two_col?MENU_PAD+(w-2*MENU_PAD)*55/100:w;
-    for (int i=0;i<last-1;++i) {
-        int right=g_two_col && g_rows[i].column;
-        int *y=right?&ry:&ly;
-        g_rect[i]=(RECT){right?g_split+MENU_PAD/2:MENU_PAD,*y,
-            g_two_col?(right?w-MENU_PAD:g_split-MENU_PAD/2):w-MENU_PAD,*y+RowHeight(i)};
-        *y+=RowHeight(i);if (!g_two_col) ry=ly;
+    width = g_menu_w;
+    g_body_top = PAD + SEARCH_H + ShzPx(6);
+    g_split = two ? width * 56 / 100 : width;
+    ly = ry = g_body_top;
+    for (i = 0; i < g_nrows - 1; ++i) {
+        ROW *r = &g_rows[i];
+        int *y = two && r->column ? &ry : &ly, h = r->kind == K_HEADER ? HEAD_H : ROW_H;
+        r->r.left = two && r->column ? g_split + ShzPx(4) : ShzPx(8);
+        r->r.right = two && !r->column ? g_split - ShzPx(4) : width - ShzPx(8);
+        r->r.top = *y; r->r.bottom = *y + h;
+        *y += h;
     }
-    g_body_extent=ly>ry?ly:ry;
-    int maxh=GetSystemMetrics(SM_CYSCREEN)-ShzPx(TH()->taskbar_height)-4;
-    if (maxh<HDR_H+ROW_H+SEP_H+MENU_PAD/2+1) maxh=HDR_H+ROW_H+SEP_H+MENU_PAD/2+1;
-    g_body_end=ShzClamp(g_body_extent,HDR_H,maxh-ROW_H-SEP_H-MENU_PAD/2);
-    g_menu_scroll=ShzClamp(g_menu_scroll,0,g_body_extent-g_body_end);
-    for (int i=0;i<last-1;++i) { g_rect[i].top-=g_menu_scroll;g_rect[i].bottom-=g_menu_scroll; }
-    g_rect[last-1]=(RECT){MENU_PAD,g_body_end,w-MENU_PAD,g_body_end+SEP_H};
-    g_rect[last]=(RECT){0,g_body_end+SEP_H,w,g_body_end+SEP_H+ROW_H+MENU_PAD/2};
-    g_menu_h=g_rect[last].bottom;
-}
-static void RevealSelected(void)
-{
-    if (g_sel<0 || g_sel>=g_nrows-2) return;
-    if (g_rect[g_sel].top<HDR_H) g_menu_scroll-=HDR_H-g_rect[g_sel].top;
-    if (g_rect[g_sel].bottom>g_body_end) g_menu_scroll+=g_rect[g_sel].bottom-g_body_end;
-    LayoutRows();
+    g_body_extent = (ly > ry ? ly : ry) + ShzPx(8);
+    maxh = GetSystemMetrics(SM_CYSCREEN) - ShzMenuBarHeight() - ShzPx(TH()->taskbar_height) - ShzPx(24);
+    if (maxh < g_body_top + ROW_H + BAR_H) maxh = g_body_top + ROW_H + BAR_H;
+    g_menu_h = g_body_extent + BAR_H;
+    if (!g_qlen && g_menu_h < ShzPx(420)) g_menu_h = ShzPx(420);      /* stable size while browsing */
+    if (g_menu_h > maxh) g_menu_h = maxh;
+    g_body_end = g_menu_h - BAR_H;
+    g_scroll = ShzClamp(g_scroll, 0, g_body_extent > g_body_end ? g_body_extent - g_body_end : 0);
+    for (i = 0; i < g_nrows - 1; ++i) { g_rows[i].r.top -= g_scroll; g_rows[i].r.bottom -= g_scroll; }
+    {
+        ROW *e = &g_rows[g_nrows - 1];                              /* session exit lives in the bottom bar */
+        e->r.right = width - ShzPx(10); e->r.left = e->r.right - ShzPx(150);
+        e->r.top = g_body_end + (BAR_H - ShzPx(36)) / 2; e->r.bottom = e->r.top + ShzPx(36);
+    }
 }
 
-static void RowRect(int i, RECT *r) { *r = g_rect[i]; }
+static void SelectFirst(void)
+{
+    int i;
+    for (i = 0; i < g_nrows; ++i) if (Selectable(i)) { g_sel = i; return; }
+    g_sel = -1;
+}
+
+static void Reveal(void)
+{
+    if (g_sel < 0 || g_sel >= g_nrows - 1) return;
+    if (g_rows[g_sel].r.top < g_body_top) g_scroll -= g_body_top - g_rows[g_sel].r.top;
+    else if (g_rows[g_sel].r.bottom > g_body_end) g_scroll += g_rows[g_sel].r.bottom - g_body_end;
+    else return;
+    BuildRows();
+}
+
+/* The window keeps its bottom edge above the taskbar while its height follows the query. */
+static void Place(void)
+{
+    int x, y;
+    BOOL below;
+    ShzStartAnchor(&x, &y, &below);
+    if (x + g_menu_w > GetSystemMetrics(SM_CXSCREEN)) x = GetSystemMetrics(SM_CXSCREEN) - g_menu_w;
+    if (x < 0) x = 0;
+    if (!below) y -= g_menu_h;
+    if (y < 0) y = 0;
+    SetWindowPos(g_shell.startmenu, HWND_TOPMOST, x, y, g_menu_w, g_menu_h, SWP_NOACTIVATE);
+    ShzRoundWindow(g_shell.startmenu, g_menu_w, g_menu_h, ShzPx(TH()->window_corner_radius) * 3 / 2);
+}
+
+static void QueryChanged(void)
+{
+    g_scroll = 0;
+    BuildRows();
+    SelectFirst();
+    Place();
+    InvalidateRect(g_shell.startmenu, NULL, FALSE);
+}
 
 static void Activate(int i)
 {
+    ROW chosen;
+    WCHAR query[QUERY_CAP];
     if (!Selectable(i)) return;
-    ROW chosen=g_rows[i];
+    chosen = g_rows[i];
+    ShzWcsCopy(query, QUERY_CAP, g_query);
     ShzStartMenuClose();
-    if (chosen.kind==K_TASK) ShzTaskActivate(chosen.hwnd);
-    else if (chosen.kind==K_EXIT) ShzCommandInvoke(SHZ_CMD_EXIT);
-    else ShzCommandInvoke((SHZ_COMMAND)chosen.theme);
+    if (chosen.kind == K_FIND) ShzSearchOpenQuery(query);
+    else if (chosen.kind == K_LINE) ShzRunInput(query);
+    else ShzCommandInvoke(chosen.id);
 }
 
 static void Step(int dir)
@@ -139,110 +196,149 @@ static void Step(int dir)
         i += dir;
         if (i < 0) i = g_nrows - 1;
         if (i >= g_nrows) i = 0;
-        if (Selectable(i)) { g_sel = i; RevealSelected(); return; }
+        if (Selectable(i)) { g_sel = i; Reveal(); return; }
     }
 }
 
-/* Retain Up/Down index order and add explicit Windows-style column navigation.
- * Real selectable row rectangles, not invented menu entries, decide the target. */
+/* Left/Right: nearest row in the other column. */
 static void StepColumn(int dir)
 {
     int i, best = -1, distance = 0x7fffffff, cy;
-    if (!g_two_col || !Selectable(g_sel)) return;
-    cy = (g_rect[g_sel].top + g_rect[g_sel].bottom) / 2;
+    if (g_qlen || !Selectable(g_sel)) return;
+    cy = (g_rows[g_sel].r.top + g_rows[g_sel].r.bottom) / 2;
     for (i = 0; i < g_nrows - 1; ++i) {
-        int right, dy;
-        if (!Selectable(i)) continue;
-        right = g_rect[i].left > MENU_W / 2;
-        if ((dir > 0) != right) continue;
-        dy = (g_rect[i].top + g_rect[i].bottom) / 2 - cy;
+        int dy;
+        if (!Selectable(i) || g_rows[i].column != (dir > 0)) continue;
+        dy = (g_rows[i].r.top + g_rows[i].r.bottom) / 2 - cy;
         if (dy < 0) dy = -dy;
         if (dy < distance) { distance = dy; best = i; }
     }
-    if (best >= 0) { g_sel = best; RevealSelected(); }
+    if (best >= 0) { g_sel = best; Reveal(); }
+}
+
+static void PaintRow(HDC dc, int i)
+{
+    const SHZ_THEME *th = TH();
+    const ROW *row = &g_rows[i];
+    RECT r = row->r, icon;
+    COLORREF ink;
+    if (row->kind == K_HEADER) {
+        r.left += ShzPx(10);
+        SetTextColor(dc, TC(th->menu_header_text));
+        ShzDrawTextPx(dc, row->text, &r, DT_SINGLELINE | DT_VCENTER, ShzPx(13));
+        return;
+    }
+    if (i == g_sel) {
+        ShzGfxRound(dc, &r, ShzPx(th->window_corner_radius), TC(th->selection_top), TC(th->selection_bottom), 255);
+        ShzGfxOutline(dc, &r, ShzPx(th->window_corner_radius), TC(th->selection_border), 110);
+    }
+    ink = TC(i == g_sel ? th->selection_text : th->menu_text);
+    icon.left = r.left + ShzPx(8); icon.top = r.top + (r.bottom - r.top - ShzPx(26)) / 2;
+    icon.right = icon.left + ShzPx(26); icon.bottom = icon.top + ShzPx(26);
+    ShzDrawIcon(dc, &icon, row->icon, TC(th->border_focus));
+    r.left = icon.right + ShzPx(10); r.right -= ShzPx(8);
+    SetTextColor(dc, ink);
+    ShzDrawText(dc, row->text, &r, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+}
+
+static void PaintSearch(HDC dc, int width)
+{
+    const SHZ_THEME *th = TH();
+    RECT box = { PAD, PAD, width - PAD, PAD + SEARCH_H }, icon, text;
+    ShzGfxRound(dc, &box, ShzPx(th->window_corner_radius), TC(th->background_input_bg), TC(th->background_input_bg), 255);
+    ShzGfxOutline(dc, &box, ShzPx(th->window_corner_radius), TC(th->border_focus), 210);
+    icon.left = box.left + ShzPx(12); icon.top = box.top + (SEARCH_H - ShzPx(20)) / 2;
+    icon.right = icon.left + ShzPx(20); icon.bottom = icon.top + ShzPx(20);
+    ShzDrawIcon(dc, &icon, SHZ_ICON_FIND, TC(th->menu_header_text));
+    text = box; text.left = icon.right + ShzPx(10); text.right -= ShzPx(10);
+    if (g_qlen) {
+        SIZE size;
+        SetTextColor(dc, TC(th->background_surface_text));
+        ShzDrawText(dc, g_query, &text, DT_SINGLELINE | DT_VCENTER);
+        if (ShzTextMeasurePxExW(g_query, g_qlen, ShzScaleMetric(th->typography_size, ShzUiScale()), &size, NULL, NULL)) {
+            RECT caret = { text.left + size.cx + 1, box.top + ShzPx(10), text.left + size.cx + ShzPx(2) + 1, box.bottom - ShzPx(10) };
+            if (caret.right < text.right) ShzFill(dc, &caret, TC(th->border_focus));
+        }
+    } else {
+        SetTextColor(dc, TC(th->background_surface_dim_text));
+        ShzDrawText(dc, L"\uC571, \uC124\uC815, \uD30C\uC77C \uAC80\uC0C9", &text,           /* 앱, 설정, 파일 검색 */
+                    DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+    }
+}
+
+static void Marker(HWND hwnd, unsigned gen)
+{
+    static unsigned l_ep, l_gen; static int l_fg = -1, l_focus = -1, l_sel = -2, l_kind = -1;   /* suppress identical repaints */
+    static const char *const names[] = { "other", "files", "documents", "editor", "settings", "search", "run",
+                                         "sapphire", "muzik", "games", "exit" };
+    int fg = GetForegroundWindow() == hwnd ? 1 : 0, focus = GetFocus() == hwnd ? 1 : 0;
+    int kind = !Selectable(g_sel) ? -1 : g_rows[g_sel].kind == K_FIND ? SHZ_CMD_SEARCH :
+               g_rows[g_sel].kind == K_LINE ? SHZ_CMD_RUN : (int)g_rows[g_sel].id;
+    if (l_ep == g_menu_epoch && l_fg == fg && l_focus == focus && l_sel == g_sel && l_kind == kind && l_gen == gen) return;
+    l_ep = g_menu_epoch; l_fg = fg; l_focus = focus; l_sel = g_sel; l_kind = kind; l_gen = gen;
+    printf("SHZ-SHELL UI menu epoch=%u open=1 foreground=%d focus=%d sel=%d kind=%s gen=%u\n", g_menu_epoch, fg, focus,
+           g_sel, kind > 0 && kind <= SHZ_CMD_EXIT ? names[kind] : names[0], gen);
 }
 
 static void OnPaint(HWND hwnd)
 {
     PAINTSTRUCT ps;
-    RECT c, r, icon, header;
+    SHZ_BACK back;
+    RECT c, r, icon;
     unsigned gen = (unsigned)ShzThemeGeneration();   /* captured before painting */
-    HDC dc = BeginPaint(hwnd, &ps);
+    HDC screen = BeginPaint(hwnd, &ps), dc;
     const SHZ_THEME *th = TH();
-    int i;
-    if (!dc) return;
+    int i, saved;
+    if (!screen) return;
     GetClientRect(hwnd, &c);
+    dc = ShzBackBegin(&back, screen, c.right, c.bottom);
     ShzFillGradientV(dc, &c, TC(th->start_bg_top), TC(th->start_bg_bottom));
-    header = c; header.bottom = HDR_H;
-    ShzFillGradientV(dc, &header, TC(th->buttons_normal_top), TC(th->buttons_normal_bottom));
-    icon.left = ShzPx(12); icon.top = ShzPx(10); icon.right = icon.left+ShzPx(36); icon.bottom = icon.top+ShzPx(36);
-    ShzDrawIcon(dc, &icon, SHZ_ICON_DROP, TC(th->buttons_text));
-    r = header; r.left = ShzPx(56); r.right -= ShzPx(12); r.top = ShzPx(4); r.bottom = ShzPx(32);
-    ShzHeading(dc, L"ShizukuOS", &r, TC(th->buttons_text));
-    r.top = ShzPx(32); r.bottom = ShzPx(52); SetTextColor(dc, TC(th->buttons_text));
-    ShzDrawText(dc, L"\uD504\uB85C\uADF8\uB7A8\uACFC \uD30C\uC77C", &r, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
-    if (g_two_col && g_nrows > 2) {   /* column divider between apps and shortcuts */
-        RECT d; d.left = g_split - 1; d.right = d.left + 1; d.top = HDR_H + ShzPx(6);
-        d.bottom = g_rect[g_nrows - 2].top - ShzPx(6);
-        ShzFill(dc, &d, TC(th->menu_separator));
-    }
-    if (g_nrows > 1) {                /* bottom Exit bar */
-        RECT eb = g_rect[g_nrows - 1];
-        ShzFillGradientV(dc, &eb, TC(th->buttons_normal_top), TC(th->buttons_normal_bottom));
-    }
-    int saved=SaveDC(dc);
-    if (saved) IntersectClipRect(dc,0,HDR_H,c.right,g_body_end);
-    for (i = 0; i < g_nrows; ++i) {
-        if (i==g_nrows-2 && saved) { RestoreDC(dc,saved); saved=0; }
-        int kind = g_rows[i].kind;
-        RowRect(i, &r);
-        if (kind == K_SEP && i == g_nrows - 2) continue;   /* Exit bar edge replaces the final separator */
-        if (kind == K_SEP) {
-            RECT l = r; l.left += ShzPx(10); l.right -= ShzPx(10); l.top += SEP_H/2; l.bottom = l.top+1;
-            ShzFill(dc, &l, TC(th->menu_separator)); continue;
-        }
-        if (i == g_sel) {
-            ShzFillGradientV(dc, &r, TC(th->selection_top), TC(th->selection_bottom));
-            ShzFrame(dc, &r, TC(th->selection_border), 1);
-        }
-        if (kind != K_HEADER) {
-            icon = r; icon.left += ShzPx(10); icon.top += (RowHeight(i)-ShzPx(24))/2;
-            icon.right = icon.left+ShzPx(24); icon.bottom = icon.top+ShzPx(24);
-            ShzDrawIcon(dc, &icon, kind == K_COMPUTER ? SHZ_ICON_COMPUTER : (kind == K_FILES || kind == K_DOCUMENTS) ? SHZ_ICON_FOLDER :
-                kind == K_RUN || kind == K_EXIT || kind == K_SEARCH ? SHZ_ICON_RUN : kind == K_TASK || kind == K_APP ? SHZ_ICON_DOCUMENT : SHZ_ICON_THEME,
-                TC(i == g_sel ? th->selection_text : th->menu_header_text));
-        }
-        r.left += ShzPx(kind == K_HEADER ? 12 : 46); r.right -= ShzPx(12);
-        SetTextColor(dc, TC(i == g_sel ? th->selection_text : kind == K_EXIT ? th->buttons_text :
-                            kind == K_HEADER ? th->menu_header_text : th->menu_text));
-        if (kind == K_TASK) ShzDrawText(dc, g_rows[i].title[0] ? g_rows[i].title : L"-", &r, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
-        else ShzDrawText(dc, g_rows[i].title[0] ? g_rows[i].title : ShzStr(g_rows[i].task), &r, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
-    }
-    ShzFrame(dc, &c, TC(th->start_frame), 1);
-    if (EndPaint(hwnd, &ps) && g_shell.start_open) {
-        static unsigned l_ep, l_gen; static int l_fg = -1, l_focus = -1, l_sel = -2, l_kind = -1;   /* suppress identical repaints */
-        int fg = GetForegroundWindow() == hwnd ? 1 : 0, focus = GetFocus() == hwnd ? 1 : 0, kind = g_sel >= 0 && g_sel < g_nrows ? (int)g_rows[g_sel].kind : -1;
-        if (l_ep != g_menu_epoch || l_fg != fg || l_focus != focus || l_sel != g_sel || l_kind != kind || l_gen != gen) {
-            const char *kn = "other";
-            l_ep = g_menu_epoch; l_fg = fg; l_focus = focus; l_sel = g_sel; l_kind = kind; l_gen = gen;
-            switch (kind) {
-            case K_FILES: kn = "files"; break;       case K_COMPUTER: kn = "computer"; break;
-            case K_RUN: kn = "run"; break;           case K_TASK: kn = "task"; break;
-            case K_EXIT: kn = "exit"; break;         case K_SETTINGS: kn = "settings"; break;
-            case K_DOCUMENTS: kn="documents"; break; case K_SEARCH: kn="search"; break;
-            case K_APP: kn = g_rows[g_sel].theme == SHZ_CMD_TEXT ? "editor" : g_rows[g_sel].theme == SHZ_CMD_SAPPHIRE ? "sapphire" : g_rows[g_sel].theme == SHZ_CMD_MUZIK ? "muzik" : "games"; break;
-            default: break;
-            }
-            printf("SHZ-SHELL UI menu epoch=%u open=1 foreground=%d focus=%d sel=%d kind=%s gen=%u\n", g_menu_epoch, fg, focus, g_sel, kn, gen);
-        }
-    }
+    PaintSearch(dc, c.right);
+
+    saved = SaveDC(dc);
+    if (saved) IntersectClipRect(dc, 0, g_body_top, c.right, g_body_end);
+    for (i = 0; i < g_nrows - 1; ++i) PaintRow(dc, i);
+    if (saved) RestoreDC(dc, saved);
+
+    r = c; r.top = g_body_end;                                       /* bottom bar */
+    ShzFill(dc, &r, ShzTint(TC(th->start_bg_bottom), TC(th->menu_text), 4));
+    r.bottom = r.top + 1; ShzFill(dc, &r, TC(th->menu_separator));
+    icon.left = PAD + ShzPx(4); icon.top = g_body_end + (BAR_H - ShzPx(30)) / 2;
+    icon.right = icon.left + ShzPx(30); icon.bottom = icon.top + ShzPx(30);
+    ShzDrawIcon(dc, &icon, SHZ_ICON_DROP, TC(th->border_focus));
+    r.left = icon.right + ShzPx(10); r.right = g_rows[g_nrows - 1].r.left - ShzPx(8);
+    r.top = g_body_end; r.bottom = c.bottom;
+    SetTextColor(dc, TC(th->menu_text));
+    ShzDrawText(dc, L"ShizukuOS", &r, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+    PaintRow(dc, g_nrows - 1);
+    ShzGfxOutline(dc, &c, ShzPx(th->window_corner_radius) * 3 / 2, TC(th->start_frame), 255);
+    ShzBackEnd(&back);
+    if (EndPaint(hwnd, &ps) && g_shell.start_open) Marker(hwnd, gen);
 }
 
 static int HitRow(int x, int y)
 {
-    int i; RECT r;
-    for (i = 0; i < g_nrows; ++i) { if (i<g_nrows-2 && (y<HDR_H || y>=g_body_end)) continue; RowRect(i, &r); if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return i; }
+    POINT p = { x, y };
+    int i;
+    for (i = 0; i < g_nrows; ++i) {
+        if (i < g_nrows - 1 && (y < g_body_top || y >= g_body_end)) continue;
+        if (Selectable(i) && PtInRect(&g_rows[i].r, p)) return i;
+    }
     return -1;
+}
+
+static void Type(WCHAR ch)
+{
+    if (ch == VK_BACK) {
+        if (!g_qlen) return;
+        --g_qlen;
+        if (g_qlen && g_query[g_qlen] >= 0xDC00 && g_query[g_qlen] <= 0xDFFF) --g_qlen;
+    } else {
+        if (ch < 32 || ch == 127 || (ch == L' ' && !g_qlen) || g_qlen + 1 >= QUERY_CAP) return;
+        g_query[g_qlen++] = ch;
+    }
+    g_query[g_qlen] = 0;
+    QueryChanged();
 }
 
 static LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -252,23 +348,27 @@ static LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_ERASEBKGND: return 1;
     case WM_MOUSEMOVE: {
         int i = HitRow((short)LOWORD(lp), (short)HIWORD(lp));
-        if (Selectable(i) && i != g_sel) { g_sel = i; InvalidateRect(hwnd, NULL, FALSE); }
+        if (i >= 0 && i != g_sel) { g_sel = i; InvalidateRect(hwnd, NULL, FALSE); }
         return 0; }
     case WM_MOUSEWHEEL:
-        g_menu_scroll += (short)HIWORD(wp)>0 ? -ROW_H*2 : ROW_H*2;
-        LayoutRows(); InvalidateRect(hwnd,NULL,FALSE); return 0;
+        g_scroll += (short)HIWORD(wp) > 0 ? -ROW_H * 2 : ROW_H * 2;
+        BuildRows(); InvalidateRect(hwnd, NULL, FALSE); return 0;
     case WM_LBUTTONUP: Activate(HitRow((short)LOWORD(lp), (short)HIWORD(lp))); return 0;
+    case WM_CHAR: if (wp != VK_RETURN && wp != VK_ESCAPE && wp != VK_TAB) Type((WCHAR)wp); return 0;
     case WM_KEYDOWN: case WM_SYSKEYDOWN:
         switch (wp) {
-        case VK_ESCAPE: ShzStartMenuClose(); return 0;
+        case VK_ESCAPE:
+            if (g_qlen) { g_qlen = 0; g_query[0] = 0; QueryChanged(); }
+            else ShzStartMenuClose();
+            return 0;
         case VK_LWIN: case VK_RWIN: ShzStartMenuClose(); return 0;
         case VK_UP: Step(-1); InvalidateRect(hwnd, NULL, FALSE); return 0;
         case VK_DOWN: Step(1); InvalidateRect(hwnd, NULL, FALSE); return 0;
+        case VK_TAB: Step(GetKeyState(VK_SHIFT) < 0 ? -1 : 1); InvalidateRect(hwnd, NULL, FALSE); return 0;
         case VK_LEFT: StepColumn(-1); InvalidateRect(hwnd, NULL, FALSE); return 0;
         case VK_RIGHT: StepColumn(1); InvalidateRect(hwnd, NULL, FALSE); return 0;
         case VK_RETURN: Activate(g_sel); return 0;
         }
-        if (ShzGlobalKey((UINT)wp)) return 0;
         break;
     case WM_ACTIVATE:
         if (LOWORD(wp) == WA_INACTIVE && g_shell.start_open) ShzStartMenuClose();   /* click-away dismiss */
@@ -300,33 +400,26 @@ void ShzStartMenuClose(void)
     if (!g_shell.start_open) return;
     g_shell.start_open = FALSE;
     g_shell.start_closed_tick = GetTickCount();
-    if (g_shell.startmenu) ShowWindow(g_shell.startmenu, SW_HIDE);
+    ShzHideFlyout(g_shell.startmenu, g_previous);
     ShzTaskbarInvalidate();
 }
 
 void ShzStartMenuToggle(void)
 {
-    RECT sr, tr;
-    int h, x, y;
     if (g_shell.start_open) { ShzStartMenuClose(); return; }
+    ShzPopupClose();
+    ShzCalendarClose();
+    g_qlen = 0; g_query[0] = 0; g_scroll = 0;
     BuildRows();
-    h = g_menu_h + 2;   /* same rectangles as painting/hit-testing */
-    ShzTaskbarGetStartRect(&sr);
-    GetWindowRect(g_shell.tray, &tr);
-    x = tr.left + sr.left;
-    if (x + MENU_W + 2 > GetSystemMetrics(SM_CXSCREEN)) x = GetSystemMetrics(SM_CXSCREEN) - MENU_W - 2;
-    if (x < 0) x = 0;
-    y = tr.top - h;                                    /* above the taskbar (bottom edge); ReactOS picks edge by tray position */
-    if (y < 0) y = 0;
+    SelectFirst();
     if (!g_shell.startmenu) {
         g_shell.startmenu = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, SHZ_CLASS_START, ShzStr(IDS_START),
-                                            WS_POPUP | WS_BORDER, x, y, MENU_W + 2, h, g_shell.tray, NULL,
+                                            WS_POPUP, 0, 0, g_menu_w, g_menu_h, g_shell.tray, NULL,
                                             g_shell.inst, NULL);
         if (!g_shell.startmenu) { ShzSetStatus(IDS_ERR_WINDOW, GetLastError()); return; }
-    } else {
-        MoveWindow(g_shell.startmenu, x, y, MENU_W + 2, h, TRUE);
     }
-    g_sel = 1; /* First staged app; Up wraps to the final Exit Shell row. */
+    Place();
+    g_previous = GetForegroundWindow();
     if (++g_menu_epoch == 0) g_menu_epoch = 1;
     g_shell.start_open = TRUE;
     ShowWindow(g_shell.startmenu, SW_SHOW);

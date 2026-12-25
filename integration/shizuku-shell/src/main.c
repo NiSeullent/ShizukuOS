@@ -22,11 +22,66 @@
 #include "fileops.h"
 #include "catalog.h"
 #include "firstboot.h"
+#include "popup.h"
+#include "calendar.h"
+#include "winctl.h"
 #include <string.h>
 
 #define SEARCH_HOTKEY 0x5348
 #define EDITOR_HOTKEY 0x5349
 static BOOL search_hotkey, editor_hotkey;
+
+/* Desktop-wide window and launch shortcuts. A registration the system refuses is only missing, never fatal. */
+enum { HK_SHOW_DESKTOP = 0x5360, HK_FILES, HK_RUN, HK_SEARCH, HK_SETTINGS, HK_LEFT, HK_RIGHT, HK_UP, HK_DOWN,
+       HK_SWITCH, HK_SWITCH_BACK, HK_START, HK_LWIN, HK_RWIN };
+static const struct { int id; UINT mods, vk; } shortcuts[] = {
+    { HK_SHOW_DESKTOP, MOD_WIN, L'D' }, { HK_FILES, MOD_WIN, L'E' }, { HK_RUN, MOD_WIN, L'R' },
+    { HK_SEARCH, MOD_WIN, L'S' }, { HK_SETTINGS, MOD_WIN, L'I' },
+    { HK_LEFT, MOD_WIN, VK_LEFT }, { HK_RIGHT, MOD_WIN, VK_RIGHT }, { HK_UP, MOD_WIN, VK_UP }, { HK_DOWN, MOD_WIN, VK_DOWN },
+    { HK_SWITCH, MOD_ALT, VK_TAB }, { HK_SWITCH_BACK, MOD_ALT | MOD_SHIFT, VK_TAB }, { HK_START, MOD_CONTROL, VK_ESCAPE },
+    /* the Windows key alone opens Start from any program; a following Win+key shortcut closes it again first */
+    { HK_LWIN, MOD_WIN, VK_LWIN }, { HK_RWIN, MOD_WIN, VK_RWIN },
+};
+#define NSHORTCUTS (sizeof shortcuts / sizeof shortcuts[0])
+static BOOL shortcut_on[NSHORTCUTS];
+
+static void RegisterShortcuts(void)
+{
+    unsigned i, on = 0;
+    for (i = 0; i < NSHORTCUTS; ++i) {
+        shortcut_on[i] = RegisterHotKey(NULL, shortcuts[i].id, shortcuts[i].mods, shortcuts[i].vk);
+        if (shortcut_on[i]) ++on;
+    }
+    printf("SHZ-SHELL shortcuts registered=%u of=%u\n", on, (unsigned)NSHORTCUTS);
+}
+
+static void UnregisterShortcuts(void)
+{
+    unsigned i;
+    for (i = 0; i < NSHORTCUTS; ++i)
+        if (shortcut_on[i]) { UnregisterHotKey(NULL, shortcuts[i].id); shortcut_on[i] = FALSE; }
+}
+
+static BOOL Shortcut(WPARAM id)
+{
+    if (id == HK_LWIN || id == HK_RWIN) { ShzStartMenuToggle(); return TRUE; }
+    if (id >= HK_SHOW_DESKTOP && id <= HK_DOWN) ShzStartMenuClose();   /* hands activation back before acting */
+    switch (id) {
+    case HK_SHOW_DESKTOP: ShzShowDesktop(); return TRUE;
+    case HK_FILES: ShzCommandInvoke(SHZ_CMD_FILES); return TRUE;
+    case HK_RUN: ShzCommandInvoke(SHZ_CMD_RUN); return TRUE;
+    case HK_SEARCH: ShzCommandInvoke(SHZ_CMD_SEARCH); return TRUE;
+    case HK_SETTINGS: ShzCommandInvoke(SHZ_CMD_SETTINGS); return TRUE;
+    case HK_LEFT: ShzSnapWindow(GetForegroundWindow(), VK_LEFT); return TRUE;
+    case HK_RIGHT: ShzSnapWindow(GetForegroundWindow(), VK_RIGHT); return TRUE;
+    case HK_UP: ShzSnapWindow(GetForegroundWindow(), VK_UP); return TRUE;
+    case HK_DOWN: ShzSnapWindow(GetForegroundWindow(), VK_DOWN); return TRUE;
+    case HK_SWITCH: ShzSwitcherStep(FALSE); return TRUE;
+    case HK_SWITCH_BACK: ShzSwitcherStep(TRUE); return TRUE;
+    case HK_START: ShzStartMenuToggle(); return TRUE;
+    default: return FALSE;
+    }
+}
 
 /* Explicit startup/shutdown cleanup (also reached before ExitProcess in ShzStart): destroys the shell windows;
  * the tray's WM_DESTROY restores the work area and kills its timers, destroying the desktop clears the
@@ -35,6 +90,10 @@ void ShzShellCleanup(void)
 {
     if (search_hotkey) { UnregisterHotKey(NULL,SEARCH_HOTKEY); search_hotkey=FALSE; }
     if (editor_hotkey) { UnregisterHotKey(NULL,EDITOR_HOTKEY); editor_hotkey=FALSE; }
+    UnregisterShortcuts();
+    ShzSwitcherDestroy();
+    ShzPopupDestroy();
+    ShzCalendarDestroy();
     ShzSearchClose();
     ShzEditorCloseAll();
     ShzSoundShutdown();
@@ -79,7 +138,8 @@ int main(int argc, char **argv)
         ShzShellCleanup();return 7;
     }
     if (!ShzDesktopCreate() || !ShzTaskbarCreate() || !ShzStartMenuRegister() || !ShzFilesRegister() || !ShzRunDialogRegister() ||
-        !ShzEditorRegister() || !ShzSearchRegister()) {
+        !ShzEditorRegister() || !ShzSearchRegister() || !ShzPopupRegister() || !ShzCalendarRegister() ||
+        !ShzSwitcherRegister()) {
         /* Report visibly. MessageBoxW is a real user32 export; if it fails nothing more can be done. */
         MessageBoxW(NULL, g_shell.status[0] ? g_shell.status : ShzStr(IDS_ERR_WINDOW), ShzStr(IDS_TASKBAR), MB_OK | MB_ICONERROR);
         ShzShellCleanup();      /* tray, desktop (registration), work area released before ExitProcess */
@@ -91,12 +151,14 @@ int main(int argc, char **argv)
     search_hotkey=RegisterHotKey(NULL,SEARCH_HOTKEY,MOD_CONTROL|MOD_SHIFT|MOD_NOREPEAT,L'P');
     editor_hotkey=RegisterHotKey(NULL,EDITOR_HOTKEY,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,L'N');
     printf("SHZ-SHELL hotkeys search=%u editor=%u\n",search_hotkey?1u:0u,editor_hotkey?1u:0u);
+    RegisterShortcuts();
 
     while ((got = GetMessageW(&msg, NULL, 0, 0)) != 0) {
         if (got < 0) { ShzSetStatus(IDS_ERR_WINDOW, GetLastError()); rc = 4; break; }   /* GetMessage error (-1) is not a message */
         if (msg.message==WM_HOTKEY) {
             if (msg.wParam==SEARCH_HOTKEY) { ShzCommandInvoke(SHZ_CMD_SEARCH); continue; }
             if (msg.wParam==EDITOR_HOTKEY) { ShzCommandInvoke(SHZ_CMD_TEXT); continue; }
+            if (Shortcut(msg.wParam)) continue;
         }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);

@@ -360,7 +360,8 @@ void ShzThemeSetWallpaperReady(uint32_t generation) { g_wp_gen = generation; }
 uint32_t ShzThemeSupportedMask(void)
 {
     return (g_wp_gen && g_wp_gen == g_state.generation ? SHZ_CAP_WALLPAPER_IMAGE : 0) | SHZ_CAP_PALETTE | SHZ_CAP_METRICS | SHZ_CAP_GRADIENT | SHZ_CAP_SOLID_WALLPAPER |
-           SHZ_CAP_SYSTEM_CURSOR | SHZ_CAP_VECTOR_ICONS | (g_font_ready ? SHZ_CAP_NOTO_RENDER : 0);
+           SHZ_CAP_SYSTEM_CURSOR | SHZ_CAP_VECTOR_ICONS | SHZ_CAP_CORNER_RADIUS |
+           (g_font_ready ? SHZ_CAP_NOTO_RENDER : 0);
 }
 
 uint32_t ShzThemeRequestedMask(const SHZ_THEME *t)
