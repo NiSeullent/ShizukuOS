@@ -32,6 +32,7 @@
 #endif
 #include "../../drivers/common/shz_bringup.h"
 #include "../../drivers/common/shz_catalog.h"
+#include "nic_ids.h"
 
 /* ================================================================ pure parser */
 enum { K_PACKAGE = 1, K_KIND = 2, K_MATCH = 4, K_SERVICE = 8, K_IMAGE = 16, K_IMAGESHA = 32, K_START = 64, K_PATH = 128,
@@ -215,6 +216,9 @@ uint32_t shz_catalog_builtin_driver(const shz_cat_match_t *m)
         if (m->vendor == 0x1234 && m->device_lo == 0x1111) return SHZ_BRINGUP_DRV_GFX_BOCHS;    /* gfx_fb.c */
         if (m->vendor == 0x1af4 && m->device_lo == 0x1050) return SHZ_BRINGUP_DRV_GFX_VIRTIO;   /* gfx_virtio.c */
         if (m->vendor == 0x10ec && m->device_lo == 0x8139) return SHZ_BRINGUP_DRV_NET_RTL8139;  /* net_rtl8139.c */
+        if (nic_e1000_family_of(m->vendor, m->device_lo)) return SHZ_BRINGUP_DRV_NET_E1000;     /* nic_e1000.c */
+        if (nic_is_rtl8168(m->vendor, m->device_lo)) return SHZ_BRINGUP_DRV_NET_RTL8168;        /* nic_rtl8168.c */
+        if (nic_is_virtio_net(m->vendor, m->device_lo)) return SHZ_BRINGUP_DRV_NET_VIRTIO;      /* nic_virtio.c */
         return SHZ_BRINGUP_DRV_NONE;
     }
     if (m->type != SHZ_CAT_MATCH_CLASS) return SHZ_BRINGUP_DRV_NONE;

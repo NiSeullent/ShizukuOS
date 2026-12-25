@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * winhttp.dll: handle typing and lifetime, timeouts/options, URL cracking and creation (RFC 3986 http/https, MSDN
  * WinHttpCrackUrl rules), the proxy answers of a machine without proxy configuration or auto-detection, the
- * asynchronous proxy resolver completing through the status callback, RFC 1123 dates, and the explicit failure of the
- * request engine that does not exist. Expected codes are the documented WinHTTP ones. */
+ * asynchronous proxy resolver completing through the status callback, RFC 1123 dates, request-state errors and one
+ * exchange over the loopback interface (the full transfer tests are t_http.c). Expected codes are the documented WinHTTP
+ * ones. */
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
 #include <windows.h>
 #include <winhttp.h>
 #include "u_check.h"
@@ -16,6 +18,23 @@ static void CALLBACK cb(HINTERNET h, DWORD_PTR ctx, DWORD status, LPVOID info, D
         g_err = (LONG)((WINHTTP_ASYNC_RESULT *)info)->dwError;
         g_done = 1;
     }
+}
+
+/* accepts one connection, reads the request head, answers with a fixed 5 byte body */
+static DWORD WINAPI serve_one(void *arg)
+{
+    static const char reply[] = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
+    SOCKET s = accept((SOCKET)arg, 0, 0);
+    char head[1024];
+    int got = 0, n;
+    if (s == INVALID_SOCKET) return 1;
+    while (got < (int)sizeof head && (n = recv(s, head + got, (int)sizeof head - got, 0)) > 0) {
+        got += n;
+        if (got >= 4 && !memcmp(head + got - 4, "\r\n\r\n", 4)) break;
+    }
+    send(s, reply, (int)sizeof reply - 1, 0);
+    closesocket(s);
+    return 0;
 }
 
 int main(void)
@@ -98,12 +117,42 @@ int main(void)
             U_CHECK("with nothing to detect the result is one direct entry (fProxy FALSE), freed by WinHttpFreeProxyResult", g_done && WinHttpGetProxyResult(res, &pr) == 0 && pr.cEntries == 1 && !pr.pEntries[0].fProxy && (WinHttpFreeProxyResult(&pr), pr.cEntries == 0 && pr.pEntries == 0));
         }
     }
-    /* ---- requests: no engine ---- */
+    /* ---- requests: state errors, a refused connection, one exchange over the loopback interface ---- */
     {
-        DWORD n = 5;
+        DWORD n = 5, status = 0, size = sizeof status, total = 0;
+        char body[16];
+        HINTERNET c2, r2;
+        struct sockaddr_in a;
+        int alen = sizeof a;
+        SOCKET listener;
+        HANDLE thread = 0;
+        WSADATA wsa;
         U_CHECK("WinHttpAddRequestHeaders accepts a header with ADD; a bad flag word is ERROR_INVALID_PARAMETER", WinHttpAddRequestHeaders(r, L"X-A: 1", (DWORD)-1L, WINHTTP_ADDREQ_FLAG_ADD) && !WinHttpAddRequestHeaders(r, L"X-A: 1", (DWORD)-1L, 0) && GetLastError() == ERROR_INVALID_PARAMETER);
-        U_CHECK("WinHttpSendRequest fails with ERROR_NOT_SUPPORTED (no HTTP engine); on a session handle it is a wrong-type error", !WinHttpSendRequest(r, 0, 0, 0, 0, 0, 0) && GetLastError() == ERROR_NOT_SUPPORTED && !WinHttpSendRequest(s, 0, 0, 0, 0, 0, 0) && GetLastError() == ERROR_WINHTTP_INCORRECT_HANDLE_TYPE);
-        U_CHECK("ReceiveResponse / ReadData / QueryDataAvailable fail with ERROR_NOT_SUPPORTED and report 0 bytes", !WinHttpReceiveResponse(r, 0) && GetLastError() == ERROR_NOT_SUPPORTED && !WinHttpReadData(r, &n, 4, &n) && n == 0 && GetLastError() == ERROR_NOT_SUPPORTED && !WinHttpQueryDataAvailable(r, &n) && GetLastError() == ERROR_NOT_SUPPORTED);
+        U_CHECK("WinHttpSendRequest on a session handle is a wrong-type error", !WinHttpSendRequest(s, 0, 0, 0, 0, 0, 0) && GetLastError() == ERROR_WINHTTP_INCORRECT_HANDLE_TYPE);
+        U_CHECK("ReceiveResponse / ReadData / QueryDataAvailable before SendRequest are ERROR_WINHTTP_INCORRECT_HANDLE_STATE with 0 bytes", !WinHttpReceiveResponse(r, 0) && GetLastError() == ERROR_WINHTTP_INCORRECT_HANDLE_STATE && !WinHttpReadData(r, body, 4, &n) && n == 0 && GetLastError() == ERROR_WINHTTP_INCORRECT_HANDLE_STATE && !WinHttpQueryDataAvailable(r, &n) && GetLastError() == ERROR_WINHTTP_INCORRECT_HANDLE_STATE);
+        c2 = WinHttpConnect(s, L"127.0.0.1", 1, 0);
+        r2 = WinHttpOpenRequest(c2, L"GET", L"/", 0, 0, 0, 0);
+        U_CHECK("SendRequest to a port nobody listens on is ERROR_WINHTTP_CANNOT_CONNECT", r2 && !WinHttpSendRequest(r2, 0, 0, 0, 0, 0, 0) && GetLastError() == ERROR_WINHTTP_CANNOT_CONNECT);
+        WinHttpCloseHandle(r2);
+        WinHttpCloseHandle(c2);
+
+        WSAStartup(MAKEWORD(2, 2), &wsa);
+        memset(&a, 0, sizeof a);
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        listener = socket(AF_INET, SOCK_STREAM, 0);
+        U_CHECK("a loopback listener for the exchange", listener != INVALID_SOCKET && !bind(listener, (struct sockaddr *)&a, sizeof a) && !listen(listener, 1) &&
+                !getsockname(listener, (struct sockaddr *)&a, &alen) && (thread = CreateThread(0, 0, serve_one, (void *)listener, 0, 0)) != 0);
+        c2 = WinHttpConnect(s, L"127.0.0.1", ntohs(a.sin_port), 0);
+        r2 = WinHttpOpenRequest(c2, L"GET", L"/hello", 0, 0, 0, 0);
+        U_CHECK("SendRequest / ReceiveResponse over loopback", thread && WinHttpSendRequest(r2, 0, 0, 0, 0, 0, 0) && WinHttpReceiveResponse(r2, 0));
+        U_CHECK("status 200 as a number", WinHttpQueryHeaders(r2, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, 0, &status, &size, 0) && status == 200);
+        while (total < sizeof body && WinHttpReadData(r2, body + total, sizeof body - total, &n) && n) total += n;
+        U_CHECK("ReadData returns the 5 byte body", total == 5 && !memcmp(body, "hello", 5));
+        WinHttpCloseHandle(r2);
+        WinHttpCloseHandle(c2);
+        if (thread) { WaitForSingleObject(thread, 10000); CloseHandle(thread); }
+        closesocket(listener);
     }
     /* ---- dates ---- */
     {

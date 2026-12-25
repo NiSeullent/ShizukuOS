@@ -1,1 +1,1 @@
-{"description": "Windows HTTP Services"}
+{"description": "Windows HTTP Services", "libs": ["ws2_32"]}

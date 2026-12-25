@@ -80,7 +80,8 @@ enum drvinv_op drvinv_op_for_service(const char *service)
 {
     if (str_eq(service, "ahci_blk") || str_eq(service, "nvme") || str_eq(service, "sdhci")) return DRVINV_OP_STORAGE_READ0;
     if (str_eq(service, "gfx_virtio") || str_eq(service, "gfx_bga") || str_eq(service, "shzgop")) return DRVINV_OP_DISPLAY_MODE;
-    if (str_eq(service, "net_rtl8139")) return DRVINV_OP_NIC_LINK;
+    if (str_eq(service, "net_rtl8139") || str_eq(service, "net_e1000") || str_eq(service, "net_rtl8168") ||
+        str_eq(service, "net_virtio")) return DRVINV_OP_NIC_LINK;
     return DRVINV_OP_NONE;
 }
 
