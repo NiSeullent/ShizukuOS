@@ -238,6 +238,19 @@ static void composition_entry_tests(void)
     subjects[1].integrity=0x2000;
     g_fb.ready=0;
 }
+static void maximised_resize_tests(void)
+{
+    /* user32 fits a maximised window to the work area with SHZ_SWP_KEEPSTATE; losing SHZ_WS_MAXIMIZE there left
+     * no way back to the old size. A plain resize still drops the state. */
+    gwin_t *w=g_win+1;shz_setpos_t p;
+    uint32_t *const surf=w->surf;const uint32_t style=w->style;
+    current=workers;w->surf=gfx_pages_alloc(20*20*4);w->style|=SHZ_WS_MAXIMIZE;
+    memset(&p,0,sizeof p);p.hwnd=w->handle;p.cx=16;p.cy=12;p.flags=SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE|SHZ_SWP_KEEPSTATE;
+    CHECK(!sys_setwindowpos(people,(uintptr_t)&p) && w->w==16 && w->h==12 && (w->style&SHZ_WS_MAXIMIZE));
+    p.cx=p.cy=20;p.flags=SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE;
+    CHECK(!sys_setwindowpos(people,(uintptr_t)&p) && w->w==20 && !(w->style&SHZ_WS_MAXIMIZE));
+    gfx_pages_free(w->surf,20*20*4);w->surf=surf;w->style=style;
+}
 static void cleanup(void)
 {
     unsigned i;for(i=0;i<GFX_MAX_WINDOWS;i++)if(g_win[i].written)gfx_pages_free(g_win[i].written,shz_written_bytes(g_win[i].sw,g_win[i].sh));
@@ -246,7 +259,7 @@ static void cleanup(void)
 }
 int main(void)
 {
-    setup();query_tests();class_tests();message_present_tests();input_tests();lifetime_tests();composition_entry_tests();
+    setup();query_tests();class_tests();message_present_tests();input_tests();lifetime_tests();composition_entry_tests();maximised_resize_tests();
     gfx_pages_free(g_win[0].surf,sizeof back);g_win[0].surf=NULL;cleanup();
     printf("%s: %u actual Kernel64 GUI authorization checks, %u failures; kernel boundaries mocked\n",failures?"FAIL":"PASS",checks,failures);
     return failures?1:0;

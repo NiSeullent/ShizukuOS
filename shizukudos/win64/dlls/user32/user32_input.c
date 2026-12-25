@@ -846,7 +846,7 @@ static LRESULT CALLBACK snap_preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 }
 
 /* A translucent rectangle showing where the window would land. NULL when it cannot be made: snapping still works. */
-static HWND snap_preview(HWND preview, const RECT *r)
+static HWND snap_preview(HWND preview, HWND dragged, const RECT *r)
 {
     WNDCLASSEXW wc;
     if (!preview) {
@@ -855,12 +855,12 @@ static HWND snap_preview(HWND preview, const RECT *r)
         wc.lpfnWndProc = snap_preview_proc;
         wc.lpszClassName = SNAP_CLASS;
         if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return 0;
-        preview = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        preview = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                                   SNAP_CLASS, L"", WS_POPUP, 0, 0, 1, 1, 0, 0, 0, 0);
         if (!preview) return 0;
         SetLayeredWindowAttributes(preview, 0, 64, LWA_ALPHA);
     }
-    SetWindowPos(preview, HWND_TOPMOST, r->left + 8, r->top + 8, r->right - r->left - 16, r->bottom - r->top - 16,
+    SetWindowPos(preview, dragged, r->left + 8,                 /* just under the window being dragged */ r->top + 8, r->right - r->left - 16, r->bottom - r->top - 16,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(preview, 0, TRUE);
     UpdateWindow(preview);
@@ -966,7 +966,7 @@ static void move_size_loop(HWND hwnd, int hit)
                 const int z = snap_zone(hwnd, msg.pt, &snap_rect);
                 if (z != zone) {
                     zone = z;
-                    if (zone) preview = snap_preview(preview, &snap_rect);
+                    if (zone) preview = snap_preview(preview, hwnd, &snap_rect);
                     else if (preview) ShowWindow(preview, SW_HIDE);
                 }
                 OffsetRect(&r, dx, dy);

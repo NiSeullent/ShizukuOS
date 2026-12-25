@@ -1474,7 +1474,7 @@ static int32_t sys_setwindowpos(process_t *cur, uint64_t arg)
             st = win_apply_size(w, nw, nh, &redraw_all);
             if (st) goto done;
             sized = 1;
-            if (w->style & (SHZ_WS_MAXIMIZE | SHZ_WS_MINIMIZE)) w->style &= ~(SHZ_WS_MAXIMIZE | SHZ_WS_MINIMIZE);
+            if (!(p.flags & SHZ_SWP_KEEPSTATE)) w->style &= ~(SHZ_WS_MAXIMIZE | SHZ_WS_MINIMIZE);
         }
     }
     if (sized && (client_w(w) != ocw || client_h(w) != och || (p.flags & SWP_FRAMECHANGED))) resize_invalidate(w, ocw, och, redraw_all || (p.flags & SWP_FRAMECHANGED));

@@ -200,6 +200,8 @@ typedef struct {
 #define SHZ_POS_ZORDER 4u
 #define SHZ_POS_SHOWN 8u
 #define SHZ_POS_HIDDEN 0x10u
+/* private SetWindowPos flag: resizing keeps the maximised/minimised state (user32 fitting a maximised window to the work area) */
+#define SHZ_SWP_KEEPSTATE 0x80000000u
 
 /* NtUserShowWindow */
 typedef struct {
