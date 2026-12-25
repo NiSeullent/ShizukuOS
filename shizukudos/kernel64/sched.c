@@ -39,7 +39,26 @@ static k64_runqueues_t runqueues;
 static unsigned ap_cohort_count;
 static volatile uint32_t ap_cohort_stop;
 static thread_t *ap_cohort_idle[K64_CPU_MAX];
-static struct { thread_t *thread; uint64_t loops,seen,completed_count,completed_cpu_mask; uint32_t hash; } ap_cohort_work[K64_CPU_MAX][2];
+static struct { thread_t *thread; uint64_t loops,seen,completed_count,completed_cpu_mask,locked_ops; uint32_t hash; } ap_cohort_work[K64_CPU_MAX][2];
+/* Admission test of the blocking primitives across CPUs: every cohort worker and
+ * the BSP bump these two counters, one behind a mutex and one behind a binary
+ * semaphore. A lost update or a lost wake-up fails the admission. */
+static kmutex_t smp_test_mutex;
+static ksem_t smp_test_sem;
+static volatile uint64_t smp_test_mutex_count,smp_test_sem_count;
+static void smp_test_locked_increment(void)
+{
+    mutex_lock(&smp_test_mutex);
+    uint64_t v=smp_test_mutex_count;
+    for(unsigned i=0;i<64;i++) __asm__ volatile("pause");
+    smp_test_mutex_count=v+1;
+    mutex_unlock(&smp_test_mutex);
+    sem_wait(&smp_test_sem);
+    v=smp_test_sem_count;
+    for(unsigned i=0;i<64;i++) __asm__ volatile("pause");
+    smp_test_sem_count=v+1;
+    sem_post(&smp_test_sem);
+}
 static uint64_t ap_cohort_boot_rsp[K64_CPU_MAX];
 static shz_ap_work_pool_t *ap_work_pool;       /* pre-INIT allocation; retained until every AP stack is inactive */
 #define AP_WORK_PAGES ((sizeof(shz_ap_work_pool_t)+PAGE_SIZE-1)/PAGE_SIZE)
@@ -285,10 +304,23 @@ static void ready_remove(thread_t *t)
     KASSERT(bsp_scheduler_owner() && k64_rq_remove_locked(&runqueues, t) == 0);
     queue_leave(g);
 }
-static void make_ready(thread_t *t)
+/* An idle AP would only notice new work at its next 1 ms tick: interrupt it.
+ * The BSP has no reschedule handler in this mode and keeps using its tick. */
+static void kick_idle_ap(uint32_t target)
 {
-    queue_guard_t g = queue_enter();
-    KASSERT(bsp_scheduler_owner() && thread_pointer_valid(t));
+#ifdef SHZ_STANDALONE
+    if (target && target < K64_CPU_MAX && target != sched_cpu_identity() &&
+        runqueues.cpu[target].current == runqueues.cpu[target].idle)
+        (void)shz_smp_send_ipi(target, SHZ_SMP_VEC_RESCHEDULE);
+#else
+    (void)target;
+#endif
+}
+
+/* The caller holds the run queue ticket. Any CPU may wake a thread. */
+static void make_ready_locked(thread_t *t)
+{
+    KASSERT(thread_pointer_valid(t));
     if (t->state != TS_READY && t->state != TS_RUNNING) {
         if (t->state == TS_BLOCKED) ++wakeups;
         t->state = TS_READY;
@@ -296,10 +328,19 @@ static void make_ready(thread_t *t)
         t->ready_since = jiffies;
         t->ready_order = ++ready_order;
         /* A wake during handoff cannot publish a still-executing stack. */
-        if (t->on_cpu == K64_CPU_NONE && t != idle_thread)
+        if (t->on_cpu == K64_CPU_NONE && t != idle_thread) {
             KASSERT(k64_rq_enqueue_locked(&runqueues, t, k64_rq_choose_locked(&runqueues, t->cpu_mask),
                                          t->ready_since, t->ready_order) == 0);
+            kick_idle_ap(t->ready_cpu);
+        }
     }
+}
+
+static void make_ready(thread_t *t)
+{
+    KASSERT(bsp_scheduler_owner());
+    queue_guard_t g = queue_enter();
+    make_ready_locked(t);
     queue_leave(g);
 }
 static thread_t *pick_next(uint32_t id, int *aged)
@@ -453,7 +494,9 @@ void sched_tick(void)
     }
 #endif
     cpu->tick_from_user = 0;
-    for (i = 0; !id && i < thread_hi; ++i)
+    for (i = 0; !id && i < thread_hi; ++i) {
+        if (!threads[i].wake_tick || threads[i].wake_tick > jiffies) continue;
+        const queue_guard_t expiry = queue_enter();
         if (!restricted_slot(&threads[i]) && threads[i].state == TS_BLOCKED && threads[i].wake_tick && threads[i].wake_tick <= jiffies) {
             threads[i].wake_tick = 0;
             if (threads[i].wait_sem) {
@@ -467,8 +510,10 @@ void sched_tick(void)
             }
             threads[i].wait_result = threads[i].wait_result ? threads[i].wait_result : 0x102;   /* STATUS_TIMEOUT marker */
             ++timeouts;
-            make_ready(&threads[i]);
+            make_ready_locked(&threads[i]);
         }
+        queue_leave(expiry);
+    }
     if (!id && !general_admission_closed()) sched_check_timeouts(jiffies);
 #ifdef SHZ_STANDALONE
     {   /* IRQL >= DISPATCH_LEVEL (CR8, written by a hosted NT driver through the DDK's inline KfRaiseIrql, or by the
@@ -748,28 +793,42 @@ void thread_sleep_ms(uint64_t ms)
 /* ---------------------------------------------------------------- semaphores / mutexes */
 void sem_init(ksem_t *s, int count) { s->count = count; s->waiters = 0; }
 
+/* Semaphores and mutexes are shared between CPUs: their state and waiter lists
+ * change only under the run queue ticket. A thread that blocks queues itself,
+ * publishes TS_BLOCKED, drops the ticket with interrupts still off and calls
+ * schedule(). A wake from another CPU in that window only marks it READY;
+ * schedule() never publishes a stack that is still executing. */
+static void block_and_unlock(thread_t **waiters, thread_t *self, queue_guard_t g)
+{
+    self->next = 0;
+    if (!*waiters) *waiters = self;
+    else { thread_t *w = *waiters; while (w->next) w = w->next; w->next = self; }
+    self->state = TS_BLOCKED;
+    k64_rq_unlock(&runqueues, g.ticket);
+    schedule(0);
+}
+
 static int sem_wait_common(ksem_t *s, uint64_t ms)
 {
-    KASSERT(bsp_scheduler_owner());
-    uint64_t f = irq_save();
+    /* Only the BSP tick expires timeouts, and only for BSP threads. */
+    KASSERT(!ms || bsp_scheduler_owner());
+    const queue_guard_t g = queue_enter();
     int rc = 0;
     if (s->count > 0) {
         --s->count;
-        irq_restore(f);
+        queue_leave(g);
         return 0;
     }
-    current->next = 0;
-    if (!s->waiters) s->waiters = current;
-    else { thread_t *w = s->waiters; while (w->next) w = w->next; w->next = current; }
-    current->wait_sem = s;
-    current->wake_tick = ms ? deadline_after_ms(ms) : 0;
-    current->wait_result = 0;
-    current->state = TS_BLOCKED;
-    schedule(0);
-    if (ms && current->wait_result == -1)
+    thread_t *self = thread_current();
+    KASSERT(bsp_scheduler_owner() || k64_rq_cohort_safe(self));   /* who may block on an AP */
+    self->wake_tick = ms ? deadline_after_ms(ms) : 0;
+    self->wait_result = 0;
+    self->wait_sem = s;
+    block_and_unlock(&s->waiters, self, g);
+    if (ms && self->wait_result == -1)
         rc = -1;
-    current->wait_result = 0;
-    irq_restore(f);
+    self->wait_result = 0;
+    irq_restore(g.flags);
     return rc;
 }
 
@@ -778,59 +837,52 @@ int sem_wait_timeout(ksem_t *s, uint64_t ms) { return sem_wait_common(s, ms ? ms
 
 void sem_post(ksem_t *s)
 {
-    KASSERT(bsp_scheduler_owner());
-    uint64_t f = irq_save();
+    const queue_guard_t g = queue_enter();
     thread_t *w = s->waiters;
     if (w) {
         s->waiters = w->next;
         w->next = 0;
         w->wait_sem = 0;
         w->wake_tick = 0;
-        make_ready(w);
+        make_ready_locked(w);
     } else {
         ++s->count;
     }
-    irq_restore(f);
+    queue_leave(g);
 }
 
 void mutex_init(kmutex_t *m) { m->locked = 0; m->owner = 0; m->waiters = 0; }
 
 void mutex_lock(kmutex_t *m)
 {
-    KASSERT(bsp_scheduler_owner());
     for (;;) {
-        uint64_t f = irq_save();
+        const queue_guard_t g = queue_enter();
+        thread_t *self = thread_current();
         if (!m->locked) {
             m->locked = 1;
-            m->owner = current;
-            irq_restore(f);
+            m->owner = self;
+            queue_leave(g);
             return;
         }
-        KASSERT(m->owner != current);
-        current->next = 0;
-        if (!m->waiters) m->waiters = current;
-        else { thread_t *w = m->waiters; while (w->next) w = w->next; w->next = current; }
-        current->state = TS_BLOCKED;
-        schedule(0);
-        irq_restore(f);
+        KASSERT(m->owner != self && (bsp_scheduler_owner() || k64_rq_cohort_safe(self)));
+        block_and_unlock(&m->waiters, self, g);
+        irq_restore(g.flags);
     }
 }
-
 void mutex_unlock(kmutex_t *m)
 {
-    KASSERT(bsp_scheduler_owner());
-    uint64_t f = irq_save();
+    const queue_guard_t g = queue_enter();
     thread_t *w;
-    KASSERT(m->locked && m->owner == current);
+    KASSERT(m->locked && m->owner == thread_current());
     m->locked = 0;
     m->owner = 0;
     w = m->waiters;
     if (w) {
         m->waiters = w->next;
         w->next = 0;
-        make_ready(w);
+        make_ready_locked(w);
     }
-    irq_restore(f);
+    queue_leave(g);
 }
 
 static void idle_loop(void *arg)
@@ -922,7 +974,7 @@ static void ap_cohort_worker(void *arg)
 {
     const unsigned slot=(unsigned)(uintptr_t)arg,cpu=slot/2,which=slot%2;
     thread_t *t=ap_cohort_work[cpu][which].thread;
-    uint32_t hash=0x534d5043u^slot;uint64_t loops=0,seen=0;
+    uint32_t hash=0x534d5043u^slot;uint64_t loops=0,seen=0,locked_ops=0;
     const uint64_t until=ticks_now()+300;
     for (;;) {
         /* One interrupts-off snapshot: this thread can be migrated between any
@@ -944,7 +996,9 @@ static void ap_cohort_worker(void *arg)
         seen|=1ull<<owner;
         __atomic_store_n(&ap_cohort_work[cpu][which].seen,seen,__ATOMIC_RELEASE);
         for(unsigned i=0;i<2048;i++) { hash=(hash<<5)|(hash>>27);hash^=0x9e3779b9u;hash+=(uint32_t)loops++; }
+        if(!(loops%(2048*4))) { smp_test_locked_increment();++locked_ops; }
     }
+    ap_cohort_work[cpu][which].locked_ops=locked_ops;
     ap_cohort_work[cpu][which].hash=hash;
     ap_cohort_work[cpu][which].loops=loops;ap_cohort_work[cpu][which].seen=seen;
     thread_exit(loops>=1000 && t->run_ticks>=16 ? 0:-1);
@@ -1095,6 +1149,9 @@ int sched_ap_cohort_finish(void)
         if(ticks_now()>=deadline || ++spins>=100000000u) return -1;
         cohort_poll_wait();
     }
+    mutex_init(&smp_test_mutex);sem_init(&smp_test_sem,1);
+    smp_test_mutex_count=smp_test_sem_count=0;
+    uint64_t bsp_ops=0;
     queue_guard_t g=queue_enter();
     for(unsigned cpu=1;cpu<count;cpu++) {
         for(unsigned i=0;i<2;i++) {
@@ -1125,6 +1182,7 @@ int sched_ap_cohort_finish(void)
         }
         if(done==(count-1)*2 && acks==count-1) break;
         if(ticks_now()>=deadline || ++spins>=100000000u) return -1;
+        smp_test_locked_increment();++bsp_ops;
         cohort_poll_wait();
     }
     int bad=count>2 && !migrated;
@@ -1139,6 +1197,11 @@ int sched_ap_cohort_finish(void)
         }
     }
     if(count>2) bad|=(ap_cohort_work[1][0].seen&6)!=6;
+    uint64_t total=bsp_ops;
+    for(unsigned cpu=1;cpu<count;cpu++) for(unsigned i=0;i<2;i++) total+=ap_cohort_work[cpu][i].locked_ops;
+    const int idle_locks=!smp_test_mutex.locked && !smp_test_mutex.waiters && smp_test_sem.count==1 && !smp_test_sem.waiters;
+    bad|=total<=bsp_ops || smp_test_mutex_count!=total || smp_test_sem_count!=total || !idle_locks;
+    kprintf("SMP-DISPATCH sync: ops=%llu mutex=%llu semaphore=%llu bsp=%llu idle=%u\n",total,smp_test_mutex_count,smp_test_sem_count,bsp_ops,(unsigned)idle_locks);
     __atomic_store_n(&ap_cohort_stop,1,__ATOMIC_RELEASE);
     for(unsigned cpu=1;cpu<count;cpu++) if(shz_smp_send_ipi(cpu,SHZ_SMP_VEC_RESCHEDULE)) return -1;
     while(sched_cpu_online_mask()!=1) {

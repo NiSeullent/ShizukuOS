@@ -4,7 +4,8 @@
 
 ## 현재 상태
 
-- **스케줄러는 BSP 하나에서만 일반 스레드를 돌린다.** `mutex_lock`, `sem_wait`, `sem_post`는 `bsp_scheduler_owner()`를 `KASSERT`한다. AP에서 부르면 조용히 깨지지 않고 멈춘다.
+- **일반 스레드는 아직 BSP에서만 돈다.** AP는 SMP 시험 스레드(`ap_kernel_cohort`)만 돌린다.
+- **`ksem_t`와 `kmutex_t`는 코어 사이에서 안전하다.** 상태와 대기 목록은 실행 큐 ticket lock 아래에서만 바꾼다. 시간 제한이 있는 대기(`sem_wait_timeout`)는 만료를 BSP tick이 처리하므로 BSP 스레드만 쓸 수 있고, AP에서 부르면 `KASSERT`로 멈춘다. 4코어 시험(`shz.smp=dispatch`)의 `SMP-DISPATCH sync` 줄이 두 잠금의 동시 접근을 확인한다.
 - **SMP에서 안전한 잠금은 두 곳이다.** 페이지·힙 할당자(`mem_lock.h`의 `shz_mem_lock_t`)와 실행 큐(`sched_cpu.h`의 ticket lock). 둘 다 `kcommon/pma_sync.h`의 ticket lock을 쓴다.
 - **나머지는 인터럽트 차단(`irq_save`)을 잠금으로 쓴다.** 44개 파일에 약 400곳이다. 한 코어에서만 상호 배제가 된다.
 
@@ -43,7 +44,7 @@
 
 AP가 일반 스레드를 받기 전에 필요한 것부터다.
 
-1. per-CPU `current`와 idle 스레드, 그리고 `mutex`·`sem`의 SMP 구현.
+1. (완료) per-CPU `current`와 idle 스레드, 그리고 `mutex`·`sem`의 SMP 구현.
 2. 주소 공간 잠금(`vad.c`, `copy_from_user`·`copy_to_user`)과 TLB shootdown 연결.
 3. 객체 관리자(`objects.c`)와 IPC(`ipc_*.c`, `npfs.c`).
 4. 프로세스 생성·종료(`proc.c`, `ldr.c`).
