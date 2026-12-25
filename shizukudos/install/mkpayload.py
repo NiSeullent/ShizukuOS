@@ -211,19 +211,24 @@ def load_win64_build():
     return mod
 
 
-def ensure_inputs(build):
+def ensure_inputs(build, without_dos=False):
     for key, script in BUILDERS:
+        if without_dos and key == "dos16":
+            continue
+        if without_dos and key == "loader":
+            script = [*script, "--loader-only"]
         path = INPUTS[key]
         present = (path / "WIN64.IMG").exists() if key == "win64" else path.exists()
         if not present and build:
             print(f"== building {key}: {' '.join(script)}", flush=True)
-            subprocess.run([sys.executable, str(SHZ / script[0])], check=True, timeout=3600)
-    missing = [k for k in INPUTS if k != "csmwrap" and not ((INPUTS[k] / "WIN64.IMG") if k == "win64" else INPUTS[k]).exists()]
+            subprocess.run([sys.executable, str(SHZ / script[0]), *script[1:]], check=True, timeout=3600)
+    optional = ("csmwrap", "dos16") if without_dos else ("csmwrap",)
+    missing = [k for k in INPUTS if k not in optional and not ((INPUTS[k] / "WIN64.IMG") if k == "win64" else INPUTS[k]).exists()]
     if missing:
         raise SystemExit("missing inputs: " + ", ".join(f"{k} ({INPUTS[k]})" for k in missing) + "; run with --build")
 
 
-def select_inputs_root(root, out, build):
+def select_inputs_root(root, out, build, without_dos=False):
     """Rebinds INPUTS to a build-layout tree other than build/shizukudos and fails early on an incoherent one. Inputs
     are only read: the output must be disjoint from every input so nothing is overwritten or rmtree'd."""
     global INPUTS
@@ -237,11 +242,12 @@ def select_inputs_root(root, out, build):
         if out == path or out in path.parents or path in out.parents:
             raise SystemExit(f"--out {out} overlaps input {key} ({path}); inputs and output must be separate")
     INPUTS = layout
-    check_inputs()
+    check_inputs(without_dos)
 
 
-def check_inputs():
-    missing = [f"{k} ({v})" for k, v in INPUTS.items() if k not in ("csmwrap", "win64") and not v.is_file()]
+def check_inputs(without_dos=False):
+    optional = ("csmwrap", "win64", "dos16") if without_dos else ("csmwrap", "win64")
+    missing = [f"{k} ({v})" for k, v in INPUTS.items() if k not in optional and not v.is_file()]
     missing += [f"win64/{n}" for n in WIN64_FILES if not (INPUTS["win64"] / n).is_file()]
     if missing:
         raise SystemExit("missing inputs: " + ", ".join(missing))
@@ -375,7 +381,7 @@ SYSLINUX_CFG = (
 ).encode("ascii")
 
 
-def syslinux_members(desktop=False, native_shell=False):
+def syslinux_members(desktop=False, native_shell=False, without_dos=False):
     """Files of the pinned syslinux that go into \\syslinux on the ESP (ldlinux.sys/.c32 come from the installer)."""
     up = shzlib.ensure_deb_upstream("syslinux")
     root = up["root"]
@@ -383,6 +389,8 @@ def syslinux_members(desktop=False, native_shell=False):
                for name in SYSLINUX_MODULES]
     members.append(("syslinux/memdisk", (root / "usr/lib/syslinux/memdisk").read_bytes()))
     cfg = SYSLINUX_CFG
+    if without_dos:
+        cfg = cfg[:cfg.index(b"LABEL dos16\r\n")]          # no DISK.IMG on the ESP: offer no entry that needs it
     if desktop or native_shell:
         cfg = cfg.replace(b"MENU LABEL ^ShizukuDOS Kernel64 component diagnostics",
                           b"MENU LABEL ^Start ShizukuOS native shell" if native_shell else
@@ -539,6 +547,9 @@ def main():
     ap.add_argument("--native-shell", action="store_true",
                     help="install the pinned ReactOS-derived ShizukuOS native shell runtime, including Korean bitmap "
                          "font and licenses, and start it on BIOS/UEFI; requires stage_runtime.py output as win64 inputs")
+    ap.add_argument("--without-dos", action="store_true",
+                    help="leave ShizukuDOS out: no \\SHZDOS\\DISK.IMG on the ESP, so the installed disk boots Kernel64 only "
+                         "(the BOOT.INI default); for builds without the pinned Open Watcom snapshot dos16/build.py needs")
     ap.add_argument("--inputs-root", type=Path, default=None,
                     help=f"read the build-layout inputs (supervisor/, kernel64s/, kernel64/, kernel32/, dos16/, win64/, optional "
                          f"csm/) from this tree instead of {BUILD}; read only, incompatible with --build")
@@ -552,10 +563,12 @@ def main():
         if not shutil.which(tool):
             raise SystemExit(f"required tool missing: {tool}")
     if args.inputs_root is not None and args.inputs_root.resolve() != BUILD.resolve():
-        select_inputs_root(args.inputs_root, OUT, args.build)
+        select_inputs_root(args.inputs_root, OUT, args.build, args.without_dos)
     else:
-        ensure_inputs(args.build)
-        select_inputs_root(BUILD, OUT, False)
+        ensure_inputs(args.build, args.without_dos)
+        select_inputs_root(BUILD, OUT, False, args.without_dos)
+    if args.without_dos:
+        INPUTS.pop("dos16", None)
     pinned = pinned_input_hashes()
     OUT.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(PAYLOAD, ignore_errors=True)
@@ -577,7 +590,7 @@ def main():
         esp_members.append(("EFI/SHIZUKU/CSMWRAP.EFI", INPUTS["csmwrap"].read_bytes()))
     esp_members += [("SHZDOS/KERNEL64S.BIN", INPUTS["kernel64s"].read_bytes()),
                     ("SHZDOS/WIN64.IMG", runtime_img),
-                    ("SHZDOS/DISK.IMG", INPUTS["dos16"].read_bytes()),
+                    *([] if args.without_dos else [("SHZDOS/DISK.IMG", INPUTS["dos16"].read_bytes())]),
                     ("SHZDOS/KERNEL32.BIN", INPUTS["kernel32"].read_bytes()),
                     ("SHZDOS/KERNEL64.BIN", INPUTS["kernel64"].read_bytes()),
                     ("SHZDOS/K64STUB.ELF", INPUTS["stub"].read_bytes())]
@@ -588,7 +601,7 @@ def main():
     esp_members.append(("SHZDOS/SHZBOOT.MAN", boot_man))
     bios_boot = not args.no_bios_boot
     if bios_boot:
-        sysl_members, installer = syslinux_members(args.desktop, args.native_shell)
+        sysl_members, installer = syslinux_members(args.desktop, args.native_shell, args.without_dos)
         esp_members += sysl_members
     esp = build_esp(esp_members, args.esp_mib)
     if bios_boot:

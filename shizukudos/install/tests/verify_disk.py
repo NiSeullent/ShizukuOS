@@ -32,6 +32,7 @@ SS = 512
 class Report:
     def __init__(self):
         self.rows = []
+        self.parts = []             # stays empty when verification stops before a partition table is read
 
     def check(self, name, ok, detail=""):
         self.rows.append({"check": name, "status": "PASS" if ok else "FAIL", "detail": str(detail)[:600]})
