@@ -5,7 +5,7 @@
  * (tests/run_k64_storage.py; one card per controller).
  *
  * Host bring-up: software reset (all), capabilities (base clock, voltages, ADMA2/SDMA, version), bus power at the
- * highest supported voltage, SD clock at <= 400 kHz for identification, every normal/error status enabled (signals off:
+ * highest supported voltage (with the card's off and ramp-up times), SD clock at <= 400 kHz for identification, every normal/error status enabled (signals off:
  * completion is polled, see below), data timeout at its maximum.
  *
  * Card identification (Physical Layer Simplified Spec 2.00 / JEDEC eMMC 4.x):
@@ -130,6 +130,12 @@ static inline uint64_t now_us(void) { return mock_now_us(); }
 static void relax(void) { mock_relax(); }
 #endif
 
+static void delay_us(uint32_t us)
+{
+    const uint64_t t0 = now_us();
+    while (now_us() - t0 < us) relax();
+}
+
 static int wait_clear(sd_host_t *h, unsigned reg, uint32_t mask, uint32_t ms)
 {
     const uint64_t t0 = now_us();
@@ -175,6 +181,7 @@ static int set_clock(sd_host_t *h, uint32_t khz)
     }
     wr16(h, R_CLKCTL, (uint16_t)(v | 4));               /* SD clock enable */
     h->clock_khz = h->base_khz / div;
+    delay_us(1000);                                     /* at least 74 clocks before the first command */
     return SD_OK;
 }
 
@@ -589,8 +596,10 @@ static int host_init(sd_host_t *h)
     h->timeout_ms = 2000;
     if (!(rd32(h, R_PRNSTS) & PS_CARD_IN)) { kprintf("K64 sdhci%u: no card in the slot\n", h->idx); return -1; }
     volt = (h->caps & (1u << 24)) ? 0x0e : (h->caps & (1u << 25)) ? 0x0c : 0x0a;   /* 3.3 V, 3.0 V, 1.8 V */
+    delay_us(10000);                                    /* the reset cut bus power: let the card see it go */
     wr8(h, R_PWRCTL, (uint8_t)volt);
     wr8(h, R_PWRCTL, (uint8_t)(volt | 1));
+    delay_us(10000);                                    /* voltage ramp */
     wr16(h, R_NORINTEN, 0x01ff & ~0x0100);              /* every status except card interrupt */
     wr16(h, R_ERRINTEN, 0x03ff);
     wr16(h, R_NORSIGEN, 0);                             /* completion is polled (see header) */

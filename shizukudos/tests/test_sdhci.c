@@ -155,6 +155,7 @@ typedef struct {
     uint8_t fifo[4096];
     unsigned fifo_pos;
     int inject_crc;                                     /* fail this many upcoming data transfers with a data CRC error */
+    uint64_t power_on;                                  /* when bus power came up (0: off) */
     unsigned adma_descs, adma_xfers, pio_blocks;
     uint64_t now;
 } hc_t;
@@ -369,8 +370,15 @@ static void do_command(void)
     const uint16_t cmd = r16(0x0e), tm = r16(0x0c);
     const unsigned idx = cmd >> 8, type = cmd & 3;
     uint32_t resp[4] = { 0, 0, 0, 0 };
-    const int n = card_cmd(hc.card, idx, r32(0x08), resp);
+    int n;
     cur_idx = idx;
+    /* A card needs about a millisecond after bus power before it listens (SD Physical Layer 6.4). */
+    if (!hc.power_on || hc.now - hc.power_on < 1000) {
+        if (type) raise_err(1);
+        raise_ni(NI_CMD);
+        return;
+    }
+    n = card_cmd(hc.card, idx, r32(0x08), resp);
     if (type && !n) { raise_err(1); raise_ni(NI_CMD); return; }                  /* command timeout */
     if (n == 16) {                                      /* store bits 127:8 */
         w32(0x10, (resp[0] >> 8) | (resp[1] << 24)); w32(0x14, (resp[1] >> 8) | (resp[2] << 24));
@@ -445,6 +453,7 @@ void mock_write(volatile uint8_t *regs, unsigned off, uint32_t v, unsigned size)
             memcpy(caps, hc.r + 0x40, 8);
             memset(hc.r, 0, 0xfc);
             memcpy(hc.r + 0x40, caps, 8);
+            hc.power_on = 0;                            /* reset removes bus power */
         }
         if (v & 4) hc.active = 0;
         if (v & 2) w16(0x30, r16(0x30) & ~NI_CMD);
@@ -452,6 +461,7 @@ void mock_write(volatile uint8_t *regs, unsigned off, uint32_t v, unsigned size)
         return;
     }
     for (i = 0; i < size; ++i) hc.r[off + i] = (uint8_t)(v >> (8 * i));
+    if (off == 0x29 && size == 1) hc.power_on = (v & 1) ? (hc.power_on ? hc.power_on : hc.now) : 0;
     if (off == 0x2c && size == 2 && (v & 1)) hc.r[0x2c] |= 2;                    /* internal clock stable */
     if ((off == 0x0e && size == 2) || (off == 0x0c && size == 4)) do_command();   /* the command register's upper byte */
 }
