@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Publishes site/ to the project's nginx origin over SSH. Run by hand from the Actions tab.
+# Needs these repository secrets (Settings > Secrets and variables > Actions):
+#   DEPLOY_SSH_HOST         origin server address as reachable over SSH (not the Cloudflare-proxied name)
+#   DEPLOY_SSH_USER         account that can write /srv/m98 and use passwordless sudo for nginx
+#   DEPLOY_SSH_KEY          private key for that account
+#   DEPLOY_SSH_KNOWN_HOSTS  the server's host key line (ssh-keyscan output, checked by the owner)
+# It never touches another vhost. The m98 vhost is added only if it is missing and removed again if nginx -t fails.
+name: Deploy m98 site
+
+'on':
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-m98
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Publish to m98.just-is-quote.my
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      HOST: ${{ secrets.DEPLOY_SSH_HOST }}
+      LOGIN: ${{ secrets.DEPLOY_SSH_USER }}
+      KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+    steps:
+      - name: Check that the server secrets exist
+        run: |
+          for name in HOST LOGIN KEY KNOWN_HOSTS; do
+            [ -n "${!name}" ] || { echo "::error::repository secret for $name is not set (see this workflow's header)"; exit 1; }
+          done
+      - name: Check out the revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Publish
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          remote=(ssh -i ~/.ssh/deploy -o BatchMode=yes -o StrictHostKeyChecking=yes "$LOGIN@$HOST")
+          work="/tmp/shizukuos-deploy-$GITHUB_SHA"
+          git archive HEAD | "${remote[@]}" "rm -rf '$work' && mkdir -p '$work' && tar -x -C '$work'"
+          "${remote[@]}" "bash -s -- '$work'" <<'REMOTE'
+          set -euo pipefail
+          work=$1
+          vhost=/srv/conf.d/nginx/conf.d/m98.just-is-quote.my.conf
+          if [ ! -e "$vhost" ]; then
+            sudo -n install -d -o "$(id -un)" /srv/m98 /srv/m98/nginx
+            install -m 644 "$work/site/deploy/m98-locations.conf" /srv/m98/nginx/locations.conf
+            sudo -n install -m 644 "$work/site/deploy/m98.just-is-quote.my.conf" "$vhost"
+            sudo -n nginx -t || { sudo -n rm -f "$vhost"; exit 1; }
+            sudo -n nginx -s reload
+          fi
+          cd "$work" && python3 site/deploy/publish_static.py
+          rm -rf "$work"
+          REMOTE
+      - name: Check the public address
+        run: |
+          for path in / /downloads.html /en/; do
+            curl -fsS -o /dev/null -w "%{http_code} https://m98.just-is-quote.my$path\n" "https://m98.just-is-quote.my$path"
+          done
