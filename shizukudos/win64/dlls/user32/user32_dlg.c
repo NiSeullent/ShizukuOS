@@ -55,22 +55,47 @@ static UINT btn_type(HWND h) { return (UINT)GetWindowLongW(h, GWL_STYLE) & BS_TY
 static LONG_PTR btn_state(HWND h) { return GetWindowLongPtrW(h, BTN_STATE); }
 static void btn_set_state(HWND h, LONG_PTR s) { SetWindowLongPtrW(h, BTN_STATE, s); InvalidateRect(h, 0, TRUE); }
 
-static void btn_text(HWND h, HDC dc, RECT *r, UINT fmt, int disabled)
+static void btn_text_color(HWND h, HDC dc, RECT *r, UINT fmt, COLORREF color)
 {
     WCHAR t[256];
     const int n = GetWindowTextW(h, t, 256);
     if (n <= 0) return;
     SetBkMode(dc, TRANSPARENT);
-    if (disabled) {                                                     /* etched grey text, as the classic look draws it */
-        RECT o = *r;
-        OffsetRect(&o, 1, 1);
-        SetTextColor(dc, GetSysColor(COLOR_3DHIGHLIGHT));
-        DrawTextW(dc, t, n, &o, fmt);
-        SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
-    } else {
-        SetTextColor(dc, GetSysColor(COLOR_BTNTEXT));
-    }
+    SetTextColor(dc, color);
     DrawTextW(dc, t, n, r, fmt);
+}
+
+static void btn_text(HWND h, HDC dc, RECT *r, UINT fmt, int disabled)
+{
+    btn_text_color(h, dc, r, fmt, GetSysColor(disabled ? COLOR_GRAYTEXT : COLOR_BTNTEXT));
+}
+
+static void fill_color(HDC dc, const RECT *r, COLORREF c)
+{
+    HBRUSH b = CreateSolidBrush(c);
+    if (!b) return;
+    FillRect(dc, r, b);
+    DeleteObject(b);
+}
+
+/* Flat push button: a solid face inside a 1 px outline whose corner pixels are left to the parent's colour. The default
+ * button is filled with the accent colour. */
+static void flat_push(HDC dc, const RECT *rc, int def, int pushed, int disabled)
+{
+    const COLORREF face = disabled ? GetSysColor(COLOR_3DLIGHT)
+                          : def ? (pushed ? RGB(0, 80, 170) : GetSysColor(COLOR_HIGHLIGHT))
+                                : pushed ? RGB(216, 216, 221) : GetSysColor(COLOR_WINDOW);
+    const COLORREF edge = def && !disabled ? face : GetSysColor(COLOR_3DSHADOW);
+    RECT r = *rc, e;
+    fill_color(dc, &r, face);
+    e = r; e.bottom = e.top + 1; fill_color(dc, &e, edge);
+    e = r; e.top = e.bottom - 1; fill_color(dc, &e, edge);
+    e = r; e.right = e.left + 1; fill_color(dc, &e, edge);
+    e = r; e.left = e.right - 1; fill_color(dc, &e, edge);
+    SetRect(&e, r.left, r.top, r.left + 1, r.top + 1); fill_color(dc, &e, GetSysColor(COLOR_3DFACE));
+    SetRect(&e, r.right - 1, r.top, r.right, r.top + 1); fill_color(dc, &e, GetSysColor(COLOR_3DFACE));
+    SetRect(&e, r.left, r.bottom - 1, r.left + 1, r.bottom); fill_color(dc, &e, GetSysColor(COLOR_3DFACE));
+    SetRect(&e, r.right - 1, r.bottom - 1, r.right, r.bottom); fill_color(dc, &e, GetSysColor(COLOR_3DFACE));
 }
 
 static void btn_paint(HWND h, HDC dc)
@@ -138,10 +163,9 @@ static void btn_paint(HWND h, HDC dc)
     default: {                                                          /* push buttons */
         RECT in = r;
         const int def = type == BS_DEFPUSHBUTTON;
-        if (def) { FrameRect(dc, &in, GetSysColorBrush(COLOR_WINDOWFRAME)); InflateRect(&in, -1, -1); }
-        DrawFrameControl(dc, &in, DFC_BUTTON, DFCS_BUTTONPUSH | ((st & BST_PUSHED) ? DFCS_PUSHED : 0));
-        if (st & BST_PUSHED) OffsetRect(&in, 1, 1);
-        btn_text(h, dc, &in, DT_CENTER | DT_VCENTER | DT_SINGLELINE, disabled);
+        flat_push(dc, &r, def, (st & BST_PUSHED) != 0, disabled);
+        btn_text_color(h, dc, &in, DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                       GetSysColor(disabled ? COLOR_GRAYTEXT : def ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT));
         if (focused) { RECT fr = r; InflateRect(&fr, -4, -4); DrawFocusRect(dc, &fr); }
         return;
     }

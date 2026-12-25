@@ -16,6 +16,7 @@
  */
 #include "shzcrt.h"
 #include "shell.h"
+#include "dock.h"
 #include "layout.h"
 #include "icons.h"
 #include "fileops.h"
@@ -880,6 +881,15 @@ static LRESULT CALLBACK FilesProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_LBUTTONDOWN: if (w) OnClick(hwnd, w, (short)LOWORD(lp), (short)HIWORD(lp), FALSE); SetFocus(hwnd); return 0;
+    case WM_RBUTTONUP:          /* right click: select the row under the pointer and offer the same actions as F10 */
+        if (w && !w->renaming && !w->actions) {
+            SHZ_FILES_LAYOUT g = Geometry(hwnd);
+            int y = (short)HIWORD(lp), x = (short)LOWORD(lp);
+            if (x >= g.sidebar && y >= g.list_top && y < g.list_bottom) OnClick(hwnd, w, x, y, FALSE);
+            w->actions = TRUE; w->action_sel = 0; w->action_top = 0;
+            SetFocus(hwnd); InvalidateRect(hwnd, NULL, FALSE);
+        }
+        return 0;
     case WM_LBUTTONDBLCLK: if (w) OnClick(hwnd, w, (short)LOWORD(lp), (short)HIWORD(lp), TRUE); return 0;
     case WM_MOUSEWHEEL:
         if(w&&w->actions){int d=(short)HIWORD(wp)>0?-1:1;w->action_sel+=d;
@@ -937,12 +947,13 @@ HWND ShzFilesOpen(const WCHAR *path)
     int off = g_shell.files_windows * ShzPx(24);
     int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
     int width = ShzPx(940), height = ShzPx(640), x, y;
+    int top = ShzMenuBarHeight(), bottom = sh - ShzPx(TH()->taskbar_height) - (ShzDockStyle() ? ShzPx(8) : 0);
     if (width > sw-ShzPx(32)) width=sw-ShzPx(32);
-    if (height > sh-ShzPx(TH()->taskbar_height)-ShzPx(48)) height=sh-ShzPx(TH()->taskbar_height)-ShzPx(48);
+    if (height > bottom-top-ShzPx(48)) height=bottom-top-ShzPx(48);
     if (width<320 || height<240) { ShzSetStatus(IDS_ERR_WINDOW, ERROR_INVALID_PARAMETER); return NULL; }
-    x=(sw-width)/2+off; y=(sh-ShzPx(TH()->taskbar_height)-height)/2+off;
+    x=(sw-width)/2+off; y=top+(bottom-top-height)/2+off;
     if (x+width>sw) x=sw-width;
-    if (y+height>sh-ShzPx(TH()->taskbar_height)) y=sh-ShzPx(TH()->taskbar_height)-height;
+    if (y+height>bottom) y=bottom-height;
     if (g_shell.files_windows >= SHZ_MAX_FILES_WINDOWS) { ShzSetStatus(IDS_ERR_FILES_LIMIT, 0); return NULL; }
     w = (FILESWND *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *w);
     if (!w) { ShzSetStatus(IDS_ERR_WINDOW, ERROR_NOT_ENOUGH_MEMORY); return NULL; }

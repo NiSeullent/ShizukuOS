@@ -34,6 +34,7 @@ enum { SHZ_THEME_SLADE = 0, SHZ_THEME_FLUTE = 1, SHZ_THEME_JADE = 2, SHZ_THEME_C
 enum { SHZ_KIND_BUILTIN = 0, SHZ_KIND_CUSTOM = 1 };
 enum { SHZ_WP_NONE = 0, SHZ_WP_SOLID = 1, SHZ_WP_GRADIENT = 2, SHZ_WP_IMAGE = 3 };
 enum { SHZ_TB_BOTTOM = 0, SHZ_TB_TOP = 1, SHZ_TB_LEFT = 2, SHZ_TB_RIGHT = 3 };
+enum { SHZ_TBS_BAR = 0, SHZ_TBS_DOCK = 1 };
 enum { SHZ_WEIGHT_NORMAL = 0, SHZ_WEIGHT_BOLD = 1 };
 enum { SHZ_AA_NONE = 0, SHZ_AA_GRAY = 1, SHZ_AA_SUBPIXEL = 2 };
 enum { SHZ_ICON_PLACEHOLDER = 0, SHZ_ICON_FLAT = 1, SHZ_ICON_GLASS = 2 };
@@ -67,7 +68,7 @@ enum { SHZ_ANIM_NONE = 0 };
  I(buttons,height,22,40) I(buttons,gap,0,8) I(buttons,start_width,48,160) I(buttons,min_width,48,120) \
  C(buttons,normal_top) C(buttons,normal_bottom) C(buttons,active_top) C(buttons,active_bottom) \
  C(buttons,pressed_top) C(buttons,pressed_bottom) C(buttons,edge) C(buttons,text) C(buttons,text_pressed) \
- I(taskbar,height,28,64) E(taskbar,position,"bottom|top|left|right") B(taskbar,autohide) \
+ I(taskbar,height,28,64) E(taskbar,position,"bottom|top|left|right") B(taskbar,autohide) E(taskbar,style,"bar|dock") \
  C(taskbar,bg_top) C(taskbar,bg_bottom) C(taskbar,gloss_top) C(taskbar,gloss_bottom) C(taskbar,text) \
  C(taskbar,status_text) C(taskbar,warn_text) C(taskbar,overflow_text) \
  I(taskbar,clock_width,72,160) I(taskbar,status_width,192,512) I(taskbar,overflow_width,40,96) \

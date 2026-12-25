@@ -80,22 +80,22 @@ int main(void)
     GetClientRect(c2, &r);
     CHECK(r.right == 146 && r.bottom == 96, "WS_EX_CLIENTEDGE child: 2-pixel edge, client 146x96");
     ClientToScreen(p, &org);
-    CHECK(org.x == 104 && org.y == 123, "parent client origin is (104,123)");
+    CHECK(org.x == 104 && org.y == 132, "parent client origin is (104,132)");
     GetWindowRect(c2, &r);
-    CHECK(r.left == 204 && r.top == 183 && r.right == 354 && r.bottom == 283, "child window rectangle in screen coordinates");
+    CHECK(r.left == 204 && r.top == 192 && r.right == 354 && r.bottom == 292, "child window rectangle in screen coordinates");
     CHECK(GetTopWindow(p) == c3 && GetWindow(c3, GW_HWNDNEXT) == c2 && GetWindow(c2, GW_HWNDNEXT) == c1, "children are stacked C3 over C2 over C1 (creation order)");
     {
-        POINT pt = { 210, 190 };
+        POINT pt = { 210, 199 };
         CHECK(WindowFromPoint(pt) == c2, "WindowFromPoint in the C1/C2 overlap finds the upper child C2");
-        pt.x = 130; pt.y = 150;
+        pt.x = 130; pt.y = 159;
         CHECK(WindowFromPoint(pt) == c1, "and finds C1 where C2 does not reach");
-        pt.x = 480; pt.y = 380;
+        pt.x = 480; pt.y = 389;
         CHECK(WindowFromPoint(pt) == c3, "C3 is hit inside the parent's client area");
-        pt.x = 500; pt.y = 400;
+        pt.x = 500; pt.y = 409;
         CHECK(WindowFromPoint(pt) != c3, "but not in the part clipped away outside it");
     }
     GetClientRect(p, &pcr);
-    CHECK(pcr.right == 392 && pcr.bottom == 273, "parent client 392x273");
+    CHECK(pcr.right == 392 && pcr.bottom == 264, "parent client 392x264");
     CHECK(g_child_paints == 3, "each child painted once");
     printf("GUI-READY: c1\n");
     pump_ms(1200);

@@ -217,9 +217,9 @@ static BOOL Line(HDC dc, const RECT *rc, int y, const WCHAR *s, int from, int to
     return TRUE;
 }
 
-void ShzDrawText(HDC dc, const WCHAR *s, RECT *rc, UINT fmt)
+void ShzDrawTextPx(HDC dc, const WCHAR *s, RECT *rc, UINT fmt, int px)
 {
-    int n = 0, avail, y, saved, lh, px;
+    int n = 0, avail, y, saved, lh;
     unsigned missing = 0;
     BOOL ok = TRUE;
     COLORREF fg;
@@ -230,7 +230,7 @@ void ShzDrawText(HDC dc, const WCHAR *s, RECT *rc, UINT fmt)
     while (s[n] && n < SHZ_MAXLEN) ++n;
     if (s[n]) g_shell.font_truncated++;                                  /* tail beyond the helper limit is not drawn */
     if (!n) return;
-    px = ShzScaleMetric(TH() ? TH()->typography_size : SHZ_BASE_PX, ShzUiScale());
+    if (px <= 0) px = ShzScaleMetric(TH() ? TH()->typography_size : SHZ_BASE_PX, ShzUiScale());
     if (!ShzTextMeasurePxExW(s, n, px, &all, &missing, NULL) || !(lh = LineH(px))) {
         g_shell.draw_text_failures++;                                    /* font unavailable: draw nothing, count it */
         return;
@@ -274,6 +274,24 @@ void ShzDrawText(HDC dc, const WCHAR *s, RECT *rc, UINT fmt)
     }
     if (!ok) g_shell.draw_text_failures++;
     if (!RestoreDC(dc, saved)) g_shell.draw_text_failures++;
+}
+
+void ShzDrawText(HDC dc, const WCHAR *s, RECT *rc, UINT fmt)
+{
+    ShzDrawTextPx(dc, s, rc, fmt, 0);          /* 0: the theme's text size */
+}
+
+void ShzHideFlyout(HWND flyout, HWND previous)
+{
+    if (!flyout || !IsWindowVisible(flyout)) return;
+    if (GetForegroundWindow() == flyout) {
+        HWND next = previous && previous != flyout && IsWindow(previous) && IsWindowVisible(previous) &&
+                    previous != g_shell.desktop && !IsIconic(previous) ? previous : g_shell.tray;
+        if (next) SetForegroundWindow(next);
+    }
+    ShowWindow(flyout, SW_HIDE);
+    if (g_shell.tray)        /* the bar stays above ordinary windows whatever the activation change did */
+        SetWindowPos(g_shell.tray, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
 /* Serial markers (project CRT printf). They state what this process observed about ITSELF only: the Noto/FreeType

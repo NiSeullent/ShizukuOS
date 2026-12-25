@@ -1,5 +1,29 @@
 # Status: SOURCE-ONLY candidate (not run in a guest, no OS qualification, not Windows 10 compatibility)
 
+## Flat menu-bar-and-dock desktop (2026-12-25) — HOST_TESTED preview, guest run of the shell not done
+
+- New theme key `taskbar.style` = `bar` | `dock`. Slade uses `dock` with a flat light palette; Flute and Jade keep
+  the bar. `src/dock.c`: a 28 px menu bar (`ShizukuMenuBar`: system menu, active window name, file/go/window menus,
+  Hangul toggle, search, clock with calendar) and a floating dock that is the `Shell_TrayWnd` window (pinned
+  programs, running marks, open windows, tooltips, right-click menu).
+- Flat original icons and a flat solid-colour wallpaper. No Apple assets, icons or code.
+- Window frames (28 px caption, three round buttons at the left, 9 px rounded corners) are drawn by
+  `shizukudos/kernel64/gfx_wm.c`; hit testing and buttons are in `shizukudos/win64/dlls/user32`. The Wine preview
+  draws Wine's own frames, so it shows none of this.
+
+## Desktop design and usability pass (2026-12-25) — HOST_TESTED preview, not run in a guest
+- Look: anti-aliased vector icons (`icons.c`, `raster.c`), procedural wallpaper for gradient mode (`art.c`), rounded
+  shell surfaces (`gfx.c`), new Slade palette with a dark taskbar; Flute and Jade metrics adjusted.
+- Taskbar: window icons, active marker, minimized dimming, 한/A input indicator, clock and date, show-desktop edge,
+  right-click menus, middle-click close. Clicking the clock opens a month calendar.
+- Start menu: type-to-search (programs, "find in files", "run command"), program and place columns, keyboard control.
+- Desktop: icons from the command catalog, right-click menu, arrow/Enter/F5/Apps keys.
+- Keys: Win, Ctrl+Esc, Win+D/E/R/S/I, Win+arrows, Alt+Tab, Alt+Shift+Tab. Korean two-set input lives in
+  `user32` (`user32_hangul.h`); switch with right Alt, the Han/Eng key or Shift+Space.
+- Checks: theme test 209/0, raster test 21/0, Hangul composer host test 23/0, new sources build with
+  `-Wall -Wextra -Werror`; screens checked with `tools/host_preview.py` (mingw + Wine + Xvfb). Wine supplies its own
+  user32, so Hangul input was not exercised on screen. The older notes below describe earlier builds.
+
 Target: Windows 10 Win32 API, PE32+ x64, MS x64 ABI. No version query or version string claims anywhere;
 identity string: "ShizukuOS development candidate shell (not Windows 10; source-only)".
 Default boot is unchanged. This lane is default-off: `python3 build.py --out <fresh dir>`.

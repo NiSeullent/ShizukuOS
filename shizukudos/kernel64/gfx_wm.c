@@ -22,8 +22,9 @@
  *             leave the compositor pointing at freed pages). The compositor is a painter's algorithm over the window
  *             tree (desktop colour, then top-level windows bottom to top, each with its frame, client surface and children
  *             clipped to the parent's client area) into the kernel back buffer, then a present of the damaged rectangle.
- *             The non-client frame (border, caption bar, title text) is drawn here in a fixed classic style; it is not
- *             themable and has no buttons or system menu. Minimised windows are simply not drawn (there is no taskbar).
+ *             The non-client frame (border, caption bar, buttons, title text) is drawn here in a fixed flat style; it is
+ *             not themable. user32 hit-tests the three caption buttons with the same geometry (shzgfx.h). Minimised
+ *             windows are simply not drawn.
  *
  *  Callbacks. The kernel NEVER calls a window procedure. Messages posted to a queue are returned by GetMessage/PeekMessage
  *             and user32's DispatchMessage calls the procedure in user mode. A message SENT to a window owned by another
@@ -77,11 +78,7 @@ static int wm_ready;
 static kmutex_t wm_init_lock;
 #define DESKTOP (&g_win[0])
 
-#define FACE 0x00c0c0c0u
-#define CAP_ACTIVE 0x00000080u
-#define CAP_INACTIVE 0x00808080u
-#define CAP_TEXT_ACTIVE 0x00ffffffu
-#define CAP_TEXT_INACTIVE 0x00c0c0c0u
+#define FACE 0x00ecececu                    /* COLOR_3DFACE: a new surface's colour */
 #define CS_VREDRAW 0x0001u
 #define CS_HREDRAW 0x0002u
 #define SWP_NOSIZE 0x0001u
@@ -241,43 +238,150 @@ static void ring(int l, int t, int r, int b, uint32_t tl, uint32_t br, const shz
     fillc(r - 1, t, r, b, br, clip);
 }
 
+/* Flat frame colours. */
+#define NC_FACE_ACTIVE 0x00ecececu
+#define NC_FACE_INACTIVE 0x00f6f6f6u
+#define NC_BORDER_ACTIVE 0x00b4b4b8u
+#define NC_BORDER_INACTIVE 0x00d2d2d6u
+#define NC_LINE 0x00d4d4d8u
+#define NC_TEXT_ACTIVE 0x001d1d1fu
+#define NC_TEXT_INACTIVE 0x0099999eu
+#define NC_DOT_OFF 0x00d1d1d6u
+
+/* rounded corners: captioned, not maximised, top level */
+static int corner_radius(const gwin_t *w)
+{
+    if (w->parent != DESKTOP || (w->style & SHZ_WS_CAPTION) != SHZ_WS_CAPTION || (w->style & (SHZ_WS_MAXIMIZE | SHZ_WS_CHILD)))
+        return 0;
+    return w->w >= 2 * SHZ_CORNER_R && w->h >= 2 * SHZ_CORNER_R ? SHZ_CORNER_R : 0;
+}
+
+static uint32_t mix_rgb(uint32_t under, uint32_t over, unsigned a16)        /* a16 = 0..16 */
+{
+    const uint32_t rb = ((under & 0x00ff00ffu) * (16 - a16) + (over & 0x00ff00ffu) * a16) >> 4;
+    const uint32_t g = ((under & 0x0000ff00u) * (16 - a16) + (over & 0x0000ff00u) * a16) >> 4;
+    return (rb & 0x00ff00ffu) | (g & 0x0000ff00u);
+}
+
+/* 4x4 samples of pixel (px, py) inside the circle of radius r8 around (cx8, cy8); all in eighths of a pixel */
+static unsigned circle_cover(int px, int py, int cx8, int cy8, int r8)
+{
+    unsigned n = 0;
+    int i, j;
+    for (j = 0; j < 4; ++j)
+        for (i = 0; i < 4; ++i) {
+            const int dx = px * 8 + 2 * i + 1 - cx8, dy = py * 8 + 2 * j + 1 - cy8;
+            n += dx * dx + dy * dy <= r8 * r8;
+        }
+    return n;
+}
+
+static void draw_dot(int cx, int cy, uint32_t rgb, int glyph, const shz_rect_t *clip)
+{
+    const int r = SHZ_CAPBTN_D / 2;
+    shz_rect_t q = { cx - r, cy - r, cx + r, cy + r }, o;
+    int x, y;
+    if (!rc_isect(&q, clip, &o)) return;
+    for (y = o.top; y < o.bottom; ++y)
+        for (x = o.left; x < o.right; ++x) {
+            const unsigned a = circle_cover(x, y, cx * 8, cy * 8, r * 8);
+            const int dx = x - cx, dy = y - cy;                 /* -6..5: the glyph sits in the middle 6x6 */
+            uint32_t c = rgb;
+            if (dx >= -3 && dx <= 2 && dy >= -3 && dy <= 2 &&
+                ((glyph == SHZ_CAPBTN_CLOSE && (dx == dy || dx == -1 - dy)) ||
+                 (glyph == SHZ_CAPBTN_MINIMIZE && dy == 0) ||
+                 (glyph == SHZ_CAPBTN_ZOOM && (dy == 0 || dx == 0))))
+                c = mix_rgb(rgb, 0x00000000u, 9);
+            if (a) { uint32_t *p = tgt_at(x, y); *p = mix_rgb(*p, c, a); }
+        }
+}
+
+/* One corner square of a rounded window: what is below shows through outside the curve, a 1 px border follows it. */
+static void draw_corner(int x0, int y0, int ccx, int ccy, int r, uint32_t face, uint32_t border, const shz_rect_t *clip)
+{
+    shz_rect_t q = { x0, y0, x0 + r, y0 + r }, o;
+    int x, y;
+    if (!rc_isect(&q, clip, &o)) return;
+    for (y = o.top; y < o.bottom; ++y)
+        for (x = o.left; x < o.right; ++x) {
+            const unsigned out = circle_cover(x, y, ccx * 8, ccy * 8, r * 8);
+            const unsigned in = circle_cover(x, y, ccx * 8, ccy * 8, (r - 1) * 8);
+            uint32_t *p = tgt_at(x, y);
+            if (out) *p = mix_rgb(*p, mix_rgb(border, face, in * 16 / out), out);
+        }
+}
+
+/* fill [l,r)x[t,b) leaving the four corner squares of the window rect wr (radius rad) untouched */
+static void fill_nc(int l, int t, int r, int b, uint32_t c, const shz_rect_t *wr, int rad, const shz_rect_t *clip)
+{
+    int y;
+    if (!rad) { fillc(l, t, r, b, c, clip); return; }
+    for (y = t; y < b; ++y) {
+        const int corner_row = y < wr->top + rad || y >= wr->bottom - rad;
+        const int from = corner_row && l < wr->left + rad ? wr->left + rad : l;
+        const int to = corner_row && r > wr->right - rad ? wr->right - rad : r;
+        if (from < to) fillc(from, y, to, y + 1, c, clip);
+    }
+}
+
 static void draw_nc(gwin_t *w, int ox, int oy, const shz_rect_t *clip)
 {
     const int cw = client_w(w), ch = client_h(w);
     const int cx = ox + w->ncl, cy = oy + w->nct;
     const shz_rect_t wr = { ox, oy, ox + w->w, oy + w->h };
-    int frame = 0;
+    const int captioned = (w->style & SHZ_WS_CAPTION) == SHZ_WS_CAPTION;
+    const int active = is_active_root(w) || !captioned;
+    const uint32_t face = active ? NC_FACE_ACTIVE : NC_FACE_INACTIVE;
+    const uint32_t border = active ? NC_BORDER_ACTIVE : NC_BORDER_INACTIVE;
+    const int rad = corner_radius(w);
+    int frame;
     if (!(w->ncl | w->nct | w->ncr | w->ncb)) return;
-    if (w->style & SHZ_WS_THICKFRAME) frame = 4;
-    else if ((w->style & SHZ_WS_DLGFRAME) || (w->exstyle & SHZ_WS_EX_DLGMODALFRAME)) frame = 3;
-    else if (w->style & SHZ_WS_BORDER) frame = 1;
-    fillc(wr.left, wr.top, wr.right, cy, FACE, clip);
-    fillc(wr.left, cy + ch, wr.right, wr.bottom, FACE, clip);
-    fillc(wr.left, cy, cx, cy + ch, FACE, clip);
-    fillc(cx + cw, cy, wr.right, cy + ch, FACE, clip);
-    if (frame == 1) {
-        ring(wr.left, wr.top, wr.right, wr.bottom, 0x00000000, 0x00000000, clip);
-    } else if (frame >= 3) {
-        ring(wr.left, wr.top, wr.right, wr.bottom, 0x00c0c0c0, 0x00000000, clip);
-        ring(wr.left + 1, wr.top + 1, wr.right - 1, wr.bottom - 1, 0x00ffffff, 0x00808080, clip);
+    frame = shz_frame_w(w->style, w->exstyle);
+    fill_nc(wr.left, wr.top, wr.right, cy, face, &wr, rad, clip);
+    fill_nc(wr.left, cy + ch, wr.right, wr.bottom, face, &wr, rad, clip);
+    fill_nc(wr.left, cy, cx, cy + ch, face, &wr, rad, clip);
+    fill_nc(cx + cw, cy, wr.right, cy + ch, face, &wr, rad, clip);
+    if (frame) {
+        fill_nc(wr.left, wr.top, wr.right, wr.top + 1, border, &wr, rad, clip);
+        fill_nc(wr.left, wr.bottom - 1, wr.right, wr.bottom, border, &wr, rad, clip);
+        fill_nc(wr.left, wr.top, wr.left + 1, wr.bottom, border, &wr, rad, clip);
+        fill_nc(wr.right - 1, wr.top, wr.right, wr.bottom, border, &wr, rad, clip);
     }
-    if ((w->style & SHZ_WS_CAPTION) == SHZ_WS_CAPTION) {
-        const int active = is_active_root(w);
+    if (rad) {
+        draw_corner(wr.left, wr.top, wr.left + rad, wr.top + rad, rad, face, border, clip);
+        draw_corner(wr.right - rad, wr.top, wr.right - rad, wr.top + rad, rad, face, border, clip);
+        draw_corner(wr.left, wr.bottom - rad, wr.left + rad, wr.bottom - rad, rad, face, border, clip);
+        draw_corner(wr.right - rad, wr.bottom - rad, wr.right - rad, wr.bottom - rad, rad, face, border, clip);
+    }
+    if (captioned) {
+        static const uint32_t dot[3] = { 0x00ff5f57u, 0x00febc2eu, 0x0028c840u };
         const int cl = wr.left + frame, ct = wr.top + frame, cr = wr.right - frame, cb = ct + SHZ_CAPTION_H - 1;
-        fillc(cl, ct, cr, cb, active ? CAP_ACTIVE : CAP_INACTIVE, clip);
+        int n, left = cl + 8;
+        fillc(cl, cb, cr, cb + 1, NC_LINE, clip);
+        if (w->style & SHZ_WS_SYSMENU) {
+            for (n = SHZ_CAPBTN_CLOSE; n <= SHZ_CAPBTN_ZOOM; ++n) {
+                const int on = shz_capbtn_enabled(w->style, w->exstyle, n);
+                if ((w->exstyle & SHZ_WS_EX_TOOLWINDOW) && n != SHZ_CAPBTN_CLOSE) continue;
+                draw_dot(cl + SHZ_CAPBTN_FIRST + (n - 1) * SHZ_CAPBTN_STEP, ct + SHZ_CAPTION_H / 2,
+                         on && active ? dot[n - 1] : NC_DOT_OFF, on ? n : 0, clip);
+                left = cl + SHZ_CAPBTN_FIRST + (n - 1) * SHZ_CAPBTN_STEP + SHZ_CAPBTN_STEP / 2 + 6;
+            }
+        }
         if (w->title_len) {
-            const int tx = cl + 4, ty = ct + 1;
-            const int64_t text_right = (int64_t)tx + gfx_text_width(w->title, w->title_len);
-            shz_rect_t cap = { tx, ty, cr, cb }, o;
-            if (text_right < cap.right) cap.right = (int32_t)text_right;
+            const int tw = gfx_text_width(w->title, w->title_len), ty = ct + (SHZ_CAPTION_H - GFX_FONT_H) / 2;
+            int tx = (cl + cr - tw) / 2;                            /* centred, clear of the buttons */
+            shz_rect_t cap, o;
+            if (tx < left) tx = left;
+            cap.left = tx; cap.top = ty; cap.right = cr - 8; cap.bottom = ty + GFX_FONT_H;
+            if (tx + tw < cap.right) cap.right = tx + tw;
             if (rc_isect(&cap, clip, &o))
                 gfx_text(tgt_px, (int)tgt_w, (int)tgt_w, (int)tgt_h, tx, ty, w->title, w->title_len,
-                         active ? CAP_TEXT_ACTIVE : CAP_TEXT_INACTIVE, o.left, o.top, o.right, o.bottom);
+                         active ? NC_TEXT_ACTIVE : NC_TEXT_INACTIVE, o.left, o.top, o.right, o.bottom);
         }
     }
     if (w->exstyle & SHZ_WS_EX_CLIENTEDGE) {
-        ring(cx - 2, cy - 2, cx + cw + 2, cy + ch + 2, 0x00808080, 0x00ffffff, clip);
-        ring(cx - 1, cy - 1, cx + cw + 1, cy + ch + 1, 0x00404040, 0x00c0c0c0, clip);
+        ring(cx - 2, cy - 2, cx + cw + 2, cy + ch + 2, face, face, clip);
+        ring(cx - 1, cy - 1, cx + cw + 1, cy + ch + 1, NC_LINE, NC_LINE, clip);
     }
 }
 
@@ -423,6 +527,11 @@ static int covers_opaquely(const gwin_t *w, const shz_rect_t *r)
 {
     if (!render_authorized(w) || w->msgonly || !(w->style & SHZ_WS_VISIBLE) || (w->style & SHZ_WS_MINIMIZE) || w->rgn || is_layered(w) ||
         has_transparent_client(w)) return 0;
+    {
+        const int rad = corner_radius(w);                       /* what is below shows through the rounded corners */
+        if (rad && (r->left < w->x + rad || r->right > w->x + w->w - rad) && (r->top < w->y + rad || r->bottom > w->y + w->h - rad))
+            return 0;
+    }
     return r->left >= w->x && r->top >= w->y && r->right <= w->x + w->w && r->bottom <= w->y + w->h;
 }
 
