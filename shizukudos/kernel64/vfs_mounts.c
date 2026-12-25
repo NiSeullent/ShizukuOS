@@ -64,6 +64,26 @@ int vfs_flush_all(void)
     return bad ? -1 : 0;
 }
 
+void vfs_writeback(void)
+{
+    unsigned i;
+    for (i = 0; i < count && !shutting_down; ++i)
+        if (table[i].vol->writeback && table[i].vol->writeback(table[i].vol))
+            kprintf("K64 vfs: writeback %c: failed\n", table[i].letter);
+}
+
+void vfs_freeze(void)
+{
+    unsigned i;
+    if (shutting_down) return;
+    shutting_down = 1;
+    for (i = 0; i < count; ++i) {
+        fsvol_t *v = table[i].vol;
+        const int rc = v->freeze ? v->freeze(v) : v->flush ? v->flush(v) : 0;
+        kprintf("K64 vfs: power-off sync %c: (%s on %s): rc %d\n", table[i].letter, table[i].fstype, table[i].device, rc);
+    }
+}
+
 void vfs_shutdown(void)
 {
     unsigned i;

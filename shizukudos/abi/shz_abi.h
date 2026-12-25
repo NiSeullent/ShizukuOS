@@ -217,6 +217,9 @@ typedef struct {
      * SHZ_BOOTINFO_HAS(bi, install); an all-zero tail is the historical
      * unattested route and must never be reported as attested. */
     shz_install_identity_t install;
+    /* Additive tail (offset 680): physical address of the ACPI RSDP the UEFI firmware reported, 0 = not given
+     * (BIOS kernels scan the legacy area themselves). Used only to power off and restart. */
+    uint64_t acpi_rsdp;
 } shz_bootinfo_t;
 
 /* True when the writer's boot info is long enough to contain `field`. */
@@ -293,7 +296,8 @@ _Static_assert(__builtin_offsetof(shz_bootinfo_t, cmdline) == 216, "boot info 1.
 _Static_assert(__builtin_offsetof(shz_bootinfo_t, storage) == 472, "old boot info prefix unchanged");
 _Static_assert(sizeof(shz_install_identity_t) == 64, "install identity layout");
 _Static_assert(__builtin_offsetof(shz_bootinfo_t, install) == 616, "boot info storage prefix unchanged");
-_Static_assert(sizeof(shz_bootinfo_t) == 680, "boot info layout");
+_Static_assert(__builtin_offsetof(shz_bootinfo_t, acpi_rsdp) == 680, "boot info identity prefix unchanged");
+_Static_assert(sizeof(shz_bootinfo_t) == 688, "boot info layout");
 _Static_assert(SHZ_BOOTINFO_GPA + sizeof(shz_bootinfo_t) <= 0x8000u, "boot info stays inside its page");
 _Static_assert(sizeof(shz_drvrep_t) == 88, "driver report layout");
 _Static_assert(SHZ_MSG_MAX_INLINE == 192, "inline capacity");

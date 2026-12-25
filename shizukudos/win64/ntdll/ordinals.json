@@ -511,6 +511,8 @@
     "NtShzSaw": 508,
     "ZwShzSaw": 509,
     "NtShzSetupTarget": 510,
-    "ZwShzSetupTarget": 511
+    "ZwShzSetupTarget": 511,
+    "NtShutdownSystem": 512,
+    "ZwShutdownSystem": 513
   }
 }

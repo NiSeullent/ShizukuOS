@@ -28,4 +28,6 @@ const vfs_mount_t *vfs_mount_at(unsigned index);                /* NULL past the
 unsigned vfs_mount_count(void);
 int vfs_flush_all(void);            /* 0 when every volume flushed */
 void vfs_shutdown(void);            /* normal exit: shutdown hook of every volume (skips a volume whose lock is held) */
+void vfs_writeback(void);           /* periodic: every volume writes out what changed since last time */
+void vfs_freeze(void);              /* power off / restart: final sync, volumes stay locked, vfs_shutdown becomes a no-op */
 #endif

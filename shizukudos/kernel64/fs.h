@@ -69,6 +69,8 @@ struct fsvol {
     int (*remove)(fsvol_t *v, fsnode_t *n);
     int (*rename)(fsvol_t *v, fsnode_t *n, fsnode_t *newdir, const char *newname, int replace);
     int (*volume_info)(fsvol_t *v, fs_volume_info_t *out); /* optional: 0 = snapshot, -1 = failure */
+    int (*writeback)(fsvol_t *v);       /* optional: periodic; writes only what changed, 0 = ok */
+    int (*freeze)(fsvol_t *v);          /* optional: last sync before power off; the volume stays locked */
 };
 
 typedef struct {

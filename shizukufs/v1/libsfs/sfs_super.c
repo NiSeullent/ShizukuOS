@@ -829,8 +829,11 @@ int sfs_sync(sfs_fs *fs)
     rc = sfs_commit(fs);
     if (!rc) rc = sfs_dev_flush(fs);
     if (!rc && (fs->mflags & SFS_MOUNT_CLEAN_ON_SYNC) && fs->mounted_dirty) rc = set_mounted_state(fs, 0);
+    if (!rc) fs->synced_mods = fs->mods;
     return rc;
 }
+
+int sfs_needs_sync(const sfs_fs *fs) { return !fs->dead && !fs->ro && fs->mods != fs->synced_mods; }
 
 int sfs_unmount(sfs_fs *fs)
 {

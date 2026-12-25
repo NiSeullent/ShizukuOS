@@ -149,6 +149,7 @@ typedef struct sfs_stats {
 int sfs_mount(const sfs_ops *ops, unsigned flags, sfs_fs **out);
 int sfs_unmount(sfs_fs *fs);                    /* commits, checkpoints, marks clean, frees everything */
 int sfs_sync(sfs_fs *fs);                       /* commit the running transaction, checkpoint, flush */
+int sfs_needs_sync(const sfs_fs *fs);           /* something changed since the last sfs_sync */
 int sfs_statfs(sfs_fs *fs, sfs_statfs_t *out);
 void sfs_get_stats(sfs_fs *fs, sfs_stats *out);
 int sfs_is_readonly(sfs_fs *fs);

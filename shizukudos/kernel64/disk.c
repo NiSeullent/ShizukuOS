@@ -29,6 +29,7 @@ typedef struct {
     fsvol_t vol;
     fsnode_t root;
     uint32_t nodes;
+    uint64_t flushed_writes;                    /* fat.sector_writes at the last periodic cache flush */
 } disk_vol_t;
 
 static disk_vol_t dvol;
@@ -264,6 +265,27 @@ static int vol_flush(fsvol_t *v)
     return rc;
 }
 
+/* FAT is written through to the device; only the device's own write cache needs periodic flushing. */
+static int vol_writeback(fsvol_t *v)
+{
+    disk_vol_t *d = v->priv;
+    int rc = 0;
+    mutex_lock(&d->lock);
+    if (d->fat.sector_writes != d->flushed_writes) {
+        rc = blk_flush(d->dev);
+        if (!rc) d->flushed_writes = d->fat.sector_writes;
+    }
+    mutex_unlock(&d->lock);
+    return rc;
+}
+
+static int vol_freeze(fsvol_t *v)
+{
+    disk_vol_t *d = v->priv;
+    mutex_lock(&d->lock);                                   /* kept until power off */
+    return blk_flush(d->dev);
+}
+
 static int vol_populate(fsvol_t *v, fsnode_t *dir)
 {
     disk_vol_t *d = v->priv;
@@ -328,6 +350,8 @@ static int try_mount(blk_dev_t *dev, int writable)
         dvol.vol.rename = vol_rename;
     }
     dvol.vol.flush = vol_flush;
+    dvol.vol.freeze = vol_freeze;
+    if (dvol.fat.write) dvol.vol.writeback = vol_writeback;
     dvol.vol.priv = &dvol;
     dvol.vol.volume_info = fat_volume_info;
     memset(&dvol.root, 0, sizeof dvol.root);
