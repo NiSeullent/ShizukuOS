@@ -15,10 +15,10 @@ Outputs (build/shizukudos/install/):
   mkpayload-result.json   receipt (inputs, outputs, hashes)
 Boot the installer: Multiboot stub build/shizukudos/kernel64s/boot.elf with modules KERNEL64S.BIN and INSTALL.IMG and
 the kernel command line `shz.setup=interactive` (the public medium opens the self-developed installer).
-The explicit unattended QA profile uses `shz.setup=auto` and mkpayload.py (default component route, no desktop).
-The default is the component profile. --native-shell installs the pinned ShizukuOS executable shell,
+The explicit unattended QA profile uses `shz.setup=auto` and mkpayload.py --no-desktop (component diagnostics).
+--native-shell installs the pinned ShizukuOS executable shell,
 Noto outline fonts, caption cache and licenses from stage_runtime.py output, using the existing kernel desktop entry path.
-The explicit development-only --desktop option retains the older diagnostic desktop.
+--desktop (the default when the win64 build packed the shell) installs it and boots into it.
 
 ESP layout: \\EFI\\BOOT\\BOOTX64.EFI (Shizuku UEFI loader), \\EFI\\SHIZUKU\\BOOT.INI (mode = kernel64),
 \\EFI\\SHIZUKU\\CSMWRAP.EFI (when built), \\SHZDOS\\KERNEL64S.BIN, WIN64.IMG, DISK.IMG (DOS16), KERNEL32.BIN, KERNEL64.BIN,
@@ -540,10 +540,10 @@ def main():
     ap.add_argument("--answer", default=str(HERE / "shzsetup.ini"), help="answer file to pack (default: install/shzsetup.ini)")
     ap.add_argument("--no-bios-boot", action="store_true",
                     help="do not install syslinux into the ESP (the installed disk then boots on UEFI only)")
-    ap.add_argument("--desktop", action=argparse.BooleanOptionalAction, default=False,
-                    help="DEVELOPMENT-ONLY diagnostic: install the unrelated SHZDESK framebuffer desktop and start it on BIOS and "
-                         "UEFI boots. It is not the Windows98 shell and is never the default; the default is the component route "
-                         "(Kernel64 component diagnostics) until a retained Windows98 shell route is qualified")
+    ap.add_argument("--desktop", action=argparse.BooleanOptionalAction, default=None,
+                    help="install the desktop (SHZDESK.EXE, themes, fonts) and boot into it on BIOS and UEFI, where the first "
+                         "boot creates the account. Default: on when the win64 build packed the native shell; --no-desktop "
+                         "installs the Kernel64 component-diagnostics profile that the unattended VM test checks")
     ap.add_argument("--native-shell", action="store_true",
                     help="install the pinned ReactOS-derived ShizukuOS native shell runtime, including Korean bitmap "
                          "font and licenses, and start it on BIOS/UEFI; requires stage_runtime.py output as win64 inputs")
@@ -569,6 +569,9 @@ def main():
         select_inputs_root(BUILD, OUT, False, args.without_dos)
     if args.without_dos:
         INPUTS.pop("dos16", None)
+    if args.desktop is None:
+        receipt = json.loads((INPUTS["win64"] / "build-result.json").read_text())
+        args.desktop = not args.native_shell and "SHZDESK.EXE" in receipt.get("desktop", {})
     pinned = pinned_input_hashes()
     OUT.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(PAYLOAD, ignore_errors=True)
@@ -641,8 +644,8 @@ def main():
         "source_date_epoch": FIXED_EPOCH,
         "boot_profile": "native-shell" if args.native_shell else "desktop" if args.desktop else "self-test",
         "desktop_shell": ("ReactOS-derived ShizukuOS native Win32 shell; Korean bitmap labels; Windows10 full compatibility unverified" if args.native_shell else
-                          "SHZDESK development diagnostic; NOT the Windows98 shell" if args.desktop
-                          else "none: component route; retained Windows98 shell not yet qualified"),
+                          "ShizukuShell (SHZDESK.EXE); the first boot creates the account" if args.desktop
+                          else "none: Kernel64 component diagnostics"),
         "sector_size": 512,
         "mbr": {"file": "GPTMBR.BIN", "bytes": 440, "sha256": sha256_file(mbr)},
         "esp": {"image": "ESP.SIM", "bytes": len(esp), "sha256": sha256(esp), "sparse_chunks": nchunks,

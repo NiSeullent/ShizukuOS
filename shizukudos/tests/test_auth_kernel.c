@@ -33,13 +33,25 @@ void krandom_get(void *b,size_t n){static unsigned seed=0;uint8_t *p=b;while(n--
 uint64_t ticks_now(void){return 1000;}
 int copy_from_user(process_t *p,void *d,uint64_t s,uint64_t n){(void)p;if(!s)return -1;memcpy(d,(void *)(uintptr_t)s,input_fault?n/2:n);return input_fault?-1:0;}
 int copy_to_user(process_t *p,uint64_t d,const void *s,uint64_t n){(void)p;if(!d||output_fault)return -1;memcpy((void *)(uintptr_t)d,s,n);return 0;}
+/* Storage and first-boot boundaries: this realm is volatile (no store attached). */
+static int mechanism_depth;
+char sfsk_system_volume(int *writable){if(writable)*writable=0;return 0;}
+void sfsk_mechanism_begin(void){++mechanism_depth;}
+void sfsk_mechanism_end(void){--mechanism_depth;assert(mechanism_depth>=0);}
+int sfsk_claim_dir(struct fsnode *d,uint32_t uid,uint32_t gid,uint16_t mode){(void)d;(void)gid;(void)mode;assert(uid&&mechanism_depth==1);return 0;}
+int sfsk_record_get(const char *d,const char *n,void *b,uint32_t c,uint32_t *len,uint64_t *seq){(void)d;(void)n;(void)b;(void)c;(void)len;(void)seq;return -1;}
+int sfsk_record_put(const char *d,const char *n,const void *b,uint32_t len,uint64_t *seq){(void)d;(void)n;(void)b;(void)len;(void)seq;return -1;}
+int fs_flush(fsnode_t *n){(void)n;return 0;}
+int fs_read(fsnode_t *n,uint64_t off,void *buf,uint64_t len,uint64_t *done){(void)n;(void)off;(void)buf;(void)len;if(done)*done=0;return -1;}
+void process_saw_protect(process_t *p,uint32_t level){(void)p;(void)level;}
+int setup_target_prepared(process_t *p){(void)p;return 0;}
 int shz_token_registry_context(process_t *p){(void)p;return 1;}
 uint32_t shz_token_integrity(process_t *p,uint32_t fallback){(void)p;return fallback;}
 int32_t shz_token_bind_subject(process_t *p,uint64_t a,uint32_t s,uint32_t i){(void)s;(void)i;if(!a)return STATUS_INVALID_PARAMETER;if(bind_fail)return STATUS_NO_MEMORY;assert(!p->token);return 0;}
 process_t *process_by_pid(int pid){for(int i=0;i<child_count;i++)if(children[i].pid==pid)return &children[i];return 0;}
 fsnode_t *fs_root_of(char c){return c=='C'?&root:0;}
 fsnode_t *fs_lookup(const char *p){if(!strcmp(p,"C:\\Users"))return users.parent?&users:0;return 0;}
-fsnode_t *fs_create(const char *p,int dir,int *created){(void)dir;if(created)*created=1;if(!strcmp(p,"C:\\Users")){users.parent=&root;return &users;}profile.parent=&users;return &profile;}
+fsnode_t *fs_create(const char *p,int dir,int *created){(void)dir;if(created)*created=1;users.is_dir=profile.is_dir=1;if(!strcmp(p,"C:\\Users")){users.parent=&root;return &users;}profile.parent=&users;return &profile;}
 int32_t ldr_create_process_ex(process_t *parent,const char *image,const char *cmd,const char *cwd,const ldr_create_ex_t *ex,process_t **p,thread_t **t){
     int st;char env_ascii[512];assert(!parent);assert(image[0]&&cmd[0]&&cwd[0]);assert(ex->suspended);assert(ex->env&&!ex->use_std_handles);
     const shz_subject *expected=ex->prepare_ctx;
@@ -78,6 +90,10 @@ int main(void){
     req.roles=0;strcpy(req.image,"C:\\SHZ\\SYS64\\SHZDESK.EXE");strcpy(req.command,"SHZDESK.EXE");
     req.reserved=1;assert(call(&caller,SHZ_AUTH_LOGIN_LAUNCH,&req,&out)==STATUS_INVALID_PARAMETER);assert(!child_count);req.reserved=0;
     assert(!call(&caller,SHZ_AUTH_LOGIN_LAUNCH,&req,&out));assert(resumed==1&&out.subject.uid==1000&&out.subject.integrity==0x2000);
+    /* The administrator's ordinary session (roles dropped) still owns its files and registry. */
+    {shz_subject fs;int active;assert(!out.subject.roles);
+     assert(shz_auth_fs_subject(&children[0],&fs,&active)&&active&&fs.uid==1000&&!fs.roles);
+     assert(shz_auth_registry_subject(&children[0],&fs,&active)&&active&&fs.uid==1000);}
     assert(shz_auth_gui_take_entry(&children[0]));assert(!shz_auth_gui_take_entry(&children[0]));
     assert(!shz_auth_process_access(&caller,&children[0]));assert(!subject(&caller).uid);
     assert(!shz_auth_inherit(&children[0],&inherited));s=subject(&inherited);assert(s.auth_id==out.subject.auth_id);

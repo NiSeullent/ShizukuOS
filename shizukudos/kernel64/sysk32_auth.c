@@ -7,6 +7,7 @@
 #include "fs.h"
 #include "auth_policy.h"
 #include "sfs_mount.h"
+#include "../../shizukufs/v1/libsfs/sfs_subject.h"
 #include "saw.h"
 #include "setup_native_sys.h"
 #include "../abi/shz_auth.h"
@@ -96,6 +97,9 @@ static int bind(process_t *p,const shz_subject *s) {
     if(st)return st;
     {const uint64_t f2=irq_save();b->subject=*s;irq_restore(f2);}return 0;
 }
+/* A session may carry fewer roles than its account (LOGIN_LAUNCH drops them all), never more.
+ * Requiring equality refused every file and registry write of a signed-in administrator. */
+static int roles_within(uint32_t session,uint32_t account) { return !(session&~account); }
 int shz_auth_registry_subject(process_t *p,shz_subject *out,int *active) {
     shz_subject s=subject(p);binding *b;uint64_t f;unsigned i;int allowed=0;
     *out=s;*active=initialized&&authority.count;
@@ -108,13 +112,16 @@ int shz_auth_registry_subject(process_t *p,shz_subject *out,int *active) {
     if(s.uid<1000u||s.uid>=1000u+SHZ_ACCOUNT_LIMIT||!s.session||s.reserved||
        s.auth_id!=(((uint64_t)s.uid<<32)|s.session))return 0;
     allowed=0;mutex_lock(&authority_lock);
-    for(i=0;i<authority.count;i++)if(authority.accounts[i].uid==s.uid&&authority.accounts[i].roles==s.roles){allowed=1;break;}
+    for(i=0;i<authority.count;i++)if(authority.accounts[i].uid==s.uid&&roles_within(s.roles,authority.accounts[i].roles)){allowed=1;break;}
     mutex_unlock(&authority_lock);return allowed;
 }
 /* Filesystem DAC subject (ShizukuFS, kernel64/sfs_mount.c). Snapshot of the bound subject of
  * the kernel's own process object; never derived from caller-supplied data. 1 = usable, 0 =
- * refuse. *active is read under authority_lock: 0 only when the authority truly has no
- * enrolled account. Unlike the registry getter, a process in teardown keeps its immutable
+ * refuse. *active is 0 only when the authority truly has no enrolled account.
+ * Must not take authority_lock: the authority reaches the file system (first-boot record,
+ * profile, store) while holding it, on the requester's own thread, and file system callers
+ * already hold a volume lock here. Accounts are only appended, so an irq_save snapshot is
+ * enough; a registration in flight can only make this stricter. Unlike the registry getter, a process in teardown keeps its immutable
  * bound subject (delete-on-close at exit); once its binding is gone subject() yields the
  * anonymous default, which libsfs refuses while accounts are active. */
 int shz_auth_fs_subject(process_t *,shz_subject *,int *);
@@ -125,12 +132,12 @@ int shz_auth_fs_subject(process_t *p,shz_subject *out,int *active) {
     s=subject(p);
     f=irq_save();b=find(p,0);allowed=!b||!b->pending;irq_restore(f);
     if(!allowed)return 0;
-    init();mutex_lock(&authority_lock);
+    init();f=irq_save();
     *active=authority.count!=0;allowed=!*active;
     if(*active&&s.uid>=1000u&&s.uid<1000u+SHZ_ACCOUNT_LIMIT&&s.session&&!s.reserved&&
        s.auth_id==(((uint64_t)s.uid<<32)|s.session))
-        for(i=0;i<authority.count;i++)if(authority.accounts[i].uid==s.uid&&authority.accounts[i].roles==s.roles){allowed=1;break;}
-    mutex_unlock(&authority_lock);
+        for(i=0;i<authority.count;i++)if(authority.accounts[i].uid==s.uid&&roles_within(s.roles,authority.accounts[i].roles)){allowed=1;break;}
+    irq_restore(f);
     /* Sandboxed or anonymous subjects while accounts are active are not authority accounts;
      * hand them to the mapper, which grants only world access (sandbox) or refuses. */
     if(!allowed&&*active&&((s.flags&SHZ_SUBJECT_SANDBOX)||!s.uid))allowed=1;
@@ -682,16 +689,19 @@ static int32_t profile_path(uint32_t uid,char path[48]) {
     while(i)path[k++]=digits[--i];
     return 0;
 }
-static int32_t profile_dir(const char *path,int persistent,fsvol_t *volume) {
+static int32_t profile_dir(const char *path,uint32_t owner,int persistent,fsvol_t *volume) {
     int made=0;fsnode_t *node=fs_lookup(path);
     if(!node)node=fs_create(path,1,&made);
     if(!node||!node->is_dir||node->readonly)return STATUS_ACCESS_DENIED;
     if(persistent&&(node->backing!=FSB_DISK||node->vol!=volume||!volume||
        !volume->write||!volume->create||!volume->flush))return STATUS_ACCESS_DENIED;
+    /* The account's own directories belong to it; non-ShizukuFS volumes carry no owners. */
+    if(owner&&persistent&&sfsk_claim_dir(node,owner,SFS_GID_USERS,0700))
+        return STATUS_ACCESS_DENIED;
     if(persistent&&fs_flush(node))return STATUS_UNSUCCESSFUL;
     return 0;
 }
-static int32_t make_profile(uint32_t uid,char path[48]) {
+static int32_t make_profile_dirs(uint32_t uid,char path[48]) {
     char leaf[64],parent[]="C:\\Users";int32_t st;int persistent;fsnode_t *root;fsvol_t *volume=0;
     if(!uid){memset(path,0,48);memcpy(path,"C:\\",4);return 0;}
     st=profile_path(uid,path);if(st)return st;
@@ -700,12 +710,17 @@ static int32_t make_profile(uint32_t uid,char path[48]) {
         if(!root||root->backing!=FSB_DISK||root->readonly||!root->vol)return STATUS_ACCESS_DENIED;
         volume=root->vol;
     }
-    st=profile_dir(parent,persistent,volume);if(st)return st;
-    st=profile_dir(path,persistent,volume);if(st)return st;
+    st=profile_dir(parent,0,persistent,volume);if(st)return st;
+    st=profile_dir(path,uid,persistent,volume);if(st)return st;
     {size_t n=strlen(path);memcpy(leaf,path,n);memcpy(leaf+n,"\\Temp",6);}
-    st=profile_dir(leaf,persistent,volume);if(st)return st;
+    st=profile_dir(leaf,uid,persistent,volume);if(st)return st;
     {size_t n=strlen(path);memcpy(leaf,path,n);memcpy(leaf+n,"\\Documents",11);}
-    return profile_dir(leaf,persistent,volume);
+    return profile_dir(leaf,uid,persistent,volume);
+}
+/* Fixed paths derived from the authority's own uid: made with the mechanism credential, because
+ * the logon helper that asks holds no right to create another account's home. */
+static int32_t make_profile(uint32_t uid,char path[48]) {
+    int32_t st;sfsk_mechanism_begin();st=make_profile_dirs(uid,path);sfsk_mechanism_end();return st;
 }
 static uint32_t profile_env(const char *path,uint16_t env[512]) {
     static const char *const entries[]={"SystemRoot=C:\\SHZ","SystemDrive=C:","PATH=C:\\SHZ\\SYS64",

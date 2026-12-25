@@ -51,6 +51,10 @@ int main(void) {
     assert(!shz_subject_path(&user,"C:\\Users\\1001\\notes.txt:stream",1));
     assert(shz_subject_path(&user,"\\??\\C:\\SHZ\\SYS64\\ntdll.dll",0));
     assert(!shz_subject_path(&sandbox,"C:\\Users\\1001\\notes.txt",1));
+    /* The drive root: every signed-in user sees the drive; only an elevated administrator writes there. */
+    assert(shz_subject_path(&user,"E:\\",0));
+    assert(shz_subject_path(&user,"\\??\\E:\\",0));
+    assert(!shz_subject_path(&user,"E:\\",1));
     for(unsigned i=0;i<5;i++) assert(shz_account_login(&db,"alice","wrong wrong",11,10+i,&guest)==SHZ_AUTH_DENIED);
     assert(shz_account_login(&db,"alice","alice pass",10,15,&guest)==SHZ_AUTH_LOCKED);
     assert(!shz_account_login(&db,"alice","alice pass",10,30015,&guest));

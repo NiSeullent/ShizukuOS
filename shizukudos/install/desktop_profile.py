@@ -51,7 +51,7 @@ def desktop_runtime(archive, expected_sha256, theme_paths=(), sound_paths=(), th
         seen.add(key)
         # The shell's bundled launcher must work after installation as well as
         # from the full initrd. Retain this one demo executable, not the QA suite.
-        if key.startswith(("\\SHZ\\SYS64\\", "\\SHZ\\FONTS\\", "\\SHZ\\CERTS\\")) or key == "\\SHZ\\TESTS\\T_HELLO.EXE" or key in theme_paths or key in sound_paths or key in theme_license_hashes:
+        if key.startswith(("\\SHZ\\SYS64\\", "\\SHZ\\FONTS\\", "\\SHZ\\CERTS\\", "\\SHZ\\SYSTEM\\THEMES\\")) or key == "\\SHZ\\TESTS\\T_HELLO.EXE" or key in theme_paths or key in sound_paths or key in theme_license_hashes:
             files.append((path, archive[offset:offset + size]))
     required = {"\\SHZ\\SYS64\\NTDLL.DLL", "\\SHZ\\SYS64\\KERNEL32.DLL",
                 "\\SHZ\\SYS64\\USER32.DLL", "\\SHZ\\SYS64\\GDI32.DLL", "\\SHZ\\SYS64\\SHZDESK.EXE",
