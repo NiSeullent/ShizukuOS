@@ -1,6 +1,6 @@
 # Status: SOURCE-ONLY candidate (not run in a guest, no OS qualification, not Windows 10 compatibility)
 
-## Flat menu-bar-and-dock desktop (2026-12-25) — HOST_TESTED preview, guest run of the shell not done
+## Flat menu-bar-and-dock desktop (2026-12-25) — GUEST_RUN under QEMU TCG, not run on hardware
 
 - New theme key `taskbar.style` = `bar` | `dock`. Slade uses `dock` with a flat light palette; Flute and Jade keep
   the bar. `src/dock.c`: a 28 px menu bar (`ShizukuMenuBar`: system menu, active window name, file/go/window menus,
@@ -10,6 +10,14 @@
 - Window frames (28 px caption, three round buttons at the left, 9 px rounded corners) are drawn by
   `shizukudos/kernel64/gfx_wm.c`; hit testing and buttons are in `shizukudos/win64/dlls/user32`. The Wine preview
   draws Wine's own frames, so it shows none of this.
+- Guest run (QEMU TCG, Kernel64 `shz.desktop`, on a local merge of this branch with the kernel and apps branches):
+  desktop, menu bar, dock, file window, maximize into the work area, close with the unsaved-changes prompt, calendar,
+  app list, Hangul typing in the editor and starting the calculator were driven by injected PS/2 input and checked by
+  screenshot. After the pull requests were merged, a clean build of `main` (3bd779e) booted to the same desktop and
+  opened the file window.
+- `tests/run_k64_gui.py` on that merge: frames match the host model pixel for pixel outside the title text. The
+  remaining failures are the same ones the merge shows without this change (caption/GDI text now uses Noto, not the
+  8x16 font the test expects, and the orphaned-window check).
 
 ## Desktop design and usability pass (2026-12-25) — HOST_TESTED preview, not run in a guest
 - Look: anti-aliased vector icons (`icons.c`, `raster.c`), procedural wallpaper for gradient mode (`art.c`), rounded
