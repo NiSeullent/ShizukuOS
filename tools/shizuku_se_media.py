@@ -65,6 +65,7 @@ DEFAULT_CSMWRAP = SHZ_BUILD / "csm" / "CSMWRAP.EFI"
 CSMWRAP_RECEIPT = SHZ_BUILD / "csm" / "build-result.json"
 DEFAULT_SETUP_DIR = SHZ_BUILD / "install-media"  # install/mkpayload.py --out (agent I1's payload, shipped answer file)
 SETUP_MAIN = "INSTALL.IMG"                        # initial RAM archive: Win64 runtime + SHZSETUP.EXE + answer + payload
+PUBLIC_INSTALLER_MAX = 128 << 20                   # boot_profile/native_installer_capacity.h, public loader
 SETUP_ISO_DIR = "SHZ/SETUP"
 K64_FILES = {  # name on the media -> build output
     "BOOT.ELF": SHZ_BUILD / "kernel64s" / "boot.elf",
@@ -210,7 +211,7 @@ def setup_payload(directory: Path | None, prefix: str = SETUP_ISO_DIR) -> tuple[
     spec = importlib.util.spec_from_file_location("private_native_payload_public_guard", guard_path)
     guard = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(guard)
-    if image.stat().st_size > 64 << 20:
+    if image.stat().st_size > PUBLIC_INSTALLER_MAX:
         raise ValueError("public INSTALL.IMG exceeds the development installer bound")
     for metadata in (directory / "mkpayload-result.json", directory / "payload" / "manifest.json"):
         if not 0 < metadata.stat().st_size <= guard.MAX_JSON:
@@ -373,7 +374,7 @@ def efi_members(loader: Input, csm: Input | None, shzdos: dict[str, Input], mode
                 setup_files: dict[str, bytes] | None = None,
                 menu_timeout: int = MENU_TIMEOUT, private_native_profile=None) -> dict[str, bytes]:
     """The UEFI file set: the El Torito EFI image of the ISO, and the raw disk's FAT volume root."""
-    installer_limit=64*MIB
+    installer_limit=PUBLIC_INSTALLER_MAX
     if private_native_profile is not None:
         sys.path.insert(0,str(ROOT / "shizukudos/install"))
         import native_capacity_profile
@@ -406,7 +407,7 @@ def efi_members(loader: Input, csm: Input | None, shzdos: dict[str, Input], mode
     if setup_files:
         data = setup_files.get(installer, b"")
         if not data or len(data) > installer_limit:
-            raise RuntimeError("the UEFI installer requires actual INSTALL.IMG within the compiled load limit (public default64MiB)")
+            raise RuntimeError("the UEFI installer requires actual INSTALL.IMG within the compiled load limit (public default 128 MiB)")
         if private_native_profile is not None:
             pin=private_native_profile._archive_pin
             if pin is None or (len(data),sha256(data))!=(pin['bytes'],pin['sha256']):

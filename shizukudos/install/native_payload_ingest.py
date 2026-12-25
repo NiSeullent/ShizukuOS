@@ -23,6 +23,7 @@ import types
 DISK_BYTES = 2 << 30
 ESP_BYTES = 2304 << 20
 MAX_JSON = 4 << 20
+PUBLIC_ARCHIVE_MAX = 128 << 20  # the public installer bound, boot_profile/native_installer_capacity.h
 MAX_FILE = 4 << 30
 BLOCK = 4096
 FLOOR = 17 << 30
@@ -616,7 +617,7 @@ def ingest(request_path, request_sha, out, budget_bytes):
 
 
 def archive_entries(raw):
-    need(type(raw) is bytes and 16<=len(raw)<=64<<20 and raw[:8]==b'SHZARC01','bounded installer SHZARC01 required')
+    need(type(raw) is bytes and 16<=len(raw)<=PUBLIC_ARCHIVE_MAX and raw[:8]==b'SHZARC01','bounded installer SHZARC01 required')
     count,reserved=struct.unpack_from('<II',raw,8);need(reserved==0 and 0<count<=65536 and 16+count*136<=len(raw),'bounded installer archive table required')
     entries={};ranges=[];floor=16+count*136
     for i in range(count):
