@@ -14,6 +14,8 @@
 - Guest run (QEMU TCG, `shz.desktop`): shadows, snap preview, left snap, tear-off, top-edge maximise, drag-off and
   green-button restore, control centre and dark mode, driven by injected input and checked by screenshot. The boot
   had no E: volume, so remembering the look across boots was not exercised.
+- File window: rounded flat toolbar buttons, address field, sidebar and list selection and actions menu; the app list
+  shows a scroll thumb when it does not fit (guest run, checked by screenshot).
 - Fixed here: a maximised window lost `WS_MAXIMIZE` when it was fitted to the work area, so it could not be restored.
 - Host checks: `tests/test_theme.c` 218/0 (ASan/UBSan), `shizukudos/tests/test_gfx_auth.py --host-only` PASS.
 
