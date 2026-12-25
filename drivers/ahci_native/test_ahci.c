@@ -669,6 +669,16 @@ static void firmware_link_states(void)
     no_leaks(&m);
 }
 
+static void imsm_anchor(void)
+{
+    uint8_t sector[512]={0};
+    CHECK(!ahci_is_imsm_anchor(sector));
+    memcpy(sector,"Intel Raid ISM Cfg Sig. 1.1.00",30);
+    CHECK(ahci_is_imsm_anchor(sector));
+    sector[23]='_';
+    CHECK(!ahci_is_imsm_anchor(sector));
+}
+
 static void several_ports(void)
 {
     struct model m;struct ahci_device a={0},b={0},scratch={0};struct ahci_ops ops;struct ahci_config cfg=config();
@@ -707,6 +717,7 @@ int main(void)
     slow_completion();
     firmware_link_states();
     several_ports();
+    imsm_anchor();
     printf("PASS: AHCI native core %u assertions; no model DMA freed while active\n",assertions);
     return 0;
 }

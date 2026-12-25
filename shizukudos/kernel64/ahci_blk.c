@@ -8,6 +8,7 @@
  * ahci_native's contract: callbacks return nonzero on success; up to four 512-byte sectors per command; the core polls
  * PxCI/PxTFD with now_us() as its deadline clock (the TSC here, so it also works with interrupts masked) and never
  * touches memory outside the one 4 KiB DMA block it was given. Each disk has its own core instance, DMA block and lock.
+ * A disk carrying Intel RAID (IMSM) metadata is registered read-only: writing to one member would corrupt the array.
  * Errors: the core closes a port after any failed command. The next request reopens it (checked against the disk's
  * serial number and size); a failed read or write is retried once that way, a failed flush is only reported. After
  * AHCI_REOPEN_LIMIT reopen attempts in a row have failed the disk is left alone.
@@ -183,6 +184,21 @@ static int ahci_flush_dev(blk_dev_t *d)
 }
 uint32_t ahci_blk_flushes(void) { return flushes; }
 
+/* 1: the disk must not be written. */
+static int raid_member(ahci_disk_t *a)
+{
+    static uint8_t sector[512];                     /* disk_init() only: one thread */
+    if (a->disk.identity.sectors < 3) return 0;
+    if (ahci_rw(a, 0, a->disk.identity.sectors - 2, 1, sector)) {
+        kprintf("K64 ahci: %s: cannot read the RAID metadata sector, registered read-only\n", a->dev.name);
+        return 1;
+    }
+    if (!ahci_is_imsm_anchor(sector)) return 0;
+    kprintf("K64 ahci: %s: Intel RAID (IMSM) member disk, registered read-only; arrays are not assembled\n",
+            a->dev.name);
+    return 1;
+}
+
 /* Opens port `port` of `h` as the next disk and registers it. */
 static void add_disk(ahci_hba_t *h, unsigned port)
 {
@@ -226,6 +242,7 @@ static void add_disk(ahci_hba_t *h, unsigned port)
     a->dev.irq_mode = "poll";
     a->dev.queue_depth = 1;
     a->dev.max_sectors = AHCI_MAX_SECTORS;
+    if (raid_member(a)) { a->dev.write = 0; a->dev.flags |= BLK_F_READONLY; }
     if (blk_register(&a->dev)) { ahci_close(&a->disk); return; }
     ++ndisk;
 }

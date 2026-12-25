@@ -55,6 +55,15 @@ struct ahci_identity {
     char model[41];
     char serial[21];         /* actual ATA IDENTIFY words10..19, empty if unavailable */
 };
+/* Intel Matrix (IMSM) RAID keeps its metadata anchor in the second-to-last sector of every member disk. */
+static inline int ahci_is_imsm_anchor(const uint8_t sector[512])
+{
+    static const char sig[] = "Intel Raid ISM Cfg Sig. ";
+    unsigned i;
+    for (i = 0; i < sizeof sig - 1; ++i)
+        if (sector[i] != (uint8_t)sig[i]) return 0;
+    return 1;
+}
 /* Zero initialize. No copying, concurrent calls, IRQ reentry or direct field
  * modification while live. Storage/callbacks must outlive retained DMA. */
 struct ahci_device {
