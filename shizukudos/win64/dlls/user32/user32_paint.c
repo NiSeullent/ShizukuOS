@@ -300,6 +300,23 @@ DT_ASSERT(DT_HIDEPREFIX, SHZ_TL_DT_HIDEPREFIX); DT_ASSERT(DT_PREFIXONLY, SHZ_TL_
 
 typedef struct { HDC hdc; DWORD err; } dt_ctx_t;
 
+/* Menus and message boxes measure before they have a DC; they draw with the default font, so a private memory DC
+ * that keeps the default font gives the same advances gdi32 draws with. */
+int u32_text_px(LPCWSTR s, int n)
+{
+    static HDC measure_dc;
+    HDC dc = measure_dc;
+    SIZE sz;
+    if (n <= 0) return 0;
+    if (!dc) {
+        HDC fresh = CreateCompatibleDC(0);
+        if (!fresh) return n * 8;                       /* no GDI: a nominal advance keeps the layout usable */
+        if (InterlockedCompareExchangePointer((PVOID *)&measure_dc, fresh, 0) != 0) DeleteDC(fresh);
+        dc = measure_dc;
+    }
+    return GetTextExtentPoint32W(dc, s, n, &sz) ? sz.cx : n * 8;
+}
+
 static int dt_fail(dt_ctx_t *c)
 {
     const DWORD e = GetLastError();
