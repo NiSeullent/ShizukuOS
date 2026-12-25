@@ -1328,6 +1328,7 @@ static void inject_bad_slot(int how)
 
 #define T_HELLO "\\SHZ\\TESTS\\T_HELLO.EXE"
 #define T_CON "\\SHZ\\TESTS\\T_W64CON.EXE"
+#define T_ECHO "\\SHZ\\TESTS\\T_W98W64_ECHO.EXE"
 
 /* PMA fixtures use the actual channel and a separately scheduled service, so
  * SIGNAL may complete WAIT before its own reply. Keep unrelated replies rather
@@ -1825,6 +1826,18 @@ static void selftest(void)
         collect(pid, 1, "", "argc=", 0, &rr, 10000);
         CHECK("the pool-carried command line reached the process intact (263 chars)", rr.got_exit && rr.exited.exit_code == 0 &&
               contains(&rr, "cmdline=263 chars argc=2"));
+        cl_simple(SHZ_OP_W64_RELEASE, pid, 0);
+    }
+
+    /* the Win98 connection fixture reads one line from the bridged stdin: it exits 40 + the line's length */
+    if (fs_lookup(T_ECHO)) {
+        rc = cl_create(T_ECHO, "T_W98W64_ECHO.EXE", &ev, 0);
+        pid = ev.pid;
+        CHECK("CREATE T_W98W64_ECHO.EXE answers STARTED", rc == SHZ_OK && ev.state == SHZ_W64_PS_STARTED && pid != 0);
+        collect(pid, 1, "ping\r\n", "W98W64-ECHO-READY", 0, &rr, 10000);
+        CHECK("T_W98W64_ECHO.EXE: the line sent over the bridge is echoed and the exit code is 44, no fault",
+              rr.got_exit && rr.exited.exit_code == 44 && rr.exited.fault_status == 0 &&
+              contains(&rr, "W98W64-ECHO-GOT[ping]"));
         cl_simple(SHZ_OP_W64_RELEASE, pid, 0);
     }
 

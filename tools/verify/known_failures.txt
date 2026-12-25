@@ -2,6 +2,3 @@
 # They are still run and printed as KNOWN. Fix them and delete the line; do not add lines to get a
 # new change through.
 
-# Guest applications that do not exit 0 under QEMU TCG.
-K64 test FAIL: Win64 app T_GUI_NATIVE.EXE exits 0 without a fault
-K64 test FAIL: Win64 app T_W98W64_ECHO.EXE exits 0 without a fault
