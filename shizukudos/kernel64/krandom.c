@@ -14,8 +14,11 @@
  * Without RDRAND/RDSEED (Intel before Ivy Bridge, many VMs) the generator still works: the boot jitter sample and the
  * interrupt timings are the entropy. That is what Windows and Linux do on such CPUs; the previous user-mode source
  * (RDRAND only) failed outright there, and with it every caller of ProcessPrng (Chromium's base included).
+ *
+ * Any CPU may call krandom_get, so pool and key change only under state_lock (interrupts off).
  */
 #include "proc_internal.h"
+#include "../kcommon/pma_sync.h"
 
 /* ---------------------------------------------------------------- BLAKE2s-256 (RFC 7693) */
 typedef struct { uint32_t h[8], t[2], f[2]; uint8_t buf[64]; size_t n; } b2s_t;
@@ -119,6 +122,7 @@ static uint64_t fast[4];                             /* per-interrupt mixing, fo
 static unsigned fast_count;
 static uint64_t irqs_total, jitter_bits;
 static int ready, hw_rdrand, hw_rdseed;
+static pma_ticketlock_t state_lock;                  /* guards everything above */
 
 static inline uint64_t rdtsc(void) { uint32_t lo, hi; __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi)); return (uint64_t)hi << 32 | lo; }
 
@@ -215,6 +219,8 @@ void krandom_init(const void *boot_data, size_t boot_len)
     uint32_t a = 1, b = 0, c = 0, d = 0;
     uint64_t v, t;
     unsigned i, hw_words = 0;
+    const uint64_t f = irq_save();                   /* krandom_irq must not fold into a pool being initialised */
+    const uint32_t ticket = pma_ticket_lock(&state_lock);
     b2s_init(&pool);
     __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
     hw_rdrand = (int)((c >> 30) & 1u);
@@ -232,6 +238,8 @@ void krandom_init(const void *boot_data, size_t boot_len)
     collect_jitter(4096);
     crng_reseed();
     ready = 1;
+    pma_ticket_unlock(&state_lock, ticket);
+    irq_restore(f);
     kprintf("K64 test %s: random: BLAKE2s-256 and ChaCha20 known-answer tests\n", krandom_selftest() ? "PASS" : "FAIL");
     kprintf("K64 random: pool seeded (%u hardware words%s%s, %llu jitter bits credited); ChaCha20 CSPRNG ready\n",
             hw_words, hw_rdseed ? ", RDSEED" : "", hw_rdrand ? ", RDRAND" : ", no RDRAND", jitter_bits);
@@ -240,13 +248,17 @@ void krandom_init(const void *boot_data, size_t boot_len)
 /* Every hardware interrupt: the arrival time is the entropy (cheap: no hashing here). */
 void krandom_irq(uint64_t vector, uint64_t rip)
 {
-    const uint64_t t = rdtsc();
+    const uint64_t t = rdtsc();                      /* sampled before any wait for the lock */
+    const uint64_t f = irq_save();
+    const uint32_t ticket = pma_ticket_lock(&state_lock);
     fast[0] += t; fast[1] ^= rip; fast[2] = (fast[2] << 13 | fast[2] >> 51) ^ fast[0] ^ vector; fast[3] += fast[2] * 0x9e3779b97f4a7c15ull;
     ++irqs_total;
     if (++fast_count >= 64) {                        /* fold into the pool */
         b2s_update(&pool, fast, sizeof fast);
         fast_count = 0;
     }
+    pma_ticket_unlock(&state_lock, ticket);
+    irq_restore(f);
 }
 
 /* Fill buf with n bytes. Always succeeds once krandom_init ran. */
@@ -254,9 +266,10 @@ void krandom_get(void *buf, size_t n)
 {
     uint8_t block[64];
     uint8_t *p = buf;
-    uint64_t f = irq_save();
     unsigned i;
     if (!ready) krandom_init(0, 0);                  /* never output from an unseeded generator */
+    const uint64_t f = irq_save();
+    const uint32_t ticket = pma_ticket_lock(&state_lock);
     if (irqs_total - crng_reseed_irqs >= 1000)       /* about once a second of timer interrupts */
         crng_reseed();
     while (n) {
@@ -268,6 +281,7 @@ void krandom_get(void *buf, size_t n)
     chacha20_block(crng_key, ++crng_counter, block); /* fast key erasure: the next key is keystream nobody saw */
     for (i = 0; i < 8; ++i) crng_key[i] = le32(block + 4 * i);
     memset(block, 0, sizeof block);
+    pma_ticket_unlock(&state_lock, ticket);
     irq_restore(f);
 }
 

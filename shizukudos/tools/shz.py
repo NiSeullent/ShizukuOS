@@ -172,6 +172,8 @@ def suite_host(results):
     run_script(results, "Kernel64 standalone RAM plan with firmware holes (memholes.h, stub -m32 and loader/kernel "
                         "64-bit, ASan/UBSan)", [SHZ / "kernel64" / "standalone" / "test_memplan.py"],
                expect_marker="\nPASS")
+    run_script(results, "Kernel64 random number generator under concurrent callers (host stubs)",
+               [SHZ / "tests" / "test_k64_krandom_host.py"], expect_marker="\nPASS")
     # Determinism: rebuilding CSMWrap twice must give identical bytes (fixed BUILD_VERSION, no git describe).
     hashes = []
     for _ in range(2):
