@@ -301,6 +301,14 @@ static void OnPaint(HWND hwnd)
     for (i = 0; i < g_nrows - 1; ++i) PaintRow(dc, i);
     if (saved) RestoreDC(dc, saved);
 
+    if (g_body_extent > g_body_end) {                                /* more below: a thin scroll thumb says so */
+        const int view = g_body_end - g_body_top, total = g_body_extent - g_body_top;
+        const int thumb = ShzClamp((int)((long long)view * view / total), ShzPx(28), view);
+        r.right = c.right - ShzPx(2); r.left = r.right - ShzPx(4);
+        r.top = g_body_top + (int)((long long)(view - thumb) * g_scroll / (total - view)); r.bottom = r.top + thumb;
+        ShzGfxRound(dc, &r, ShzPx(2), TC(th->menu_text), TC(th->menu_text), 80);
+    }
+
     r = c; r.top = g_body_end;                                       /* bottom bar */
     ShzFill(dc, &r, ShzTint(TC(th->start_bg_bottom), TC(th->menu_text), 4));
     r.bottom = r.top + 1; ShzFill(dc, &r, TC(th->menu_separator));
