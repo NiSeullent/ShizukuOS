@@ -110,6 +110,8 @@ def verify_inputs(items):
         check(items, f"{kind} build matches current source", not stale, ", ".join(stale[:8]))
     files = receipts["runtime"]["archive"]["files"]
     check(items, "WIN64.IMG contains the production desktop", SHELL_PATH in [f.upper() for f in files])
+    check(items, "SHZDESK.EXE is the development desktop this test drives (win64/build.py --dev-desktop)",
+          r"\SHZ\SYS64\SHZDEVDESK.EXE" not in [f.upper() for f in files])
     return {"artifacts": hashes, "receipts": {n: sha(p) for n, p in RECEIPTS.items()}, "runtime_archive_files": files}
 
 
