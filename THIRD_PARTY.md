@@ -232,3 +232,24 @@ header; supported lookup fields do not imply full modern geography/NLS support.
   License 1.1 and publisher README in private ignored build storage. No font is
   installed or registered by the corpus tool. See
   `docs/DIRECTWRITE_FONT_CORPUS_6970.md`.
+
+## ShizukuOS Win64 runtime graphics and data libraries
+
+`shizukudos/win64/gfxlibs/build.py` builds these into `WIN64.IMG` as separate
+DLLs (`\SHZ\SYS64`). Sources are fetched at the commit pinned in
+`shizukudos/upstream/manifest.json` into ignored `build/upstream`; they are not
+modified and not committed. Each upstream's licence files are packed under
+`\SHZ\LICENSES\<name>`. None of them is linked into a kernel. `gdi32.dll` links
+FreeType statically (FreeType is used under the GPL-2.0 option of its dual
+licence).
+
+| Library | Licence |
+| --- | --- |
+| zlib (with minizip), libpng, stb, nanosvg, qoi, libtess2, portablegl, plutosvg, expat, cJSON | zlib, libpng, MIT, public domain or SGI-B-2.0 (exact identifier per manifest entry) |
+| PlutoVG | MIT; its FreeType-derived rasteriser files are used under FreeType's GPL-2.0 option |
+| libjpeg-turbo | IJG and BSD-3-Clause |
+| libwebp, lcms2, OpenJPEG, utf8proc | BSD-3-Clause, MIT, BSD-2-Clause, MIT with Unicode data terms |
+| FreeType | FTL or GPL-2.0-or-later |
+| Noto Sans (google/fonts), Noto Sans KR (notofonts/noto-cjk Sans2.004) | OFL-1.1 (font data, packed under `\SHZ\FONTS` with licence texts) |
+
+This work is based in part on the work of the Independent JPEG Group.
