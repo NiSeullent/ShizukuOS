@@ -16,6 +16,7 @@
  */
 #include "shzcrt.h"
 #include "shell.h"
+#include "dock.h"
 #include "layout.h"
 #include "icons.h"
 #include "fileops.h"
@@ -946,12 +947,13 @@ HWND ShzFilesOpen(const WCHAR *path)
     int off = g_shell.files_windows * ShzPx(24);
     int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
     int width = ShzPx(940), height = ShzPx(640), x, y;
+    int top = ShzMenuBarHeight(), bottom = sh - ShzPx(TH()->taskbar_height) - (ShzDockStyle() ? ShzPx(8) : 0);
     if (width > sw-ShzPx(32)) width=sw-ShzPx(32);
-    if (height > sh-ShzPx(TH()->taskbar_height)-ShzPx(48)) height=sh-ShzPx(TH()->taskbar_height)-ShzPx(48);
+    if (height > bottom-top-ShzPx(48)) height=bottom-top-ShzPx(48);
     if (width<320 || height<240) { ShzSetStatus(IDS_ERR_WINDOW, ERROR_INVALID_PARAMETER); return NULL; }
-    x=(sw-width)/2+off; y=(sh-ShzPx(TH()->taskbar_height)-height)/2+off;
+    x=(sw-width)/2+off; y=top+(bottom-top-height)/2+off;
     if (x+width>sw) x=sw-width;
-    if (y+height>sh-ShzPx(TH()->taskbar_height)) y=sh-ShzPx(TH()->taskbar_height)-height;
+    if (y+height>bottom) y=bottom-height;
     if (g_shell.files_windows >= SHZ_MAX_FILES_WINDOWS) { ShzSetStatus(IDS_ERR_FILES_LIMIT, 0); return NULL; }
     w = (FILESWND *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *w);
     if (!w) { ShzSetStatus(IDS_ERR_WINDOW, ERROR_NOT_ENOUGH_MEMORY); return NULL; }

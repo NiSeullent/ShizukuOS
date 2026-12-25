@@ -22,6 +22,7 @@
 #include "calendar.h"
 #include "catalog.h"
 #include "winctl.h"
+#include "dock.h"
 #include "shz_text_diag.h" /* existing genuine Noto pixel measurement declaration */
 
 #define ICON_W ShzPx(TH()->icons_cell_w)         /* theme metrics; paint and hit-test share IconRect */
@@ -59,16 +60,18 @@ static void BuildIcons(void)
 
 static int IconsPerColumn(void)
 {
-    int usable = GetSystemMetrics(SM_CYSCREEN) - ShzPx(TH()->taskbar_height) - ShzPx(16);
+    int usable = GetSystemMetrics(SM_CYSCREEN) - ShzMenuBarHeight() - ShzPx(TH()->taskbar_height) - ShzPx(16);
     int rows = usable / (ICON_H + ShzPx(4));
     return rows < 1 ? 1 : rows;
 }
 
-/* column-major from the top left corner */
+/* column-major: from the top left corner, or in the dock style from the top right below the menu bar */
 static void IconRect(int i, RECT *r)
 {
     int margin = ShzPx(10), gap = ShzPx(4), per = IconsPerColumn();
-    r->left = margin + (i / per) * (ICON_W + gap); r->top = margin + (i % per) * (ICON_H + gap);
+    r->left = margin + (i / per) * (ICON_W + gap);
+    if (ShzDockStyle()) r->left = GetSystemMetrics(SM_CXSCREEN) - r->left - ICON_W;
+    r->top = ShzMenuBarHeight() + margin + (i % per) * (ICON_H + gap);
     r->right = r->left + ICON_W; r->bottom = r->top + ICON_H;
 }
 
@@ -239,8 +242,8 @@ static LRESULT CALLBACK DesktopProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         per = IconsPerColumn();
         if (wp == VK_DOWN) g_isel = g_isel < 0 ? 0 : (g_isel + 1) % g_nicons;
         else if (wp == VK_UP) g_isel = g_isel < 0 ? 0 : (g_isel + g_nicons - 1) % g_nicons;
-        else if (wp == VK_RIGHT) { if (g_isel >= 0 && g_isel + per < g_nicons) g_isel += per; }
-        else if (wp == VK_LEFT) { if (g_isel >= per) g_isel -= per; }
+        else if (wp == (ShzDockStyle() ? VK_LEFT : VK_RIGHT)) { if (g_isel >= 0 && g_isel + per < g_nicons) g_isel += per; }
+        else if (wp == (ShzDockStyle() ? VK_RIGHT : VK_LEFT)) { if (g_isel >= per) g_isel -= per; }
         else if (wp == VK_RETURN) { IconOpen(g_isel); return 0; }
         else if (wp == VK_F5) { Refresh(); return 0; }
         else if (wp == VK_APPS && g_isel >= 0) {

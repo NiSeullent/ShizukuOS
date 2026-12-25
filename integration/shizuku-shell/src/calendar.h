@@ -5,7 +5,7 @@
 #include "shell.h"
 
 BOOL ShzCalendarRegister(void);
-void ShzCalendarToggle(int right, int bottom);     /* screen point the flyout's lower right corner sits at */
+void ShzCalendarToggle(int right, int y, BOOL below);   /* right edge; y is its top if below, else its bottom */
 void ShzCalendarClose(void);
 void ShzCalendarDestroy(void);
 int  ShzWeekday(int year, int month, int day);     /* 0 = Sunday */

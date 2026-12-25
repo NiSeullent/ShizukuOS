@@ -155,14 +155,12 @@ static void Reveal(void)
 /* The window keeps its bottom edge above the taskbar while its height follows the query. */
 static void Place(void)
 {
-    RECT sr, tr;
     int x, y;
-    ShzTaskbarGetStartRect(&sr);
-    if (!GetWindowRect(g_shell.tray, &tr)) return;
-    x = tr.left + sr.left;
+    BOOL below;
+    ShzStartAnchor(&x, &y, &below);
     if (x + g_menu_w > GetSystemMetrics(SM_CXSCREEN)) x = GetSystemMetrics(SM_CXSCREEN) - g_menu_w;
     if (x < 0) x = 0;
-    y = tr.top - g_menu_h - ShzPx(6);
+    if (!below) y -= g_menu_h;
     if (y < 0) y = 0;
     SetWindowPos(g_shell.startmenu, HWND_TOPMOST, x, y, g_menu_w, g_menu_h, SWP_NOACTIVATE);
     ShzRoundWindow(g_shell.startmenu, g_menu_w, g_menu_h, ShzPx(TH()->window_corner_radius) * 3 / 2);
@@ -250,7 +248,7 @@ static void PaintSearch(HDC dc, int width)
     ShzGfxOutline(dc, &box, ShzPx(th->window_corner_radius), TC(th->border_focus), 210);
     icon.left = box.left + ShzPx(12); icon.top = box.top + (SEARCH_H - ShzPx(20)) / 2;
     icon.right = icon.left + ShzPx(20); icon.bottom = icon.top + ShzPx(20);
-    ShzDrawIcon(dc, &icon, SHZ_ICON_SEARCH, TC(th->border_focus));
+    ShzDrawIcon(dc, &icon, SHZ_ICON_FIND, TC(th->menu_header_text));
     text = box; text.left = icon.right + ShzPx(10); text.right -= ShzPx(10);
     if (g_qlen) {
         SIZE size;

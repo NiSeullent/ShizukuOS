@@ -1,5 +1,16 @@
 # Status: SOURCE-ONLY candidate (not run in a guest, no OS qualification, not Windows 10 compatibility)
 
+## Flat menu-bar-and-dock desktop (2026-12-25) — HOST_TESTED preview, guest run of the shell not done
+
+- New theme key `taskbar.style` = `bar` | `dock`. Slade uses `dock` with a flat light palette; Flute and Jade keep
+  the bar. `src/dock.c`: a 28 px menu bar (`ShizukuMenuBar`: system menu, active window name, file/go/window menus,
+  Hangul toggle, search, clock with calendar) and a floating dock that is the `Shell_TrayWnd` window (pinned
+  programs, running marks, open windows, tooltips, right-click menu).
+- Flat original icons and a flat solid-colour wallpaper. No Apple assets, icons or code.
+- Window frames (28 px caption, three round buttons at the left, 9 px rounded corners) are drawn by
+  `shizukudos/kernel64/gfx_wm.c`; hit testing and buttons are in `shizukudos/win64/dlls/user32`. The Wine preview
+  draws Wine's own frames, so it shows none of this.
+
 ## Desktop design and usability pass (2026-12-25) — HOST_TESTED preview, not run in a guest
 - Look: anti-aliased vector icons (`icons.c`, `raster.c`), procedural wallpaper for gradient mode (`art.c`), rounded
   shell surfaces (`gfx.c`), new Slade palette with a dark taskbar; Flute and Jade metrics adjusted.

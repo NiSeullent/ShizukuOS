@@ -18,6 +18,8 @@
 
 #include "user32_hangul.h"
 
+void u32_work_area(RECT *wa, LONG width, LONG height);
+
 /* private gdi32 exports (win64/dlls/gdi32/gdi_win.c, gdi_rgn.c) */
 HDC WINAPI ShzGdiWindowDC(HWND hwnd, int cx, int cy, const RECT *sysclip, int nclip);
 BOOL WINAPI ShzGdiWindowDCRelease(HDC hdc);

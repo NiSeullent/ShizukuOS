@@ -28,6 +28,7 @@
 #include "calendar.h"
 #include "catalog.h"
 #include "shz_ime.h"
+#include "dock.h"
 
 /* Published theme metrics are scaled consistently for painting, hit testing
  * and work-area reservation. Start | live task windows | status/clock form
@@ -53,7 +54,11 @@ static HANDLE g_ime;                      /* shared input-language state (shz_im
 enum { HIT_START = -1, HIT_NONE = -2, HIT_CLOCK = -3, HIT_IME = -4, HIT_PEEK = -5 };
 static int g_hover = HIT_NONE;            /* 0..63 = task */
 
-void ShzTaskbarInvalidate(void) { if (g_shell.tray) InvalidateRect(g_shell.tray, NULL, FALSE); }
+void ShzTaskbarInvalidate(void)
+{
+    if (ShzDockStyle()) ShzDockTick();
+    else if (g_shell.tray) InvalidateRect(g_shell.tray, NULL, FALSE);
+}
 
 /* Single geometry source for paint, hover and click: Start | task buttons | [+N] | [status] | A | clock | edge.
  * The status box exists only while a real transient message is visible, and the overflow box only while task
@@ -297,7 +302,7 @@ static void OnClick(HWND hwnd, int x, int y)
     }
     ShzStartMenuClose();
     if (hit == HIT_CLOCK) {
-        if (GetWindowRect(hwnd, &wr)) ShzCalendarToggle(wr.left + g.peek.right - ShzPx(6), wr.top - ShzPx(6));
+        if (GetWindowRect(hwnd, &wr)) ShzCalendarToggle(wr.left + g.peek.right - ShzPx(6), wr.top - ShzPx(6), FALSE);
     } else if (hit == HIT_IME) ToggleLanguage();
     else if (hit == HIT_PEEK) ShzShowDesktop();
     else if (hit >= 0 && hit < g.task_count && IsWindow(g.task_handles[hit])) {
@@ -347,20 +352,34 @@ static void OnHover(HWND hwnd, int x, int y)
 static LRESULT CALLBACK TrayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
-    case WM_PAINT: OnPaint(hwnd); return 0;
+    case WM_PAINT: if (ShzDockStyle()) ShzDockPaint(hwnd); else OnPaint(hwnd); return 0;
     case WM_ERASEBKGND: return 1;
-    case WM_MOUSEMOVE: OnHover(hwnd, (short)LOWORD(lp), (short)HIWORD(lp)); return 0;
-    case WM_MOUSELEAVE: g_hover = HIT_NONE; InvalidateRect(hwnd, NULL, FALSE); return 0;
-    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: OnClick(hwnd, (short)LOWORD(lp), (short)HIWORD(lp)); return 0;
-    case WM_RBUTTONUP: OnContext(hwnd, (short)LOWORD(lp), (short)HIWORD(lp)); return 0;
+    case WM_MOUSEMOVE:
+        if (ShzDockStyle()) ShzDockHover(hwnd, (short)LOWORD(lp), (short)HIWORD(lp));
+        else OnHover(hwnd, (short)LOWORD(lp), (short)HIWORD(lp));
+        return 0;
+    case WM_MOUSELEAVE:
+        if (ShzDockStyle()) ShzDockLeave(hwnd);
+        else { g_hover = HIT_NONE; InvalidateRect(hwnd, NULL, FALSE); }
+        return 0;
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK:
+        if (ShzDockStyle()) ShzDockClick(hwnd, (short)LOWORD(lp), (short)HIWORD(lp));
+        else OnClick(hwnd, (short)LOWORD(lp), (short)HIWORD(lp));
+        return 0;
+    case WM_RBUTTONUP:
+        if (ShzDockStyle()) ShzDockContext(hwnd, (short)LOWORD(lp), (short)HIWORD(lp));
+        else OnContext(hwnd, (short)LOWORD(lp), (short)HIWORD(lp));
+        return 0;
     case WM_MBUTTONUP: {                                   /* middle click closes that window */
+        if (ShzDockStyle()) { ShzDockMiddle(hwnd, (short)LOWORD(lp), (short)HIWORD(lp)); return 0; }
         RECT c; TRAYGEOM g; POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) }; int hit;
         GetClientRect(hwnd, &c); TrayInputGeometry(&c, &g); hit = TrayHit(&g, pt);
         if (hit >= 0 && hit < g.task_count && IsWindow(g.task_handles[hit])) PostMessageW(g.task_handles[hit], WM_CLOSE, 0, 0);
         return 0; }
     case WM_TIMER:
         if (wp == SHZ_TIMER_TASKS) ShzTasksRefresh();
-        InvalidateRect(hwnd, NULL, FALSE);
+        if (ShzDockStyle()) ShzDockTick();
+        else InvalidateRect(hwnd, NULL, FALSE);
         return 0;
     case WM_KEYDOWN: case WM_SYSKEYDOWN:
         if (ShzGlobalKey((UINT)wp)) return 0;
@@ -370,6 +389,7 @@ static LRESULT CALLBACK TrayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         KillTimer(hwnd, SHZ_TIMER_CLOCK);
         KillTimer(hwnd, SHZ_TIMER_TASKS);
         if (g_ime) { CloseHandle(g_ime); g_ime = NULL; }
+        ShzDockRemove();
         if (g_shell.tray == hwnd) g_shell.tray = NULL;      /* no dangling handle for ShzSetStatus/cleanup */
         if (g_workarea_changed)
             SystemParametersInfoW(SPI_SETWORKAREA, 0, &g_old_workarea, SPIF_SENDCHANGE);
@@ -382,27 +402,51 @@ static LRESULT CALLBACK TrayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 /* Theme reload: new height/widths/colours. Same tray window and class; work area re-reserved (the ORIGINAL work area
  * saved at creation is still what WM_DESTROY restores). Position stays at the bottom: top/left/right/autohide
  * requests are retained and reported as unsupported (SHZ_CAP_TASKBAR_EDGE). */
+static void Reserve(void)
+{
+    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    RECT wa, tr;
+    wa.left = 0; wa.top = ShzMenuBarHeight(); wa.right = sw; wa.bottom = sh - g_tray_h;
+    if (ShzDockStyle() && GetWindowRect(g_shell.tray, &tr)) wa.bottom = tr.top;
+    if (SystemParametersInfoW(SPI_SETWORKAREA, 0, &wa, SPIF_SENDCHANGE)) g_workarea_changed = TRUE;
+}
+
 void ShzTaskbarRelayout(void)
 {
     int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
-    RECT wa;
     if (!g_shell.tray || sw <= 0 || sh <= 0) return;
     g_geometry_valid = FALSE;
     g_tray_h = ShzPx(TH()->taskbar_height);
-    if (g_tray_h < START_H + 4) g_tray_h = START_H + 4;
-    if (!SetWindowPos(g_shell.tray, HWND_TOPMOST, 0, sh - g_tray_h, sw, g_tray_h, SWP_NOACTIVATE))
-        ShzSetStatus(IDS_ERR_WINDOW, GetLastError());
-    wa.left = 0; wa.top = 0; wa.right = sw; wa.bottom = sh - g_tray_h;
-    if (SystemParametersInfoW(SPI_SETWORKAREA, 0, &wa, SPIF_SENDCHANGE)) g_workarea_changed = TRUE;
+    if (ShzDockStyle()) {
+        if (!ShzDockRelayout()) ShzSetStatus(IDS_ERR_WINDOW, GetLastError());
+    } else {
+        ShzDockRemove();
+        if (g_tray_h < START_H + 4) g_tray_h = START_H + 4;
+        if (!SetWindowPos(g_shell.tray, HWND_TOPMOST, 0, sh - g_tray_h, sw, g_tray_h, SWP_NOACTIVATE))
+            ShzSetStatus(IDS_ERR_WINDOW, GetLastError());
+    }
+    Reserve();
     InvalidateRect(g_shell.tray, NULL, FALSE);
+    if (g_shell.desktop) InvalidateRect(g_shell.desktop, NULL, FALSE);
+}
+
+/* Where the Start panel hangs: above the Start button, or below the menu bar's logo. */
+void ShzStartAnchor(int *x, int *y, BOOL *below)
+{
+    RECT sr, tr;
+    if (ShzDockStyle()) { *x = ShzPx(8); *y = ShzMenuBarHeight() + ShzPx(4); *below = TRUE; return; }
+    ShzTaskbarGetStartRect(&sr);
+    if (!GetWindowRect(g_shell.tray, &tr)) SetRect(&tr, 0, GetSystemMetrics(SM_CYSCREEN), 0, 0);
+    *x = tr.left + sr.left; *y = tr.top - ShzPx(6); *below = FALSE;
 }
 
 BOOL ShzTaskbarCreate(void)
 {
     WNDCLASSEXW wc;
     int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
-    RECT wa;
+    BOOL wa_saved;
     if (sw <= 0 || sh <= 0) { ShzSetStatus(IDS_ERR_WINDOW, GetLastError()); return FALSE; }
+    if (!ShzDockRegister()) { ShzSetStatus(IDS_ERR_CLASS, GetLastError()); return FALSE; }
     /* RegLoadSettings minimum height (traywnd.cpp 1659-1686) is replaced by the theme's taskbar.height, which the
      * schema bounds to >= buttons.height + 4 (the old formula gave 34 with the system metrics of the default scheme). */
     g_geometry_valid = FALSE;
@@ -419,10 +463,7 @@ BOOL ShzTaskbarCreate(void)
                                    NULL, NULL, g_shell.inst, NULL);
     if (!g_shell.tray) { ShzSetStatus(IDS_ERR_WINDOW, GetLastError()); return FALSE; }
 
-    if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &g_old_workarea, 0)) {
-        wa.left = 0; wa.top = 0; wa.right = sw; wa.bottom = sh - g_tray_h;
-        g_workarea_changed = SystemParametersInfoW(SPI_SETWORKAREA, 0, &wa, SPIF_SENDCHANGE) != 0;
-    }
+    wa_saved = SystemParametersInfoW(SPI_GETWORKAREA, 0, &g_old_workarea, 0);
     if (!SetTimer(g_shell.tray, SHZ_TIMER_CLOCK, 1000, NULL) || !SetTimer(g_shell.tray, SHZ_TIMER_TASKS, 1000, NULL)) {
         DWORD err = GetLastError();
         KillTimer(g_shell.tray, SHZ_TIMER_CLOCK);
@@ -433,6 +474,8 @@ BOOL ShzTaskbarCreate(void)
     g_shell.timers_ok = TRUE;
     g_ime = CreateEventW(NULL, TRUE, FALSE, SHZ_IME_EVENT_NAME);   /* holds the mode while the shell runs */
     ShowWindow(g_shell.tray, SW_SHOWNOACTIVATE);
+    if (ShzDockStyle() && !ShzDockRelayout()) { ShzSetStatus(IDS_ERR_WINDOW, GetLastError()); return FALSE; }
+    if (wa_saved) Reserve();
     UpdateWindow(g_shell.tray);
     return TRUE;
 }

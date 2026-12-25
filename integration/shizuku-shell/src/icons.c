@@ -29,7 +29,7 @@ static void Poly(PEN *p, const float *xy, int n, uint32_t c, int a)
     ShzRasterPoly(p->s, pt, n, c, a);
 }
 
-static void Drop(PEN *p, float cx, float cy, float r, uint32_t top, uint32_t bottom)
+static void Drop(PEN *p, float cx, float cy, float r, uint32_t c)
 {
     /* circle body with a pointed tip: tangent points at +-36 degrees from the horizontal */
     SHZ_PT pt[64];
@@ -39,8 +39,7 @@ static void Drop(PEN *p, float cx, float cy, float r, uint32_t top, uint32_t bot
         float a = -0.62f + (float)i * (3.14159265f + 1.24f) / 40.0f;        /* right shoulder, under, left shoulder */
         pt[n].x = X(cx + r * ShzSinf(a + 1.5707963f)); pt[n].y = Y(cy + r * ShzSinf(a)); ++n;
     }
-    ShzRasterPoly(p->s, pt, n, bottom, 255);
-    Dot(p, cx - r * 0.12f, cy - r * 0.12f, r * 0.66f, top, 90);
+    ShzRasterPoly(p->s, pt, n, c, 255);
     Stroke(p, cx - r * 0.55f, cy + r * 0.05f, cx - r * 0.30f, cy + r * 0.45f, r * 0.17f, 0xffffff, 225);
 }
 
@@ -61,71 +60,72 @@ static void Gear(PEN *p, float cx, float cy, float r, uint32_t c)
     ShzRasterPoly(p->s, pt, n, c, 255);
 }
 
-static void Page(PEN *p, uint32_t accent, uint32_t deep)
+/* Flat rounded square that carries a white pictogram. */
+static void Tile(PEN *p, uint32_t c) { Flat(p, 5, 5, 54, 54, 13, c); }
+
+static void Page(PEN *p, uint32_t accent)
 {
-    static const float paper[] = { 14,5, 40,5, 52,17, 52,59, 14,59 };
-    static const float fold[] = { 40,5, 52,17, 40,17 };
-    static const float edge[] = { 13,4, 40.5f,4, 53,16.5f, 53,60, 13,60 };
-    Poly(p, edge, 5, deep, 120);
-    Poly(p, paper, 5, 0xfbfcfe, 255);
-    Poly(p, fold, 3, ShzMixRgb(accent, 0xffffff, 110), 255);
-    Flat(p, 20, 22, 18, 3.5f, 1.5f, accent);
-    Flat(p, 20, 30, 26, 3.5f, 1.5f, ShzMixRgb(accent, 0xffffff, 130));
-    Flat(p, 20, 38, 26, 3.5f, 1.5f, ShzMixRgb(accent, 0xffffff, 130));
-    Flat(p, 20, 46, 17, 3.5f, 1.5f, ShzMixRgb(accent, 0xffffff, 130));
+    static const float edge[] = { 12,4, 40.5f,4, 54,17.5f, 54,61, 12,61 };
+    static const float paper[] = { 14,6, 39.7f,6, 52,18.3f, 52,59, 14,59 };
+    static const float fold[] = { 39,6, 52,19, 39,19 };
+    Poly(p, edge, 5, 0xc7c7cc, 255);
+    Poly(p, paper, 5, 0xffffff, 255);
+    Poly(p, fold, 3, 0xd1d1d6, 255);
+    Flat(p, 20, 23, 16, 4, 2, accent);
+    Flat(p, 20, 32, 26, 4, 2, 0xc7c7cc);
+    Flat(p, 20, 41, 26, 4, 2, 0xc7c7cc);
+    Flat(p, 20, 50, 17, 4, 2, 0xc7c7cc);
 }
 
 static void Draw(PEN *p, int kind, uint32_t accent)
 {
-    uint32_t light = ShzMixRgb(accent, 0xffffff, 120), lighter = ShzMixRgb(accent, 0xffffff, 190);
-    uint32_t deep = ShzMixRgb(accent, 0x0b1a30, 120);
     switch (kind) {
     case SHZ_ICON_COMPUTER:
-        Flat(p, 26, 46, 12, 9, 2, 0x8d99ab);
-        Box(p, 16, 53, 32, 6, 3, 0xc7d0dc, 0x9aa6b8, 255);
-        Box(p, 4, 7, 56, 41, 6, 0x45546f, 0x202c42, 255);
-        Box(p, 8, 11, 48, 33, 3, ShzMixRgb(accent, 0xffffff, 90), ShzMixRgb(accent, 0x1d4f9a, 170), 255);
-        { static const float sheen[] = { 8,11, 36,11, 16,44, 8,44 }; Poly(p, sheen, 4, 0xffffff, 34); }
+        Flat(p, 27, 45, 10, 10, 1, 0xaeaeb2);
+        Flat(p, 17, 53, 30, 5, 2.5f, 0xc7c7cc);
+        Flat(p, 4, 8, 56, 39, 6, 0x3a3a3c);
+        Flat(p, 8, 12, 48, 31, 3, accent);
         break;
     case SHZ_ICON_FOLDER:
-        Box(p, 5, 11, 26, 14, 5, deep, deep, 255);
-        Box(p, 5, 16, 54, 38, 5, ShzMixRgb(accent, 0x6b4a00, 60), ShzMixRgb(accent, 0x6b4a00, 80), 255);
-        Flat(p, 11, 20, 42, 16, 2, 0xfdfdfb);
-        Box(p, 5, 26, 54, 30, 6, light, accent, 255);
-        Stroke(p, 9, 28.5f, 55, 28.5f, 1.6f, 0xffffff, 120);
+        Flat(p, 5, 9, 25, 14, 5, ShzMixRgb(accent, 0x0b3d82, 70));
+        Flat(p, 5, 15, 54, 40, 6, ShzMixRgb(accent, 0x0b3d82, 70));
+        Flat(p, 5, 23, 54, 33, 6, ShzMixRgb(accent, 0xffffff, 45));
         break;
     case SHZ_ICON_RUN:
-        Box(p, 5, 9, 54, 46, 8, 0x3a4762, 0x182238, 255);
-        Stroke(p, 16, 23, 25, 32, 5, lighter, 255);
-        Stroke(p, 25, 32, 16, 41, 5, lighter, 255);
+        Tile(p, 0x2c2c2e);
+        Stroke(p, 17, 23, 26, 32, 5, accent, 255);
+        Stroke(p, 26, 32, 17, 41, 5, accent, 255);
         Stroke(p, 33, 42, 47, 42, 5, 0xffffff, 255);
         break;
     case SHZ_ICON_THEME:
-        Dot(p, 32, 32, 27, 0xf4f6fa, 255);
-        Ring(p, 32, 32, 27, 2.5f, accent);
-        Dot(p, 32, 17, 6.5f, 0xe2574c, 255);
-        Dot(p, 46, 27, 6.5f, 0xf0b429, 255);
-        Dot(p, 18, 27, 6.5f, accent, 255);
-        Dot(p, 22, 43, 6.5f, 0x3fae6b, 255);
-        Dot(p, 41, 43, 8, ShzMixRgb(accent, 0x0b1a30, 90), 255);
+        Tile(p, 0xaf52de);
+        Dot(p, 32, 32, 19, 0xffffff, 255);
+        Dot(p, 32, 22, 5, 0xff453a, 255);
+        Dot(p, 42, 31, 5, 0xffb020, 255);
+        Dot(p, 22, 31, 5, 0x0a84ff, 255);
+        Dot(p, 28, 42, 5, 0x30b158, 255);
         break;
     case SHZ_ICON_DROP:
-        Drop(p, 32, 40, 21, 0xffffff, accent);
+        Drop(p, 32, 40, 21, accent);
         break;
     case SHZ_ICON_DRIVE:
-        Box(p, 6, 17, 52, 30, 7, 0xe8edf4, 0xaab5c5, 255);
-        Box(p, 6, 34, 52, 16, 6, 0x56647c, 0x36425a, 255);
-        Dot(p, 47, 42, 3.5f, ShzMixRgb(accent, 0x7dffb0, 160), 255);
-        Flat(p, 13, 40.5f, 18, 3, 1.5f, 0x93a0b6);
+        Flat(p, 6, 16, 52, 33, 8, 0x8e8e93);
+        Flat(p, 6, 16, 52, 21, 8, 0xd1d1d6);
+        Flat(p, 6, 28, 52, 9, 0, 0xd1d1d6);
+        Dot(p, 47, 43, 3.5f, 0x30d158, 255);
+        Flat(p, 13, 41.5f, 17, 3, 1.5f, 0xe5e5ea);
         break;
     case SHZ_ICON_DOCUMENT:
-        Page(p, accent, deep);
+        Page(p, accent);
         break;
     case SHZ_ICON_EDITOR:
-        Page(p, accent, deep);
-        { static const float body[] = { 33,47, 51,29, 59,37, 41,55 }; Poly(p, body, 4, 0xf0b429, 255); }
-        { static const float tip[] = { 33,47, 41,55, 30,58 }; Poly(p, tip, 3, 0x6b4a2a, 255); }
-        { static const float cap[] = { 49,31, 54,26, 62,34, 57,39 }; Poly(p, cap, 4, 0xe2574c, 255); }
+        Tile(p, 0xff9f0a);
+        Flat(p, 15, 13, 30, 38, 4, 0xffffff);
+        Flat(p, 20, 22, 18, 3.5f, 1.75f, 0xc7c7cc);
+        Flat(p, 20, 30, 14, 3.5f, 1.75f, 0xc7c7cc);
+        Flat(p, 20, 38, 10, 3.5f, 1.75f, 0xc7c7cc);
+        Stroke(p, 36, 44, 51, 24, 7, 0x3a3a3c, 255);
+        { static const float tip[] = { 29,53, 33.5f,42.5f, 39,46.5f }; Poly(p, tip, 3, 0x3a3a3c, 255); }
         break;
     case SHZ_ICON_UP:
         Stroke(p, 32, 50, 32, 16, 6.5f, accent, 255);
@@ -143,40 +143,44 @@ static void Draw(PEN *p, int kind, uint32_t accent)
         }
         { static const float head[] = { 56,9, 55,31, 36,22 }; Poly(p, head, 3, accent, 255); }
         break; }
+    case SHZ_ICON_FIND:                                  /* single colour, for bars and input fields */
+        Ring(p, 27, 27, 19, 7, accent);
+        Stroke(p, 40, 40, 55, 55, 8, accent, 255);
+        break;
     case SHZ_ICON_SEARCH:
-        Stroke(p, 40, 40, 54, 54, 9, 0x93a2ba, 255);
-        Dot(p, 27, 27, 18, lighter, 255);
-        Ring(p, 27, 27, 21, 6, accent);
-        Stroke(p, 17, 24, 23, 17, 3.5f, 0xffffff, 255);
+        Tile(p, 0x5e5ce6);
+        Ring(p, 28, 28, 14, 5, 0xffffff);
+        Stroke(p, 38, 38, 48, 48, 6, 0xffffff, 255);
         break;
     case SHZ_ICON_SETTINGS:
-        Gear(p, 32, 32, 29, ShzMixRgb(accent, 0x5d6b82, 150));
-        Dot(p, 32, 32, 13, 0xeef2f8, 255);
-        Dot(p, 32, 32, 7, accent, 255);
+        Tile(p, 0x8e8e93);
+        Gear(p, 32, 32, 21, 0xffffff);
+        Dot(p, 32, 32, 8.5f, 0x8e8e93, 255);
+        Dot(p, 32, 32, 3.5f, 0xffffff, 255);
         break;
     case SHZ_ICON_IMAGE:
-        Box(p, 5, 9, 54, 46, 7, 0xffffff, 0xe7ecf4, 255);
-        Box(p, 9, 13, 46, 38, 3, 0x9ed0ff, 0xd9eeff, 255);
-        Dot(p, 21, 24, 6, 0xffd166, 255);
-        { static const float far_[] = { 9,51, 28,30, 46,51 }; Poly(p, far_, 3, 0x3fae6b, 255); }
-        { static const float near_[] = { 24,51, 42,35, 55,48, 55,51 }; Poly(p, near_, 4, 0x2a8a55, 255); }
+        Tile(p, 0x64d2ff);
+        Dot(p, 21, 21, 6.5f, 0xffd60a, 255);
+        { static const float far_[] = { 7,50, 26,29, 46,50 }; Poly(p, far_, 3, 0x34c759, 255); }
+        { static const float near_[] = { 24,52, 43,33, 59,49, 59,52 }; Poly(p, near_, 4, 0x248a3d, 255); }
+        Flat(p, 5, 48, 54, 11, 5, 0x248a3d);
         break;
     case SHZ_ICON_MUSIC:
-        Box(p, 5, 5, 54, 54, 14, ShzMixRgb(accent, 0xff5c8a, 170), ShzMixRgb(accent, 0x7b3ff2, 170), 255);
-        Stroke(p, 27, 43, 27, 18, 4, 0xffffff, 255);
-        Stroke(p, 45, 39, 45, 14, 4, 0xffffff, 255);
-        { static const float beam[] = { 25,17, 47,12, 47,20, 25,25 }; Poly(p, beam, 4, 0xffffff, 255); }
+        Tile(p, 0xff375f);
+        Stroke(p, 27, 43, 27, 19, 4, 0xffffff, 255);
+        Stroke(p, 45, 39, 45, 15, 4, 0xffffff, 255);
+        { static const float beam[] = { 25,18, 47,13, 47,21, 25,26 }; Poly(p, beam, 4, 0xffffff, 255); }
         Dot(p, 22, 44, 7, 0xffffff, 255);
         Dot(p, 40, 40, 7, 0xffffff, 255);
         break;
     case SHZ_ICON_GAME:
-        Box(p, 5, 5, 54, 54, 14, 0x3a4762, 0x1b2439, 255);
-        Stroke(p, 32, 14, 32, 50, 4, 0xeef2f8, 255);
-        Stroke(p, 14, 32, 50, 32, 4, 0xeef2f8, 255);
-        Stroke(p, 19, 19, 45, 45, 4, 0xeef2f8, 255);
-        Stroke(p, 45, 19, 19, 45, 4, 0xeef2f8, 255);
-        Dot(p, 32, 32, 12, 0xeef2f8, 255);
-        Dot(p, 28, 28, 4, 0xe2574c, 255);
+        Tile(p, 0x48484a);
+        Stroke(p, 32, 14, 32, 50, 4, 0xffffff, 255);
+        Stroke(p, 14, 32, 50, 32, 4, 0xffffff, 255);
+        Stroke(p, 19, 19, 45, 45, 4, 0xffffff, 255);
+        Stroke(p, 45, 19, 19, 45, 4, 0xffffff, 255);
+        Dot(p, 32, 32, 12, 0xffffff, 255);
+        Dot(p, 28, 28, 4, 0xff453a, 255);
         break;
     case SHZ_ICON_POWER: {
         float px = 0, py = 0;
@@ -189,15 +193,23 @@ static void Draw(PEN *p, int kind, uint32_t accent)
         }
         Stroke(p, 32, 7, 32, 31, 6.5f, accent, 255);
         break; }
+    case SHZ_ICON_APPS: {
+        static const uint32_t c[9] = { 0xff453a, 0xff9f0a, 0xffd60a, 0x30d158, 0x64d2ff, 0x0a84ff, 0x5e5ce6, 0xbf5af2, 0xff375f };
+        int i;
+        Tile(p, 0xe5e5ea);
+        for (i = 0; i < 9; ++i) Flat(p, 12 + (float)(i % 3) * 14.5f, 12 + (float)(i / 3) * 14.5f, 11, 11, 3, c[i]);
+        break; }
     default: /* SHZ_ICON_WINDOW and unknown kinds: a generic application window */
-        Box(p, 5, 9, 54, 46, 7, 0xffffff, 0xe3e9f2, 255);
-        Box(p, 5, 9, 54, 14, 7, light, accent, 255);
-        Flat(p, 5, 17, 54, 6, 0, accent);
-        Dot(p, 13, 16, 2.5f, 0xffffff, 255);
-        Dot(p, 21, 16, 2.5f, 0xffffff, 200);
-        Flat(p, 12, 30, 17, 18, 3, lighter);
-        Flat(p, 34, 31, 18, 4, 2, 0x9aa7bb);
-        Flat(p, 34, 40, 14, 4, 2, 0xb9c3d3);
+        Flat(p, 4, 8, 56, 48, 9, 0xc7c7cc);
+        Flat(p, 5.5f, 9.5f, 53, 45, 8, 0xffffff);
+        Flat(p, 5.5f, 9.5f, 53, 14, 7, 0xe5e5ea);
+        Flat(p, 5.5f, 18, 53, 6, 0, 0xe5e5ea);
+        Dot(p, 13, 16.5f, 2.8f, 0xff5f57, 255);
+        Dot(p, 21, 16.5f, 2.8f, 0xfebc2e, 255);
+        Dot(p, 29, 16.5f, 2.8f, 0x28c840, 255);
+        Flat(p, 12, 30, 17, 19, 3, accent);
+        Flat(p, 34, 31, 18, 4, 2, 0xc7c7cc);
+        Flat(p, 34, 40, 14, 4, 2, 0xd1d1d6);
         break;
     }
 }

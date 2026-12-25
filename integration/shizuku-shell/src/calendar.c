@@ -153,9 +153,9 @@ void ShzCalendarDestroy(void)
     if (g_cal) { DestroyWindow(g_cal); g_cal = NULL; }
 }
 
-void ShzCalendarToggle(int right, int bottom)
+void ShzCalendarToggle(int right, int anchor, BOOL below)
 {
-    int w = 2 * PAD + 7 * CELL, h = 2 * PAD + HEAD + ShzPx(28) + 6 * ShzPx(34), x = right - w, y = bottom - h;
+    int w = 2 * PAD + 7 * CELL, h = 2 * PAD + HEAD + ShzPx(28) + 6 * ShzPx(34), x = right - w, y = below ? anchor : anchor - h;
     SYSTEMTIME now;
     if (g_cal && IsWindowVisible(g_cal)) { ShzCalendarClose(); return; }
     if (GetTickCount() - g_closed_tick < 250) return;     /* the click that dismissed it must not reopen it */

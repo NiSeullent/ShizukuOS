@@ -3,73 +3,41 @@
 #include "gfx.h"
 #include "art.h"
 
-static void Base(SHZ_SURF *s, uint32_t top, uint32_t bottom)
+/* one solid band whose upper edge is a gentle wave */
+static void Wave(SHZ_SURF *s, float level, float amp, float length, float phase, uint32_t color)
 {
-    static const unsigned char bayer[4][4] = {{0,8,2,10},{12,4,14,6},{3,11,1,9},{15,7,13,5}};
-    int x, y, ch;
-    int span = s->h * 3 + s->w;
-    for (y = 0; y < s->h; ++y)
-        for (x = 0; x < s->w; ++x) {
-            /* slightly diagonal gradient in 1/16 steps, ordered-dithered against banding */
-            int t = (int)(((long long)(y * 3 + (s->w - x)) * 4096) / (span > 0 ? span : 1));
-            uint32_t v = 0xff000000u;
-            for (ch = 0; ch < 3; ++ch) {
-                int shift = ch * 8, a = (int)((top >> shift) & 255), b = (int)((bottom >> shift) & 255);
-                int c = ((a << 4) + (((b - a) * t) >> 8) + bayer[y & 3][x & 3]) >> 4;
-                c = c < 0 ? 0 : c > 255 ? 255 : c;
-                v |= (uint32_t)c << shift;
-            }
-            s->px[(long)y * s->w + x] = v;
-        }
-}
-
-static void Wave(SHZ_SURF *s, float level, float amp, float length, float phase, uint32_t color, int alpha)
-{
-    float prev = 0;
     int x;
     for (x = 0; x < s->w; ++x) {
-        float a = ((float)x / length) * 6.2831853f + phase;
-        float y = level + amp * ShzSinf(a) + amp * 0.35f * ShzSinf(a * 2.3f + 1.1f);
-        ShzRasterRound(s, (float)x, y, (float)x + 1.0f, (float)s->h + 2.0f, 0, color, color, alpha, alpha / 3);
-        if (x) ShzRasterLine(s, (float)x - 0.5f, prev, (float)x + 0.5f, y, 1.4f, color, alpha * 2);
-        prev = y;
+        float a = (((float)x + 0.5f) / length) * 6.2831853f + phase;
+        float y = level + amp * ShzSinf(a) + amp * 0.30f * ShzSinf(a * 2.1f + 1.1f);
+        ShzRasterRound(s, (float)x, y, (float)x + 1.0f, (float)s->h + 2.0f, 0, color, color, 255, 255);
     }
 }
 
 void ShzArtRender(SHZ_SURF *s, uint32_t top, uint32_t bottom)
 {
     float w = (float)s->w, h = (float)s->h, m = w < h ? w : h;
-    float cx = w * 0.70f, cy = h * 0.40f, r = m * 0.11f;
-    uint32_t light = ShzMixRgb(top, 0xffffff, 120), aqua = ShzMixRgb(top, 0x3fe0d0, 150);
+    float cx = w * 0.62f, cy = h * 0.34f, r = m * 0.10f;
+    uint32_t mid = ShzMixRgb(top, bottom, 128), violet = ShzMixRgb(mid, 0x8a5cf0, 90);
     SHZ_PT drop[48];
     int i, n = 0;
     if (s->w <= 0 || s->h <= 0) return;
-    Base(s, top, bottom);
-    ShzRasterGlow(s, cx, cy, m * 0.85f, ShzMixRgb(top, 0x9fd4ff, 150), 120);
-    ShzRasterGlow(s, w * 0.12f, h * 0.95f, m * 0.95f, aqua, 85);
-    ShzRasterGlow(s, w * 0.95f, h * 0.05f, m * 0.60f, ShzMixRgb(top, 0x8a6cff, 140), 70);
+    ShzRasterRound(s, 0, 0, w, h, 0, top, top, 255, 255);
 
-    /* ripples spreading from the drop */
-    for (i = 0; i < 4; ++i) {
-        float rr = r * (1.9f + 1.05f * (float)i);
-        ShzRasterRing(s, cx, cy, rr, 1.5f, light, 46 - 10 * i);
-    }
-    /* the drop itself: tip plus round belly */
-    drop[n].x = cx; drop[n].y = cy - r * 1.30f; ++n;
+    /* the flat drop: tip plus round belly */
+    drop[n].x = cx; drop[n].y = cy - r * 1.55f; ++n;
     for (i = 0; i <= 40; ++i) {
         float a = -0.62f + (float)i * (3.14159265f + 1.24f) / 40.0f;
-        drop[n].x = cx + r * 0.78f * ShzSinf(a + 1.5707963f);
-        drop[n].y = cy + r * 0.12f + r * 0.78f * ShzSinf(a);
+        drop[n].x = cx + r * ShzSinf(a + 1.5707963f);
+        drop[n].y = cy + r * ShzSinf(a);
         ++n;
     }
-    ShzRasterPoly(s, drop, n, light, 92);
-    ShzRasterCircle(s, cx, cy + r * 0.12f, r * 0.58f, 0xffffff, 26);
-    ShzRasterLine(s, cx - r * 0.50f, cy + r * 0.10f, cx - r * 0.30f, cy + r * 0.48f, r * 0.11f, 0xffffff, 150);
-    ShzRasterCircle(s, cx - r * 0.53f, cy - r * 0.14f, r * 0.055f, 0xffffff, 150);
+    ShzRasterPoly(s, drop, n, ShzMixRgb(top, 0xffffff, 80), 255);
 
-    Wave(s, h * 0.74f, h * 0.035f, w * 0.95f, 0.4f, light, 16);
-    Wave(s, h * 0.82f, h * 0.045f, w * 0.75f, 2.6f, aqua, 18);
-    Wave(s, h * 0.90f, h * 0.030f, w * 0.60f, 4.7f, light, 14);
+    Wave(s, h * 0.54f, h * 0.075f, w * 1.10f, 0.4f, ShzMixRgb(top, violet, 110));
+    Wave(s, h * 0.66f, h * 0.070f, w * 0.90f, 2.7f, violet);
+    Wave(s, h * 0.79f, h * 0.055f, w * 0.80f, 4.6f, ShzMixRgb(violet, bottom, 140));
+    Wave(s, h * 0.90f, h * 0.035f, w * 0.65f, 1.3f, bottom);
 }
 
 static struct { HDC dc; HBITMAP bmp, old; int w, h; uint32_t top, bottom; } g_art;

@@ -67,8 +67,8 @@ int main(int argc, char **argv)
     { SHZ_THEME a, b, c;
       ShzThemeParse(g_ini[0], g_len[0], &a, 0); ShzThemeParse(g_ini[1], g_len[1], &b, 0); ShzThemeParse(g_ini[2], g_len[2], &c, 0);
       CHECK(a.background_desktop_top != b.background_desktop_top && b.background_desktop_top != c.background_desktop_top && a.taskbar_bg_top != c.taskbar_bg_top);
-      CHECK(a.background_desktop_top == 0x2A5C9Au);          /* Slade: stored as 0x00RRGGBB */
-      CHECK(ShzThemeCR(a.background_desktop_top) == 0x9A5C2Aul);   /* COLORREF 0x00BBGGRR */ }
+      CHECK(a.background_desktop_top == 0x5B8DEFu);          /* Slade: stored as 0x00RRGGBB */
+      CHECK(ShzThemeCR(a.background_desktop_top) == 0xEF8D5Bul);   /* COLORREF 0x00BBGGRR */ }
 
     /* 2. colour conversion, explicit and tested */
     CHECK(ShzThemeColorRefFromRgb(0x00112233u) == 0x00332211u);
@@ -102,8 +102,9 @@ int main(int argc, char **argv)
             { "row_height=32", "row_height=19", SHZ_TH_E_RANGE, "file row below 22..40 range" },
             { "bar_height=44", "bar_height=abc", SHZ_TH_E_BAD_VALUE, "non-integer" },
             { "autohide=0", "autohide=2", SHZ_TH_E_BAD_VALUE, "bool" },
+            { "style=dock", "style=shelf", SHZ_TH_E_BAD_VALUE, "taskbar style enum" },
             { "position=bottom", "position=center", SHZ_TH_E_BAD_VALUE, "enum" },
-            { "desktop_top=#2A5C9A", "desktop_top=2A5C9A", SHZ_TH_E_BAD_VALUE, "colour no hash" },
+            { "desktop_top=#5B8DEF", "desktop_top=5B8DEF", SHZ_TH_E_BAD_VALUE, "colour no hash" },
             { "image=none", "image=../x.png", SHZ_TH_E_BAD_VALUE, "traversal" },
             { "image=none\nstyle=fill", "image=a/../b.png\nstyle=fill", SHZ_TH_E_BAD_VALUE, "dotdot segment" },
             { "image=none\nstyle=fill", "image=/etc/x.png\nstyle=fill", SHZ_TH_E_BAD_VALUE, "absolute" },
@@ -112,13 +113,13 @@ int main(int argc, char **argv)
             { "image=none\nstyle=fill", "image=wall.exe\nstyle=fill", SHZ_TH_E_BAD_VALUE, "extension" },
             { "startup=ShizukuStartup.wav", "startup=x.mp3", SHZ_TH_E_BAD_VALUE, "sound ext" },
             { "[window]", "[window\nx", SHZ_TH_E_SYNTAX, "bad header" },
-            { "[taskbar]\nheight=48", "[taskbar]\nheight 44", SHZ_TH_E_SYNTAX, "missing =" },
-            { "[taskbar]\nheight=48", "[taskbar]\nheight=", SHZ_TH_E_BAD_VALUE, "empty value" },
+            { "[taskbar]\nheight=64", "[taskbar]\nheight 44", SHZ_TH_E_SYNTAX, "missing =" },
+            { "[taskbar]\nheight=64", "[taskbar]\nheight=", SHZ_TH_E_BAD_VALUE, "empty value" },
             { "name=MyCustom", "name=My Custom", SHZ_TH_E_BAD_VALUE, "token charset" },
             { "taskbar_alpha=255", "taskbar_alpha=200", SHZ_TH_E_INVARIANT, "alpha without enabled" },
-            { "[taskbar]\nheight=48", "[taskbar]\nheight=27", SHZ_TH_E_RANGE, "taskbar below range" },
+            { "[taskbar]\nheight=64", "[taskbar]\nheight=27", SHZ_TH_E_RANGE, "taskbar below range" },
             { "[icons]\nsize=48", "[icons]\nsize=70", SHZ_TH_E_RANGE, "icon size range" },
-            { "text=#EEF3FB\nstatus_text=#AFC0DB", "text=#2A3A55\nstatus_text=#AFC0DB", SHZ_TH_E_INVARIANT, "contrast" },
+            { "text=#1D1D1F\nstatus_text=#6E6E73", "text=#D0D0D4\nstatus_text=#6E6E73", SHZ_TH_E_INVARIANT, "contrast" },
             { "mode=gradient", "mode=image", SHZ_TH_E_INVARIANT, "mode=image needs image" },
             { "name=MyCustom", "name=Flute", SHZ_TH_E_IDENTITY, "reserved name (custom slot)" },
             { "kind=custom", "kind=builtin", SHZ_TH_E_IDENTITY, "wrong kind" },
@@ -254,7 +255,7 @@ int main(int argc, char **argv)
       { SHZ_THEME w; CHECK(ShzThemeParse(m, n, &w, 0) == SHZ_TH_OK); CHECK(ShzThemeUnsupportedMask(&w) & SHZ_CAP_CUSTOM_CURSOR); }
       n = mut(g_ini[0], g_len[0], m, "position=bottom", "position=top");
       { SHZ_THEME w; CHECK(ShzThemeParse(m, n, &w, 0) == SHZ_TH_OK); CHECK(ShzThemeUnsupportedMask(&w) & SHZ_CAP_TASKBAR_EDGE); }
-      n = mut(g_ini[0], g_len[0], m, "corner_radius=8", "corner_radius=6");
+      n = mut(g_ini[0], g_len[0], m, "corner_radius=10", "corner_radius=6");
       { SHZ_THEME w; CHECK(ShzThemeParse(m, n, &w, 0) == SHZ_TH_OK); CHECK(ShzThemeEffectiveMask(&w) & SHZ_CAP_CORNER_RADIUS); }
       n = mut(g_ini[0], g_len[0], m, "style=flat", "style=glass");
       { SHZ_THEME w; CHECK(ShzThemeParse(m, n, &w, 0) == SHZ_TH_OK); CHECK(ShzThemeUnsupportedMask(&w) & SHZ_CAP_ICON_IMAGES); }

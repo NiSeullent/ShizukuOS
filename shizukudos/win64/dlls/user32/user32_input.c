@@ -841,8 +841,13 @@ static void move_size_loop(HWND hwnd, int hit)
         case WM_MOUSEMOVE: case WM_NCMOUSEMOVE: {                     /* input routed before the capture comes in NC form */
             const int dx = msg.pt.x - start.x, dy = msg.pt.y - start.y;
             RECT r = orig;
-            if (moving) { OffsetRect(&r, dx, dy); SendMessageW(hwnd, WM_MOVING, 0, (LPARAM)&r); }
-            else {
+            if (moving) {
+                RECT wa;
+                OffsetRect(&r, dx, dy);
+                if (!(GetWindowLongW(hwnd, GWL_STYLE) & WS_CHILD) && SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0) && r.top < wa.top)
+                    OffsetRect(&r, 0, wa.top - r.top);
+                SendMessageW(hwnd, WM_MOVING, 0, (LPARAM)&r);
+            } else {
                 if (edge == WMSZ_LEFT || edge == WMSZ_TOPLEFT || edge == WMSZ_BOTTOMLEFT) r.left = orig.left + dx < orig.right - minw ? orig.left + dx : orig.right - minw;
                 if (edge == WMSZ_RIGHT || edge == WMSZ_TOPRIGHT || edge == WMSZ_BOTTOMRIGHT) r.right = orig.right + dx > orig.left + minw ? orig.right + dx : orig.left + minw;
                 if (edge == WMSZ_TOP || edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT) r.top = orig.top + dy < orig.bottom - minh ? orig.top + dy : orig.bottom - minh;
@@ -875,6 +880,30 @@ static void move_size_loop(HWND hwnd, int hit)
     if (GetCapture() == hwnd) ReleaseCapture();
     if (IsWindow(hwnd)) SendMessageW(hwnd, WM_EXITSIZEMOVE, 0, 0);
     u32_winevent(EVENT_SYSTEM_MOVESIZEEND, hwnd, OBJID_WINDOW, CHILDID_SELF);
+}
+
+/* A press on a caption button acts when the button is released over the same one; moving away cancels. */
+static void track_caption_button(HWND hwnd, int hit)
+{
+    MSG msg;
+    SetCapture(hwnd);
+    while (GetCapture() == hwnd && GetMessageW(&msg, 0, 0, 0)) {
+        if (msg.message == WM_LBUTTONUP || msg.message == WM_NCLBUTTONUP) {
+            const POINT pt = msg.pt;
+            ReleaseCapture();
+            if (SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM((WORD)pt.x, (WORD)pt.y)) != hit) return;
+            if (hit == HTCLOSE) PostMessageW(hwnd, WM_SYSCOMMAND, SC_CLOSE, MAKELPARAM((WORD)pt.x, (WORD)pt.y));
+            else if (hit == HTMINBUTTON) PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, MAKELPARAM((WORD)pt.x, (WORD)pt.y));
+            else PostMessageW(hwnd, WM_SYSCOMMAND, IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE, MAKELPARAM((WORD)pt.x, (WORD)pt.y));
+            return;
+        }
+        if (msg.message == WM_QUIT) { PostQuitMessage((int)msg.wParam); break; }
+        if ((msg.message < WM_MOUSEFIRST || msg.message > WM_MOUSELAST) && (msg.message < WM_NCMOUSEMOVE || msg.message > WM_NCXBUTTONDBLCLK)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    if (GetCapture() == hwnd) ReleaseCapture();
 }
 
 LRESULT u32_def_mouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, int *handled)
@@ -917,6 +946,10 @@ LRESULT u32_def_mouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, int *handled)
             HWND top = GetAncestor(hwnd, GA_ROOT);
             if (top && top != GetForegroundWindow()) SetForegroundWindow(top);
             SendMessageW(hwnd, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, lp);
+        } else if (wp == HTCLOSE || wp == HTMINBUTTON || wp == HTMAXBUTTON) {
+            HWND top = GetAncestor(hwnd, GA_ROOT);
+            if (top && top != GetForegroundWindow()) SetForegroundWindow(top);
+            track_caption_button(hwnd, (int)wp);
         } else if (wp >= HTSIZEFIRST && wp <= HTSIZELAST && (GetWindowLongW(hwnd, GWL_STYLE) & WS_THICKFRAME)) {
             SendMessageW(hwnd, WM_SYSCOMMAND, SC_SIZE | (wp - HTSIZEFIRST + WMSZ_LEFT), lp);
         }

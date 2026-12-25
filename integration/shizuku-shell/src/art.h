@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * Procedural desktop background for gradient-mode themes: water ripples and waves in the theme's two desktop
- * colours. Original ShizukuOS artwork, rendered once per size/theme and cached. */
+ * Procedural desktop background for gradient-mode themes: flat layered waves and a drop in solid colours mixed from
+ * the theme's two desktop colours. Original ShizukuOS artwork, rendered once per size/theme and cached. */
 #ifndef SHZ_ART_H
 #define SHZ_ART_H
 

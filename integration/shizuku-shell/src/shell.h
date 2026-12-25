@@ -120,6 +120,7 @@ BOOL ShzTaskbarCreate(void);
 void ShzTaskbarInvalidate(void);
 void ShzTaskbarGetStartRect(RECT *rc);
 void ShzTaskbarRelayout(void);          /* theme metrics changed: resize tray, work area, repaint */
+void ShzStartAnchor(int *x, int *y, BOOL *below);   /* where the Start panel hangs from */
 
 /* startmenu.c */
 BOOL ShzStartMenuRegister(void);
