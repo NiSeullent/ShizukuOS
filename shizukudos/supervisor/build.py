@@ -203,20 +203,26 @@ def build_esp(loader, disk_image, name="esp.img"):
 
 
 def main():
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--loader-only", action="store_true",
+                    help="build BOOTX64.EFI alone, without the DOS images and ESP images (those need dos16/build.py)")
+    args = ap.parse_args()
     for tool in ("nasm", "gcc", "ld", "nm", "readelf", "objcopy", "x86_64-w64-mingw32-gcc", "mkfs.vfat", "mcopy",
                  "mmd"):
         if not shutil.which(tool):
             raise SystemExit(f"required tool missing: {tool} (nothing is installed automatically)")
     disk = BUILD / "dos16" / "shizukudos-dos10.img"
     conformance_disk = BUILD / "dos16" / "shizukudos-dos16-hd32.img"
-    if not disk.exists() or not conformance_disk.exists():
+    if not args.loader_only and (not disk.exists() or not conformance_disk.exists()):
         raise SystemExit("Run shizukudos/dos16/build.py first (normal DOS10 and conformance images are inputs)")
     OUT.mkdir(parents=True, exist_ok=True)
     vbios = build_vbios()
     ap_trampoline, ap_command = build_ap_trampoline()
     payload, payload_cmds = build_payload()
     loader, loader_cmd = build_loader(payload)
+    if args.loader_only:
+        print(f"loader only: {loader} sha256 {sha256_file(loader)}")
+        return
     esp = build_esp(loader, disk)
     conformance_esp = build_esp(loader, conformance_disk, "esp-conformance.img")
     sources = sorted([p for p in SRC.rglob("*") if p.is_file() and p.suffix in (".c", ".h", ".asm", ".ld")] +
