@@ -4,8 +4,10 @@
  * population and user-memory copy helpers that validate against the descriptors.
  *
  * Concurrency: the kernel is preemptible and the threads of one process (and, for cross-process memory access, other
- * processes) use one descriptor set, so every public entry point below runs its descriptor and page-table work with
- * interrupts disabled (the uniprocessor kernel's lock; nothing in here sleeps). Unserialised, two threads calling
+ * processes) use one descriptor set, so every public entry point below runs its descriptor and page-table work under the
+ * process's address space lock (vad_lock: interrupts off plus a ticket lock, safe across CPUs). Nothing under the lock
+ * sleeps; the two faults that read files (images, section views) drop the ticket around the read and still run with
+ * interrupts off on the boot CPU only, as before. Unserialised, two threads calling
  * NtAllocateVirtualMemory / NtFreeVirtualMemory at once corrupted the set - a live thread stack's descriptor vanished and
  * the thread faulted on its own stack. A torn-down address space (process_teardown) is never touched again.
  */
@@ -13,6 +15,23 @@
 
 #define PAGE_MASK (~(PAGE_SIZE - 1))
 static inline uint64_t up(uint64_t v) { return (v + PAGE_SIZE - 1) & PAGE_MASK; }
+
+vad_guard_t vad_lock(process_t *p)
+{
+    vad_guard_t g;
+    g.flags = irq_save();
+    g.ticket = pma_ticket_lock(&p->vm_lock);
+    return g;
+}
+
+static void vad_drop_ticket(process_t *p, const vad_guard_t *g) { KASSERT(pma_ticket_unlock(&p->vm_lock, g->ticket)); }
+static void vad_retake_ticket(process_t *p, vad_guard_t *g) { g->ticket = pma_ticket_lock(&p->vm_lock); }
+
+void vad_unlock(process_t *p, vad_guard_t g)
+{
+    vad_drop_ticket(p, &g);
+    irq_restore(g.flags);
+}
 
 void vad_init(process_t *p)
 {
@@ -243,16 +262,18 @@ static int32_t vad_insert_fixed_locked(process_t *p, uint64_t start, uint64_t si
 
 int32_t vad_insert_image(process_t *p, uint64_t start, uint64_t size, uint32_t prot, uint64_t alloc_base, void *img)
 {
-    const int32_t st = vad_insert_fixed(p, start, size, VAD_COMMITTED, prot, VK_IMAGE, alloc_base);
-    if (!st) vad_find(p, start)->img = img;
+    const vad_guard_t g = vad_lock(p);
+    const int32_t st = vad_insert_fixed_locked(p, start, size, VAD_COMMITTED, prot, VK_IMAGE, alloc_base);
+    if (!st) vad_find(p, start)->img = img;     /* published with its image, never as plain demand-zero memory */
+    vad_unlock(p, g);
     return st;
 }
 
 int vad_range_is_free(process_t *p, uint64_t start, uint64_t size)
 {
-    const uint64_t f = irq_save();
+    const vad_guard_t g = vad_lock(p);
     const int r = range_free(p, start, start + up(size));
-    irq_restore(f);
+    vad_unlock(p, g);
     return r;
 }
 
@@ -386,7 +407,7 @@ static int32_t vad_query_locked(process_t *p, uint64_t addr, uint64_t *base, uin
 
 /* Demand-zero population of one committed page. Returns 0 when the access is legitimate
  * and the page is now mapped, nonzero (an NTSTATUS) otherwise. */
-static int user_fault_in_locked(process_t *p, uint64_t addr, int write, int exec)
+static int user_fault_in_locked(process_t *p, uint64_t addr, int write, int exec, vad_guard_t *g)
 {
     vad_t *v = vad_find(p, addr & PAGE_MASK);
     uint64_t pa, flags = 0;
@@ -395,8 +416,12 @@ static int user_fault_in_locked(process_t *p, uint64_t addr, int write, int exec
         return STATUS_ACCESS_VIOLATION;         /* the address space is being (or has been) released */
     if (addr < USER_MIN || addr >= USER_TOP || !v || v->state != VAD_COMMITTED)
         return STATUS_ACCESS_VIOLATION;
-    if (v->kind == VK_VIEW)
-        return view_fault(p, v, addr, write, exec);
+    if (v->kind == VK_VIEW) {                   /* may read the file: the descriptor pointer is stale afterwards */
+        vad_drop_ticket(p, g);
+        const int st = view_fault(p, v, addr, write, exec);
+        vad_retake_ticket(p, g);
+        return st;
+    }
     if (base == PAGE_NOACCESS)
         return STATUS_ACCESS_VIOLATION;
     if (v->prot & 0x100) {                      /* PAGE_GUARD: one-shot, then normal protection */
@@ -418,8 +443,12 @@ static int user_fault_in_locked(process_t *p, uint64_t addr, int write, int exec
             vm_map(p->pml4, addr & PAGE_MASK, pa & ~0xfffull, want);
         return 0;
     }
-    if (v->img)                                 /* file-backed image page: read (and relocate) it now */
-        return ldr_image_fault(p, v, addr);
+    if (v->img) {                               /* file-backed image page: read (and relocate) it now */
+        vad_drop_ticket(p, g);
+        const int st = ldr_image_fault(p, v, addr);
+        vad_retake_ticket(p, g);
+        return st;
+    }
     pa = pmm_alloc();
     if (!pa)
         return STATUS_NO_MEMORY;
@@ -430,14 +459,14 @@ static int user_fault_in_locked(process_t *p, uint64_t addr, int write, int exec
     return 0;
 }
 
-static int user_page(process_t *p, uint64_t uva, int write, uint64_t *kva)
+static int user_page(process_t *p, uint64_t uva, int write, uint64_t *kva, vad_guard_t *g)
 {
     uint64_t flags = 0, pa;
     if (uva < USER_MIN || uva >= USER_TOP || p->teardown)
         return -1;
     pa = vm_lookup(p->pml4, uva, &flags);
     if (!pa || !(flags & PT_U) || (write && !(flags & PT_W))) {
-        if (user_fault_in_locked(p, uva, write, 0))
+        if (user_fault_in_locked(p, uva, write, 0, g) || p->teardown)
             return -1;
         pa = vm_lookup(p->pml4, uva, &flags);
         if (!pa || !(flags & PT_U) || (write && !(flags & PT_W)))
@@ -459,24 +488,32 @@ uint8_t *image_kpage(process_t *p, uint64_t va)
     const uint64_t page = va & PAGE_MASK;
     uint64_t pa;
     if (va < USER_MIN || va >= USER_TOP) return 0;
+    vad_guard_t g = vad_lock(p);
     pa = vm_lookup(p->pml4, page, 0);
     if (!pa) {
         vad_t *v = vad_find(p, page);
-        if (!v || v->state != VAD_COMMITTED) return 0;
+        if (!v || v->state != VAD_COMMITTED) goto none;
         if (v->img) {
-            if (ldr_image_fault(p, v, page)) return 0;
+            vad_drop_ticket(p, &g);
+            const int st = ldr_image_fault(p, v, page);
+            vad_retake_ticket(p, &g);
+            if (st) goto none;
         } else {
             pa = pmm_alloc();                                   /* zeroed */
-            if (!pa) return 0;
+            if (!pa) goto none;
             if (vm_map(p->pml4, page, pa, (v->prot & 0xff) == PAGE_NOACCESS ? 0 : prot_to_ptflags(v->prot))) {
                 pmm_free(pa);
-                return 0;
+                goto none;
             }
         }
         pa = vm_lookup(p->pml4, page, 0);
-        if (!pa) return 0;
+        if (!pa) goto none;
     }
+    vad_unlock(p, g);
     return (uint8_t *)p2v(pa & PAGE_MASK);
+none:
+    vad_unlock(p, g);
+    return 0;
 }
 
 static int image_access(process_t *p, uint64_t va, void *buf, uint64_t n, int write)
@@ -506,10 +543,10 @@ int copy_from_user(process_t *p, void *dst, uint64_t uva, uint64_t n)
     while (n) {
         uint64_t kva, chunk = PAGE_SIZE - (uva & 0xfff);
         if (chunk > n) chunk = n;
-        const uint64_t f = irq_save();
-        if (user_page(p, uva, 0, &kva)) { irq_restore(f); return -1; }
+        vad_guard_t g = vad_lock(p);
+        if (user_page(p, uva, 0, &kva, &g)) { vad_unlock(p, g); return -1; }
         memcpy(d, (void *)kva, chunk);
-        irq_restore(f);
+        vad_unlock(p, g);
         d += chunk; uva += chunk; n -= chunk;
     }
     return 0;
@@ -523,10 +560,10 @@ int copy_to_user(process_t *p, uint64_t uva, const void *src, uint64_t n)
     while (n) {
         uint64_t kva, chunk = PAGE_SIZE - (uva & 0xfff);
         if (chunk > n) chunk = n;
-        const uint64_t f = irq_save();
-        if (user_page(p, uva, 1, &kva)) { irq_restore(f); return -1; }
+        vad_guard_t g = vad_lock(p);
+        if (user_page(p, uva, 1, &kva, &g)) { vad_unlock(p, g); return -1; }
         memcpy((void *)kva, s, chunk);
-        irq_restore(f);
+        vad_unlock(p, g);
         s += chunk; uva += chunk; n -= chunk;
     }
     return 0;
@@ -537,11 +574,11 @@ int user_string_len(process_t *p, uint64_t uva, uint64_t max, uint64_t *len)
     uint64_t n = 0;
     while (n < max) {
         uint64_t kva;
-        const uint64_t f = irq_save();
+        vad_guard_t g = vad_lock(p);
         char c;
-        if (user_page(p, uva + n, 0, &kva)) { irq_restore(f); return -1; }
+        if (user_page(p, uva + n, 0, &kva, &g)) { vad_unlock(p, g); return -1; }
         c = *(char *)kva;
-        irq_restore(f);
+        vad_unlock(p, g);
         if (c == 0) {
             *len = n;
             return 0;
@@ -554,65 +591,65 @@ int user_string_len(process_t *p, uint64_t uva, uint64_t max, uint64_t *len)
 /* ---------------------------------------------------------------- serialised entry points (see the header comment) */
 int32_t vad_alloc(process_t *p, uint64_t *base, uint64_t *size, uint32_t type, uint32_t prot, uint32_t kind)
 {
-    const uint64_t f = irq_save();
+    const vad_guard_t g = vad_lock(p);
     const int32_t st = vad_alloc_locked(p, base, size, type, prot, kind);
-    irq_restore(f);
+    vad_unlock(p, g);
     return st;
 }
 
 int32_t vad_insert_fixed(process_t *p, uint64_t start, uint64_t size, uint32_t state, uint32_t prot, uint32_t kind,
                          uint64_t alloc_base)
 {
-    const uint64_t f = irq_save();
+    const vad_guard_t g = vad_lock(p);
     const int32_t st = vad_insert_fixed_locked(p, start, size, state, prot, kind, alloc_base);
-    irq_restore(f);
+    vad_unlock(p, g);
     return st;
 }
 
 int32_t vad_free(process_t *p, uint64_t *base, uint64_t *size, uint32_t type)
 {
-    const uint64_t f = irq_save();
+    const vad_guard_t g = vad_lock(p);
     const int32_t st = vad_free_locked(p, base, size, type);
-    irq_restore(f);
+    vad_unlock(p, g);
     return st;
 }
 
 int32_t vad_protect(process_t *p, uint64_t *base, uint64_t *size, uint32_t new_prot, uint32_t *old_prot)
 {
-    const uint64_t f = irq_save();
+    const vad_guard_t g = vad_lock(p);
     const int32_t st = vad_protect_locked(p, base, size, new_prot, old_prot);
-    irq_restore(f);
+    vad_unlock(p, g);
     return st;
 }
 
 int32_t vad_query(process_t *p, uint64_t addr, uint64_t *base, uint64_t *alloc_base, uint32_t *alloc_prot,
                   uint64_t *size, uint32_t *state, uint32_t *prot, uint32_t *type)
 {
-    const uint64_t f = irq_save();
+    const vad_guard_t g = vad_lock(p);
     const int32_t st = vad_query_locked(p, addr, base, alloc_base, alloc_prot, size, state, prot, type);
-    irq_restore(f);
+    vad_unlock(p, g);
     return st;
 }
 
 int user_fault_in(process_t *p, uint64_t addr, int write, int exec)
 {
-    const uint64_t f = irq_save();
-    const int st = user_fault_in_locked(p, addr, write, exec);
-    irq_restore(f);
+    vad_guard_t g = vad_lock(p);
+    const int st = user_fault_in_locked(p, addr, write, exec, &g);
+    vad_unlock(p, g);
     return st;
 }
 
 /* Removes the descriptors of the view mapped at `base` (its pages must already be unmapped: they belong to the section). */
 int32_t vad_remove_view(process_t *p, uint64_t base)
 {
-    const uint64_t f = irq_save();
+    const vad_guard_t g = vad_lock(p);
     unsigned i = vad_lower(p, base);
     int found = 0;
     while (i < p->vads.count && p->vads.v[i].alloc_base == base && p->vads.v[i].kind == VK_VIEW) {
         vad_remove_at(p, i);
         found = 1;
     }
-    irq_restore(f);
+    vad_unlock(p, g);
     return found ? STATUS_SUCCESS : (int32_t)0xC0000019;   /* STATUS_NOT_MAPPED_VIEW */
 }
 

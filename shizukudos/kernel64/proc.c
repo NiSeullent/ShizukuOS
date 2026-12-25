@@ -298,11 +298,11 @@ void process_teardown(process_t *p)
         p->token = 0;
         ob_deref(tok);
     }
-    f = irq_save();
+    const vad_guard_t g = vad_lock(p);          /* no other CPU is inside the old tables once this returns */
     old = p->pml4;
     p->pml4 = kernel_pml4();                    /* the scheduler never switches to the freed tables again */
     if (read_cr3() == old) write_cr3(kernel_pml4());
-    irq_restore(f);
+    vad_unlock(p, g);
     vm_free_space(old);
     ldr_release_modules(p);                     /* loader records (and lazily mapped image statistics) */
     p->teardown = 2;

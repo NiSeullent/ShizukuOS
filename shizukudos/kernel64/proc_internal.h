@@ -5,6 +5,7 @@
 #define K64_PROC_INTERNAL_H
 #include "k64.h"
 #include "ntsys.h"
+#include "../kcommon/pma_sync.h"
 
 /* ---- virtual address descriptors ---- */
 enum { VAD_FREE = 0, VAD_RESERVED = 1, VAD_COMMITTED = 2 };
@@ -93,6 +94,7 @@ struct process {
     int used, pid;
     uint64_t pml4;
     vad_set_t vads;
+    pma_ticketlock_t vm_lock;           /* address space lock (vad.c vad_lock) */
     handle_entry_t *handles;
     uint32_t handle_cap;                /* entries allocated in `handles`: HANDLE_CAP_FULL, or HANDLE_CAP_MIN under heap pressure */
     unsigned handle_count;
@@ -147,6 +149,11 @@ struct process {
 };
 
 /* vad.c */
+/* The address space lock: the descriptors and page tables of one process, from any CPU. Interrupts are off while it is
+ * held, it does not nest, and nothing under it sleeps. */
+typedef struct { uint64_t flags; uint32_t ticket; } vad_guard_t;
+vad_guard_t vad_lock(process_t *p);
+void vad_unlock(process_t *p, vad_guard_t g);
 int32_t vad_insert_fixed(process_t *p, uint64_t start, uint64_t size, uint32_t state, uint32_t prot, uint32_t kind,
                          uint64_t alloc_base);
 /* A committed VK_IMAGE descriptor whose pages are produced on first touch by ldr_image_fault(img). */
