@@ -156,6 +156,8 @@ typedef struct {
     unsigned fifo_pos;
     int inject_crc;                                     /* fail this many upcoming data transfers with a data CRC error */
     uint64_t power_on;                                  /* when bus power came up (0: off) */
+    int no_detect_pins;                                 /* soldered device: card-detect and write-protect read 0 */
+    int wp_switch;                                      /* a card with its write-protect tab set */
     unsigned adma_descs, adma_xfers, pio_blocks;
     uint64_t now;
 } hc_t;
@@ -416,7 +418,8 @@ uint32_t mock_read(volatile uint8_t *regs, unsigned off, unsigned size)
         return v;
     }
     if (off == 0x24) {                                  /* present state: card inserted, write enabled, lines idle */
-        w32(0x24, (1u << 16) | (1u << 17) | (1u << 18) | (1u << 19) | (hc.active ? 2u : 0u));
+        w32(0x24, (hc.no_detect_pins ? 0 : (1u << 16) | (1u << 17) | (1u << 18) | (hc.wp_switch ? 0 : 1u << 19)) |
+                  (hc.active ? 2u : 0u));
     }
     return size == 1 ? hc.r[off] : size == 2 ? r16(off) : r32(off);
 }
@@ -529,6 +532,33 @@ static void data_tests(const char *what, blk_dev_t *d, card_t *c)
           "(R1 %llx), card recovered (status %llx)", what, (unsigned long long)out[1], (unsigned long long)out[2]);
 }
 
+/* What real machines do and QEMU does not. */
+static void laptop_tests(card_t *c)
+{
+    blk_dev_t *d;
+
+    /* A soldered eMMC: the controller says "embedded slot", card-detect and write-protect are not wired. */
+    card_init(c, C_EMMC);
+    reset_model(c);
+    w32(0x40, r32(0x40) | (1u << 30));
+    hc.no_detect_pins = 1;
+    d = 0;
+    CHECK(sdhci_host_test_probe(hc.r, &d) == 0, "embedded eMMC: initialised without a card-detect signal");
+    if (d) CHECK(d->write && !(d->flags & (BLK_F_READONLY | BLK_F_REMOVABLE)), "embedded eMMC: writable and not removable (flags %x)", d->flags);
+
+    /* An SD card with its write-protect tab set stays read-only; an empty removable slot is still empty. */
+    card_init(c, C_SDHC);
+    reset_model(c);
+    hc.wp_switch = 1;
+    d = 0;
+    CHECK(sdhci_host_test_probe(hc.r, &d) == 0 && d && !d->write && (d->flags & BLK_F_READONLY) && (d->flags & BLK_F_REMOVABLE),
+          "SD with write-protect: read-only, removable");
+    card_init(c, C_SDHC);
+    reset_model(c);
+    hc.no_detect_pins = 1;
+    CHECK(sdhci_host_test_probe(hc.r, &d) != 0, "empty removable slot: no device");
+}
+
 int main(void)
 {
     card_t *c = calloc(1, sizeof *c);
@@ -574,6 +604,8 @@ int main(void)
     CHECK(c->ext_csd[183] == 1 && (hc.r[0x28] & 2), "eMMC: SWITCH BUS_WIDTH=4 bit, host control 4-bit");
     CHECK(!strcmp(d->model, "SHZMMC") && !strcmp(d->serial, "1234abcd"), "eMMC: CID product name and serial (%s, %s)", d->model, d->serial);
     data_tests("eMMC", d, c);
+
+    laptop_tests(c);
 
     printf("test_sdhci: %d checks, %d failed\n", checks, failures);
     for (i = 0; i < (1u << 14); ++i) free(c->chunks[i]);

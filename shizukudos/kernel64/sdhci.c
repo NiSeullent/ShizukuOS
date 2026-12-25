@@ -31,6 +31,8 @@
  * Completion is polled (yielding to other threads when the scheduler runs): QEMU completes a command inside the
  * register write and an ADMA2 table in steps of 5 descriptors 100 ns apart, so an interrupt would only add latency;
  * the interrupt signal enables stay 0 and no INTx line is claimed.
+ * A controller whose slot type is "embedded" (soldered eMMC) need not wire card-detect or write-protect, and an MMC
+ * device has no write-protect switch: neither pin is consulted for them.
  * Limits: one slot per controller, no UHS-I/HS200 tuning, no CMD23, no SDIO, no card-detect hot plug (a card removed
  * while mounted fails its I/O), no eMMC boot/RPMB partitions.
  */
@@ -81,7 +83,7 @@ typedef struct {
     volatile uint8_t *r;
     uint32_t caps, caps_hi, base_khz, clock_khz;
     uint16_t version;                                   /* spec version field of the host controller version register */
-    int adma, force_pio, kind, block_addr, bus4;
+    int adma, force_pio, kind, block_addr, bus4, embedded;
     uint32_t rca, ocr, cid[4], csd[4], scr_hi;
     uint32_t timeout_ms;
     uint32_t *desc;                                     /* ADMA2 descriptor table (one page) */
@@ -594,7 +596,14 @@ static int host_init(sd_host_t *h)
     if (!h->base_khz) h->base_khz = 50000;              /* "get the base clock another way": assume 50 MHz */
     h->adma = (h->caps >> 19) & 1;
     h->timeout_ms = 2000;
-    if (!(rd32(h, R_PRNSTS) & PS_CARD_IN)) { kprintf("K64 sdhci%u: no card in the slot\n", h->idx); return -1; }
+    h->embedded = ((h->caps >> 30) & 3) == 1;           /* slot type */
+    if (!h->embedded) {
+        const uint64_t t0 = now_us();                   /* card detect is debounced */
+        while (!(rd32(h, R_PRNSTS) & PS_CARD_IN)) {
+            if (now_us() - t0 > 100000) { kprintf("K64 sdhci%u: no card in the slot\n", h->idx); return -1; }
+            relax();
+        }
+    }
     volt = (h->caps & (1u << 24)) ? 0x0e : (h->caps & (1u << 25)) ? 0x0c : 0x0a;   /* 3.3 V, 3.0 V, 1.8 V */
     delay_us(10000);                                    /* the reset cut bus power: let the card see it go */
     wr8(h, R_PWRCTL, (uint8_t)volt);
@@ -638,7 +647,10 @@ static int host_setup(sd_host_t *h)
     h->dev.name[n++] = 'm'; h->dev.name[n++] = 'm'; h->dev.name[n++] = 'c'; h->dev.name[n++] = 'b'; h->dev.name[n++] = 'l';
     h->dev.name[n++] = 'k'; h->dev.name[n++] = (char)('0' + h->idx); h->dev.name[n] = 0;
     h->dev.sector_size = 512;
-    h->dev.flags = BLK_F_REMOVABLE | ((rd32(h, R_PRNSTS) & PS_WP) ? 0 : BLK_F_READONLY);
+    if (!h->embedded && h->kind != KIND_MMC)            /* a card in a slot, with a write-protect tab */
+        h->dev.flags = BLK_F_REMOVABLE | ((rd32(h, R_PRNSTS) & PS_WP) ? 0 : BLK_F_READONLY);
+    else
+        h->dev.flags = h->embedded ? 0 : BLK_F_REMOVABLE;
     h->dev.read = sd_read;
     h->dev.write = (h->dev.flags & BLK_F_READONLY) ? 0 : sd_write;
     h->dev.flush = sd_flush;
@@ -703,7 +715,9 @@ int sdhci_blk_init(void)
 /* host test entry: one controller at `regs` */
 int sdhci_host_test_probe(void *regs, blk_dev_t **out)
 {
-    sd_host_t *h = &hosts[nhosts];
+    sd_host_t *h;
+    if (nhosts == SD_MAX_HOSTS) nhosts = 0;             /* the test probes more cards than there are slots */
+    h = &hosts[nhosts];
     memset(h, 0, sizeof *h);
     h->idx = nhosts;
     h->r = regs;
