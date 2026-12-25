@@ -30,6 +30,9 @@ static void *kzalloc(size_t n){void *p=calloc(1,n);if(p)++allocations;return p;}
 static void kfree(void *p){if(p){CHECK(allocations>0);--allocations;free(p);}}
 static uint64_t irq_save(void){++irq_depth;return 0;}
 static void irq_restore(uint64_t f){(void)f;assert(irq_depth);--irq_depth;}
+typedef struct { uint64_t flags; uint32_t ticket; } vad_guard_t;
+static vad_guard_t vad_lock(process_t *p){(void)p;return (vad_guard_t){irq_save(),0};}
+static void vad_unlock(process_t *p,vad_guard_t g){(void)p;irq_restore(g.flags);}
 static uint64_t pmm_alloc(void){void *p;if(fail_page)return 0;p=aligned_alloc(PAGE_SIZE,PAGE_SIZE);if(p){memset(p,0,PAGE_SIZE);++allocations;}return (uintptr_t)p;}
 static void pmm_free(uint64_t pa){kfree((void *)(uintptr_t)pa);}
 static uint64_t p2v(uint64_t pa){return pa;}
