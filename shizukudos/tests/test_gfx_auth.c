@@ -41,6 +41,7 @@ void kprintf(const char *format,...){(void)format;}
 void gfx_fb_present(int x,int y,int w,int h){(void)x;(void)y;(void)w;(void)h;}
 void gfx_text(uint32_t *p,int stride,int w,int h,int x,int y,const uint16_t *s,unsigned n,uint32_t rgb,int a,int b,int c,int d)
 {(void)p;(void)stride;(void)w;(void)h;(void)x;(void)y;(void)s;(void)n;(void)rgb;(void)a;(void)b;(void)c;(void)d;}
+int gfx_text_width(const uint16_t *s,unsigned n){(void)s;return (int)n*8;}
 void ob_signal_event(kobject_t *o){o->signaled=1;}void ob_reset_event(kobject_t *o){o->signaled=0;}
 void ob_deref(kobject_t *o){(void)o;}
 kobject_t *ob_create(uint32_t type,const char *name){(void)type;(void)name;return NULL;}
