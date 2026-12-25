@@ -92,8 +92,10 @@ int main(void)
     r = SHFileOperationW(&op);
     CHECKV(r == 0 && exists(D L"\\copy\\b\\c") && exists(D L"\\copy\\b\\f2.txt") && exists(D L"\\copy\\f1.txt") && !op.fAnyOperationsAborted,
            "FO_COPY copies a folder tree to a new name", "r=%d", r);
+    r = SHFileOperationW(&op);                              /* "copy" now exists, so "a" goes inside it, as on Windows */
+    CHECKV(r == 0 && exists(D L"\\copy\\a\\f1.txt"), "FO_COPY into an existing folder puts the source inside it", "r=%d", r);
     r = SHFileOperationW(&op);
-    CHECK(r == ERROR_NOT_SUPPORTED && exists(D L"\\copy\\f1.txt"), "FO_COPY onto an existing target without FOF_NOCONFIRMATION is refused (no confirmation UI)");
+    CHECK(r == ERROR_NOT_SUPPORTED && exists(D L"\\copy\\a\\f1.txt"), "FO_COPY onto an existing target without FOF_NOCONFIRMATION is refused (no confirmation UI)");
     op.pFrom = D L"\\a\\*.txt\0"; op.pTo = D L"\\wild\0"; op.fFlags = FOF_NOCONFIRMMKDIR | FOF_FILESONLY;
     r = SHFileOperationW(&op);
     CHECKV(r == 0 && exists(D L"\\wild\\f1.txt") && !exists(D L"\\wild\\b"), "FO_COPY wildcard into a created folder, FOF_FILESONLY", "r=%d", r);
