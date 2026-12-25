@@ -1,1 +1,2 @@
-{"libs": ["advapi32"]}
+{"libs": ["advapi32", "bcrypt"], "thirdparty": "mbedtls",
+ "_comment": "Mbed TLS (pinned, fetched and compiled by tools/mbedtls.py) is linked statically for the Schannel package in schannel.c."}
