@@ -146,18 +146,17 @@ uint32_t ahci_blk_flushes(void) { return flushes; }
 
 int ahci_blk_init(void)
 {
-    pci_dev_t all[32], *d = 0;
-    const unsigned n = pci_enumerate(all, 32);
-    unsigned i;
+    pci_dev_t found, *d = 0;
+    unsigned cursor = 0;
     uint64_t bar, size;
     int is_io, rc;
     struct ahci_ops ops = { 0, mmio_read, mmio_write, dma_allocate, dma_release, dma_sync, tsc_now_us, relax };
     struct ahci_config cfg = { 0x010601, 0, 0, AHCI_AUTO_PORT, 5000000, 1, 1 };
     mutex_init(&blk_lock);
     tsc_per_ms = blk_tsc_per_ms();                 /* existing PIT measurement also works with interrupts off */
-    for (i = 0; i < n; ++i)
-        if (all[i].class_code == 1 && all[i].subclass == 6 && all[i].prog_if == 1) { d = &all[i]; break; }
-    if (!d) { kprintf("K64 ahci: no AHCI controller (class 010601) on PCI bus 0\n"); return -1; }
+    while (!d && !pci_next(&cursor, &found))
+        if (found.class_code == 1 && found.subclass == 6 && found.prog_if == 1) d = &found;
+    if (!d) { kprintf("K64 ahci: no AHCI controller (class 010601)\n"); return -1; }
     bar = pci_bar(d, 5, &size, &is_io);
     if (!bar || is_io || size < 0x180 || size > (1u << 20)) { kprintf("K64 ahci: BAR5 unusable (%llx, %llu)\n", bar, size); return -1; }
     pci_enable(d, 0, 1, 1);

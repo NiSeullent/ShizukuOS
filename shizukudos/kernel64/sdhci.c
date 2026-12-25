@@ -664,31 +664,30 @@ static int host_setup(sd_host_t *h)
 #ifndef SDHCI_HOST_TEST
 int sdhci_blk_init(void)
 {
-    pci_dev_t all[32];
-    const unsigned n = pci_enumerate(all, 32);
-    unsigned i;
+    pci_dev_t pd;
+    unsigned cursor = 0;
     int registered = 0;
-    for (i = 0; i < n && nhosts < SD_MAX_HOSTS; ++i) {
+    while (nhosts < SD_MAX_HOSTS && !pci_next(&cursor, &pd)) {
         sd_host_t *h;
         uint64_t bar, size;
         int is_io;
-        if (all[i].class_code != 8 || all[i].subclass != 5) continue;
+        if (pd.class_code != 8 || pd.subclass != 5) continue;
         h = &hosts[nhosts];
         memset(h, 0, sizeof *h);
         h->idx = nhosts;
-        h->pci = all[i];
-        bar = pci_bar(&all[i], 0, &size, &is_io);
+        h->pci = pd;
+        bar = pci_bar(&pd, 0, &size, &is_io);
         if (!bar || is_io || size < 0x100) { kprintf("K64 sdhci%u: BAR0 unusable\n", h->idx); continue; }
-        pci_enable(&all[i], 0, 1, 1);
-        pci_intx_disable(&all[i], 1);                   /* polled: keep the shared legacy line quiet */
+        pci_enable(&pd, 0, 1, 1);
+        pci_intx_disable(&pd, 1);                   /* polled: keep the shared legacy line quiet */
         h->r = mmio_map(bar, 0x100);
         if (!h->r) continue;
         ++nhosts;
         if (host_setup(h)) { kprintf("K64 sdhci%u: no usable card\n", h->idx); continue; }
-        pci_claim(&all[i], "sdhci (SD/eMMC)");
+        pci_claim(&pd, "sdhci (SD/eMMC)");
         if (!blk_register(&h->dev)) ++registered;
     }
-    if (!nhosts) kprintf("K64 sdhci: no SD host controller (class 0805) on PCI bus 0\n");
+    if (!nhosts) kprintf("K64 sdhci: no SD host controller (class 0805)\n");
     return registered;
 }
 #else

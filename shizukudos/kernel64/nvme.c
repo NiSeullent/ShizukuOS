@@ -1008,23 +1008,22 @@ static int ctrl_init(nvme_ctrl_t *c, const pci_dev_t *pd)
 
 int nvme_blk_init(void)
 {
-    pci_dev_t all[32];
-    const unsigned n = pci_enumerate(all, 32);
-    unsigned i, k;
+    pci_dev_t pd;
+    unsigned cursor = 0, k;
     int registered = 0;
-    for (i = 0; i < n && nctrl < NVME_MAX_CTRL; ++i) {
+    while (nctrl < NVME_MAX_CTRL && !pci_next(&cursor, &pd)) {
         nvme_ctrl_t *c;
-        if (all[i].class_code != 1 || all[i].subclass != 8 || all[i].prog_if != 2) continue;
+        if (pd.class_code != 1 || pd.subclass != 8 || pd.prog_if != 2) continue;
         c = &ctrls[nctrl];
         memset(c, 0, sizeof *c);
         c->idx = nctrl;
-        if (ctrl_init(c, &all[i])) { kprintf("K64 nvme%u: initialisation failed\n", c->idx); continue; }
-        pci_claim(&all[i], "nvme (NVMe)");
+        if (ctrl_init(c, &pd)) { kprintf("K64 nvme%u: initialisation failed\n", c->idx); continue; }
+        pci_claim(&pd, "nvme (NVMe)");
         ++nctrl;
         for (k = 0; k < c->nns; ++k)
             if (!blk_register(&c->ns[k].dev)) ++registered;
     }
-    if (!nctrl) kprintf("K64 nvme: no NVMe controller (class 010802) on PCI bus 0\n");
+    if (!nctrl) kprintf("K64 nvme: no NVMe controller (class 010802)\n");
     return registered;
 }
 #endif
