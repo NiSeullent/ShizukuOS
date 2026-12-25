@@ -19,6 +19,7 @@ struct model {
     unsigned pending,never_complete,late_error,short_transfer,unplug,stop_stuck;
     unsigned freeze_time,reverse_time,allocation_bad,bohc_stuck;
     unsigned cpu_sync,device_sync,opcode,count,completion_delay,sact_on_completion;
+    unsigned relax_us;          /* microseconds per relax(); 0: 1000 */
     uint32_t selected_base;
     uint32_t cold_signature,delivered_signature;
     /* media written through WRITE DMA EXT (reads of these LBAs return the stored bytes) */
@@ -184,7 +185,7 @@ static uint64_t now(void *opaque)
     return m->clock_ticks_per_ms ? ahci_ticks_to_us(m->clock,m->clock_ticks_per_ms) : m->clock;
 }
 static void relax(void *opaque)
-{ struct model *m=opaque;if(!m->freeze_time)m->clock+=m->clock_ticks_per_ms?m->clock_ticks_per_ms:1000u; }
+{ struct model *m=opaque;if(!m->freeze_time)m->clock+=m->clock_ticks_per_ms?m->clock_ticks_per_ms:m->relax_us?m->relax_us:1000u; }
 static struct ahci_ops callbacks(struct model *m)
 {
     const struct ahci_ops ops={m,read32,write32,allocate,release,sync_dma,now,relax};return ops;
@@ -614,6 +615,21 @@ static void actual_identify_serial(void)
     memset(m.identify+20,0xff,20);CHECK(ahci_parse_identify(m.identify,&id)==AHCI_OK && !id.serial[0]);
     memset(m.identify+20,0,20);CHECK(ahci_parse_identify(m.identify,&id)==AHCI_OK && !id.serial[0]);
 }
+static void slow_completion(void)
+{
+    struct model m;struct ahci_device a={0};struct ahci_ops ops;struct ahci_config cfg=config_rw();
+    uint8_t output[512];
+    /* A command that needs far more polls than AHCI_POLL_LIMIT but well under its deadline, as a disk spinning up
+     * or flushing does on real hardware (a poll there is about a microsecond, not this model's usual millisecond). */
+    reset(&m);w16(m.identify+166,0x6400);ops=callbacks(&m);cfg.command_timeout_us=30000000;
+    CHECK(ahci_open(&a,&ops,&cfg)==0);
+    m.relax_us=1;m.completion_delay=AHCI_POLL_LIMIT+500000u;
+    CHECK(ahci_read_sector(&a,11,output,512)==AHCI_OK && output[3]==pattern(11,3));
+    m.completion_delay=AHCI_POLL_LIMIT*3u;
+    CHECK(ahci_flush(&a)==AHCI_OK && a.state==AHCI_READY);
+    CHECK(ahci_close(&a)==0);no_leaks(&m);
+}
+
 int main(void)
 {
     actual_identify_serial();
@@ -623,6 +639,7 @@ int main(void)
     cold_signature_and_fbs();
     qemu_identify_contract();
     batch_commands_and_clock();batch_errors_and_callback_failures();
+    slow_completion();
     printf("PASS: AHCI native core %u assertions; no model DMA freed while active\n",assertions);
     return 0;
 }

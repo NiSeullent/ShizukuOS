@@ -40,9 +40,9 @@ static int wr(struct ahci_device *a, uint32_t offset, uint32_t value)
     if ((offset&3u) || offset>a->abar_bytes-4u) return AHCI_INVALID;
     return a->ops.write32(a->ops.context,offset,value) ? AHCI_OK : AHCI_IO;
 }
-struct deadline { uint64_t start, last; uint32_t polls; };
+struct deadline { uint64_t start, last; uint32_t polls, stalled; };
 static void begin(struct ahci_device *a, struct deadline *d)
-{ d->start=d->last=a->ops.now_us(a->ops.context); d->polls=0; }
+{ d->start=d->last=a->ops.now_us(a->ops.context); d->polls=0; d->stalled=0; }
 static int expired(struct ahci_device *a, struct deadline *d, uint32_t limit)
 {
     uint64_t now=a->ops.now_us(a->ops.context);
@@ -53,8 +53,12 @@ static int expired(struct ahci_device *a, struct deadline *d, uint32_t limit)
         }
         return AHCI_CLOCK;
     }
+    /* The poll limit only guards against a clock that stands still: it counts polls since the clock last moved.
+     * Counting all polls would end a long wait (spin-up, cache flush) after a second or two on real hardware,
+     * whatever the deadline says. */
+    if (now>d->last) d->stalled=0;
     d->last=now;
-    if (now-d->start>=limit || ++d->polls>=AHCI_POLL_LIMIT) {
+    if (now-d->start>=limit || (++d->polls, ++d->stalled>=AHCI_POLL_LIMIT)) {
         if (!a->last_wait_reason) {
             a->last_wait_reason=now-d->start>=limit ? 1u : 2u;
             a->last_wait_polls=d->polls; a->last_wait_elapsed_us=now-d->start;

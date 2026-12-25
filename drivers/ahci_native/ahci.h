@@ -8,7 +8,7 @@
 #define AHCI_SECTOR_BYTES 512u
 #define AHCI_MAX_SECTORS 4u /* remaining 2 KiB of the existing 4 KiB DMA arena */
 #define AHCI_AUTO_PORT 32u
-#define AHCI_POLL_LIMIT 1000000u
+#define AHCI_POLL_LIMIT 1000000u /* polls without the clock advancing */
 enum ahci_result {
     AHCI_OK = 0, AHCI_INVALID = -1, AHCI_UNSUPPORTED = -2,
     AHCI_IO = -3, AHCI_TIMEOUT = -4, AHCI_NO_MEMORY = -5,

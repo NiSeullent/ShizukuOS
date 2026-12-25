@@ -128,7 +128,7 @@ non-NCQ core never submits commands that use SACT. This reduces pending polling
 from five to three trapped MMIO reads while keeping the final task-file checks.
 After DMA synchronization, PRDBC must equal the entire requested byte count before
 the bounce data reaches the caller. Failure leaves the caller's whole read buffer unchanged.
-Backwards clock readings are errors; a separate one-million-poll bound prevents
+Backwards clock readings are errors; a separate bound of one million polls without the clock advancing prevents
 a frozen clock from causing an infinite loop. This bound is a fail-safe, not a
 replacement for the callback's real time contract.
 Kernel64 now supplies the existing PIT-channel-2 TSC measurement, frozen before
