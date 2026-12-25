@@ -36,7 +36,8 @@ static void watchdog(int signal)
         do { digits[count++]=(char)('0'+v%10);v/=10; } while(v);
         while(count)text[at++]=digits[--count];
     }
-    text[at++]='\n';(void)write(STDERR_FILENO,text,at);_exit(124);
+    text[at++]='\n';if(write(STDERR_FILENO,text,at)<0) _exit(125);
+    _exit(124);
 }
 void kpanic(const char *f,...) { va_list a;va_start(a,f);vfprintf(stderr,f,a);va_end(a);abort(); }
 static void check(const char *n,int c) { ++checks;failures+=!c;printf("%s: %s\n",c?"PASS":"FAIL",n); }

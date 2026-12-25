@@ -133,9 +133,7 @@ def main():
         captured.parent.mkdir(parents=True, exist_ok=True)
         captured.write_bytes(data)
     (out / "captured-source-inputs.json").write_text(json.dumps({"sources_sha256": before}, indent=2) + "\n")
-    extra = [SHZ / "win64/pe_parse.c", kbuild.STUB_DIR / "standalone64.c",
-             REPO / "drivers/ahci_native/ahci.c", SHZ / "tests/k64_smp_boot_probe.c",
-             *sorted((REPO / "shizukufs/v1/libsfs").glob("*.c")), *kbuild.dead_screen_sources()]
+    extra = [*kbuild.standalone64_extra_sources(), *kbuild.dead_screen_sources(), SHZ / "tests/k64_smp_boot_probe.c"]
     with (out / "build.log").open("w") as log:
         previous = kbuild.run
         def logged_run(cmd, **kw):
