@@ -50,7 +50,9 @@ static void *p2v(uint64_t p){return (void *)(uintptr_t)p;}
 static int fs_read(fsnode_t *n,uint64_t off,void *p,uint64_t len,uint64_t *done){__atomic_add_fetch(&reads,1,__ATOMIC_RELAXED);if(read_gate)pthread_barrier_wait(read_gate);*done=0;if(read_fail)return -1;if(off>=n->size)return 0;if(len>n->size-off)len=n->size-off;memcpy(p,n->bytes+off,(size_t)len);*done=len;
  pthread_mutex_lock(&snapshot_lock);if(snapshot_enabled&&pthread_equal(pthread_self(),snapshot_thread)){++snapshot_captured;pthread_cond_broadcast(&snapshot_changed);while(snapshot_captured==1&&!snapshot_continue)pthread_cond_wait(&snapshot_changed,&snapshot_lock);}pthread_mutex_unlock(&snapshot_lock);return 0;}
 static int fs_write(fsnode_t *n,uint64_t off,const void *p,uint64_t len){++writes;if(off>n->size||len>n->size-off)return -1;memcpy(n->bytes+off,p,(size_t)len);return 0;}
-static void fs_remove(fsnode_t *n){(void)n;++removed;}
+/* Same contract as sysfile.c: drop the node owner, delete on the last one. */
+int32_t file_node_release_status(fsnode_t *n){if(!n->open_count)return -1;if(--n->open_count==0&&n->delete_pending)++removed;return 0;}
+#define kprintf(...) ((void)fprintf(stderr,__VA_ARGS__))
 struct mapping { uint64_t root,va,pa,flags; };
 static struct mapping mappings[64];
 static uint64_t vm_lookup(uint64_t r,uint64_t va,uint64_t *flags){unsigned i;for(i=0;i<64;i++)if(mappings[i].root==r&&mappings[i].va==va){*flags=mappings[i].flags;return mappings[i].pa;}return 0;}

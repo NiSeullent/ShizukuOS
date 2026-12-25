@@ -25,8 +25,10 @@ def inventory():
     # relative path (xHCI/USB core, laptop protocols, Dead Screen, device
     # sessions). Source/header types only, so outputs and bytecode are excluded.
     for directory in ('drivers/common', 'drivers/shz_laptop', 'drivers/usb_native',
-                      'drivers/xhci_native', 'shizukudos/dead_screen', 'shizukudos/accounts',
-                      'shizukudos/boot_profile', 'shizukudos/pma_bridge'):
+                      'drivers/xhci_native', 'drivers/xhci_usb', 'shizukudos/dead_screen', 'shizukudos/accounts',
+                      'shizukudos/boot_profile', 'shizukudos/pma_bridge',
+                      'shizukudos/supervisor/include', 'shizukudos/supervisor/src',
+                      'shizukudos/win64/dlls/gdi32', 'integration/shizuku-font', 'ntwin32/steam_socket'):
         files.extend(p for p in (ROOT/directory).rglob('*') if p.is_file()
                      and p.suffix in ('.c', '.h', '.asm', '.ld') and '__pycache__' not in p.parts
                      and 'build' not in p.relative_to(ROOT/directory).parts)
@@ -66,9 +68,7 @@ def main():
     spec.loader.exec_module(builder)
     pins = inventory()
     builder.BUILD = out
-    extra = [builder.SHZ/'win64/pe_parse.c', builder.STUB_DIR/'standalone64.c',
-             ROOT/'drivers/ahci_native/ahci.c', ROOT/'drivers/xhci_native/xhci.c',
-             *sorted((ROOT/'shizukufs/v1/libsfs').glob('*.c')), *builder.dead_screen_sources()]
+    extra = [*builder.standalone64_extra_sources(), *builder.dead_screen_sources()]
     flags = builder.K64_FLAGS+['-DSHZ_STANDALONE']
     check_include_closure(builder, extra, flags, pins)
     kernel = builder.build_kernel('kernel64s', 'kernel64', flags,
