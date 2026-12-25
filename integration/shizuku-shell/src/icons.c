@@ -147,6 +147,12 @@ static void Draw(PEN *p, int kind, uint32_t accent)
         Ring(p, 27, 27, 19, 7, accent);
         Stroke(p, 40, 40, 55, 55, 8, accent, 255);
         break;
+    case SHZ_ICON_CONTROLS:                              /* single colour, for the menu bar: two sliders */
+        Stroke(p, 10, 22, 54, 22, 7, accent, 255);
+        Dot(p, 24, 22, 10, accent, 255);
+        Stroke(p, 10, 44, 54, 44, 7, accent, 255);
+        Dot(p, 41, 44, 10, accent, 255);
+        break;
     case SHZ_ICON_SEARCH:
         Tile(p, 0x5e5ce6);
         Ring(p, 28, 28, 14, 5, 0xffffff);

@@ -381,7 +381,7 @@ static LRESULT CALLBACK SearchProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
 BOOL ShzSearchRegister(void)
 {
     WNDCLASSEXW wc; ZeroMemory(&wc,sizeof wc); wc.cbSize=sizeof wc;
-    wc.style=CS_DBLCLKS; wc.lpfnWndProc=SearchProc; wc.hInstance=g_shell.inst;
+    wc.style=CS_DBLCLKS | CS_DROPSHADOW; wc.lpfnWndProc=SearchProc; wc.hInstance=g_shell.inst;
     wc.hCursor=LoadCursorW(NULL,IDC_ARROW); wc.lpszClassName=SEARCH_CLASS;
     return RegisterClassExW(&wc)!=0;
 }

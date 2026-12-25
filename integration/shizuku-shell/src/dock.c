@@ -11,9 +11,9 @@
 #include "winctl.h"
 #include "calendar.h"
 #include "catalog.h"
-#include "shz_ime.h"
 #include "shz_text_diag.h"
 #include "dock.h"
+#include "center.h"
 
 #define CLASS_BAR  L"ShizukuMenuBar"          /* user32 finds the work area by this name and Shell_TrayWnd */
 #define CLASS_TIP  L"ShizukuDockTip"
@@ -29,7 +29,7 @@
 typedef enum { D_APPS, D_PIN, D_WINDOW, D_SEP } DKIND;
 typedef struct { DKIND kind; SHZ_COMMAND cmd; int icon; HWND win; const WCHAR *label; RECT r; } ITEM;
 
-typedef enum { B_LOGO, B_APP, B_FILE, B_GO, B_WINDOW, B_LANG, B_SEARCH, B_CLOCK, B_COUNT } BKIND;
+typedef enum { B_LOGO, B_APP, B_FILE, B_GO, B_WINDOW, B_LANG, B_SEARCH, B_CENTER, B_CLOCK, B_COUNT } BKIND;
 
 static HWND g_bar, g_tip;
 static ITEM g_item[MAX_ITEMS];
@@ -241,14 +241,6 @@ void ShzDockLeave(HWND tray)
 }
 
 /* ---------------------------------------------------------------- menu bar */
-static BOOL Hangul(void)
-{
-    HANDLE h = OpenEventW(SYNCHRONIZE, FALSE, SHZ_IME_EVENT_NAME);
-    BOOL on = h && WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
-    if (h) CloseHandle(h);
-    return on;
-}
-
 static void TrackApp(void)
 {
     HWND fg = GetForegroundWindow();
@@ -301,6 +293,7 @@ static void BuildBar(int width)
     right = width - ShzPx(8);
     w = TextW(clock, px) + 2 * pad;
     SetRect(&g_cell[B_CLOCK], right - w, 0, right, BAR_H); right -= w;
+    SetRect(&g_cell[B_CENTER], right - ShzPx(32), 0, right, BAR_H); right -= ShzPx(32);
     SetRect(&g_cell[B_SEARCH], right - ShzPx(32), 0, right, BAR_H); right -= ShzPx(32);
     SetRect(&g_cell[B_LANG], right - ShzPx(32), 0, right, BAR_H);
 }
@@ -339,10 +332,13 @@ static void PaintBar(HWND hwnd)
         ShzDrawTextPx(dc, k_menus[i], &r, DT_SINGLELINE | DT_VCENTER | DT_CENTER, ShzPx(14));
     }
     r = g_cell[B_LANG];
-    ShzDrawTextPx(dc, Hangul() ? L"\uD55C" : L"A", &r, DT_SINGLELINE | DT_VCENTER | DT_CENTER, ShzPx(14));   /* 한 / A */
+    ShzDrawTextPx(dc, ShzHangulOn() ? L"\uD55C" : L"A", &r, DT_SINGLELINE | DT_VCENTER | DT_CENTER, ShzPx(14));   /* 한 / A */
     icon = g_cell[B_SEARCH];
     icon.left += ShzPx(8); icon.right = icon.left + ShzPx(16); icon.top = (BAR_H - ShzPx(16)) / 2; icon.bottom = icon.top + ShzPx(16);
     ShzDrawIcon(dc, &icon, SHZ_ICON_FIND, TC(th->taskbar_text));
+    icon = g_cell[B_CENTER];
+    icon.left += ShzPx(8); icon.right = icon.left + ShzPx(16); icon.top = (BAR_H - ShzPx(16)) / 2; icon.bottom = icon.top + ShzPx(16);
+    ShzDrawIcon(dc, &icon, SHZ_ICON_CONTROLS, TC(th->taskbar_text));
     ClockText(text);
     r = g_cell[B_CLOCK];
     ShzDrawTextPx(dc, text, &r, DT_SINGLELINE | DT_VCENTER | DT_CENTER, ShzPx(14));
@@ -458,6 +454,7 @@ static void BarClick(int x, int y)
     POINT p;
     ShzPopupClose();
     if (hit != B_CLOCK) ShzCalendarClose();
+    if (hit != B_CENTER) ShzCenterClose();
     ShzStartMenuClose();
     if (hit < 0) return;
     TrackApp();
@@ -466,12 +463,12 @@ static void BarClick(int x, int y)
         ClientToScreen(g_bar, &p);
         ShzCalendarToggle(p.x, p.y, TRUE);
     } else if (hit == B_LANG) {
-        HANDLE h = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, SHZ_IME_EVENT_NAME);
-        if (h) {
-            if (WaitForSingleObject(h, 0) == WAIT_OBJECT_0) ResetEvent(h); else SetEvent(h);
-            CloseHandle(h);
-        }
+        ShzHangulToggle();
         InvalidateRect(g_bar, NULL, FALSE);
+    } else if (hit == B_CENTER) {
+        p.x = g_cell[B_CLOCK].right; p.y = BAR_H + ShzPx(6);
+        ClientToScreen(g_bar, &p);
+        ShzCenterToggle(p.x, p.y);
     } else if (hit == B_SEARCH) ShzStartMenuToggle();
     else OpenBarMenu(hit);
 }
