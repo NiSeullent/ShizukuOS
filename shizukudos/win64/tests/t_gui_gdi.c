@@ -188,38 +188,41 @@ static void test_clip_and_regions(void)
     DeleteObject(a); DeleteObject(b); DeleteObject(c); DeleteObject(box);
 }
 
-/* 'H' from the public-domain 8x8 font: rows 0x33,0x33,0x33,0x3F,0x33,0x33,0x33,0x00, bit 0 = leftmost pixel, each row doubled to 16 */
+/* GDI text is drawn by the pinned Noto provider (gdi_text.c): proportional, antialiased, one realisation for both
+ * measurement and drawing. These checks hold those properties; they do not pin individual Noto outlines. */
+static int inked(int l, int t, int r, int b)
+{
+    int x, y, n = 0;
+    for (y = t; y < b; ++y)
+        for (x = l; x < r; ++x) n += raw(x, y) != 0xffffff;
+    return n;
+}
+
 static void test_text(void)
 {
-    static const unsigned char H8[8] = { 0x33, 0x33, 0x33, 0x3f, 0x33, 0x33, 0x33, 0x00 };
-    SIZE sz;
+    SIZE sz, big;
     TEXTMETRICW tm;
-    int x, y, wrong = 0;
     clear(RGB(255, 255, 255));
     SetTextColor(g_dc, RGB(0, 0, 0));
     SetBkMode(g_dc, TRANSPARENT);
-    TextOutW(g_dc, 8, 8, L"H", 1);
-    for (y = 0; y < 16; ++y)
-        for (x = 0; x < 8; ++x) {
-            const int on = (H8[y >> 1] >> x) & 1;
-            if ((GetPixel(g_dc, 8 + x, 8 + y) == RGB(0, 0, 0)) != on) ++wrong;
-        }
-    CHECK(wrong == 0, "TextOutW('H') draws exactly the 8x16 glyph (8x8 font rows doubled)");
-    CHECK(GetPixel(g_dc, 7, 8) == RGB(255, 255, 255) && GetPixel(g_dc, 16, 8) == RGB(255, 255, 255), "transparent text leaves the neighbouring pixels alone");
-    GetTextExtentPoint32W(g_dc, L"Hello", 5, &sz);
-    CHECK(sz.cx == 40 && sz.cy == 16, "GetTextExtentPoint32W: 8x16 cells");
-    GetTextMetricsW(g_dc, &tm);
-    CHECK(tm.tmHeight == 16 && tm.tmAscent == 13 && tm.tmDescent == 3 && tm.tmAveCharWidth == 8, "GetTextMetrics: 16 high, ascent 13, width 8");
+    CHECK(GetTextExtentPoint32W(g_dc, L"H", 1, &sz) && sz.cx > 4 && sz.cx < 32 && sz.cy > 8 && sz.cy < 32, "GetTextExtentPoint32W: 'H' has a size");
+    CHECK(TextOutW(g_dc, 8, 8, L"H", 1) && inked(8, 8, 8 + sz.cx, 8 + sz.cy) > 10, "TextOutW('H') draws a glyph inside its extent");
+    CHECK(inked(0, 8, 8, 8 + sz.cy) == 0 && inked(8 + sz.cx, 8, W, 8 + sz.cy) == 0, "transparent text leaves the neighbouring pixels alone");
+    CHECK(GetTextMetricsW(g_dc, &tm) && tm.tmHeight == sz.cy && tm.tmHeight == tm.tmAscent + tm.tmDescent &&
+          tm.tmAveCharWidth > 0 && tm.tmMaxCharWidth >= tm.tmAveCharWidth, "GetTextMetrics agrees with the extent");
     clear(RGB(255, 255, 255));
     SetBkMode(g_dc, OPAQUE);
     SetBkColor(g_dc, RGB(0, 128, 0));
+    GetTextExtentPoint32W(g_dc, L" ", 1, &sz);
     TextOutW(g_dc, 0, 0, L" ", 1);
-    CHECK(region_is(0, 0, 8, 16, RGB(0, 128, 0)), "opaque text paints the background cell");
+    CHECK(sz.cx > 0 && region_is(0, 0, sz.cx, sz.cy, RGB(0, 128, 0)), "opaque text paints the background cell");
+    SetBkMode(g_dc, TRANSPARENT);
     {
         HFONT f = CreateFontW(32, 0, 0, 0, FW_NORMAL, 0, 0, 0, 0, 0, 0, 0, 0, L"Arial"), of;
-        of = SelectObject(g_dc, f);
         GetTextExtentPoint32W(g_dc, L"AB", 2, &sz);
-        CHECK(sz.cx == 32 && sz.cy == 32, "a 32 pixel font is the built-in font at scale 2");
+        of = SelectObject(g_dc, f);
+        GetTextExtentPoint32W(g_dc, L"AB", 2, &big);
+        CHECK(big.cy == 32 && big.cx > sz.cx, "a 32 pixel cell height selects a larger realisation");
         SelectObject(g_dc, of);
         DeleteObject(f);
     }
@@ -541,7 +544,7 @@ static void test_paths(void)
     SetPolyFillMode(g_dc, ALTERNATE);
     SelectObject(g_dc, black);
 
-    /* text in a path is the exact pixel outline of the glyphs */
+    /* text in a path is the glyph coverage thresholded at 128: the pixels TextOut darkens at least half way */
     clear(RGB(255, 255, 255));
     SetBkMode(g_dc, TRANSPARENT);
     SetTextColor(g_dc, RGB(255, 0, 0));
@@ -549,11 +552,11 @@ static void test_paths(void)
     TextOutW(g_dc, 0, 0, L"Hg", 2);
     EndPath(g_dc);
     FillPath(g_dc);
-    TextOutW(g_dc, 0, 24, L"Hg", 2);
+    TextOutW(g_dc, 0, 24, L"Hg", 2);                    /* red on white: the green channel is 255 - coverage */
     wrong = 0;
-    for (y = 0; y < 16; ++y)
-        for (x = 0; x < 16; ++x) wrong += raw(x, y) != raw(x, 24 + y);
-    CHECK(wrong == 0 && count_colour(0, 0, 16, 16, RGB(255, 0, 0)) > 20, "FillPath of text equals TextOut pixel for pixel");
+    for (y = 0; y < 20; ++y)
+        for (x = 0; x < 30; ++x) wrong += (raw(x, y) == 0xff0000) != (((raw(x, 24 + y) >> 8) & 255) <= 127);
+    CHECK(wrong == 0 && count_colour(0, 0, 30, 20, RGB(255, 0, 0)) > 10, "FillPath of text is TextOut thresholded at half coverage");
 
     SelectObject(g_dc, ob);
     SelectObject(g_dc, op);
@@ -659,7 +662,7 @@ static void test_emf(void)
 static int CALLBACK enum_a(const LOGFONTA *lf, const TEXTMETRICA *tm, DWORD type, LPARAM p)
 {
     (void)tm;
-    if (!strcmp(lf->lfFaceName, "Shizuku Fixed 8x16") && type == RASTER_FONTTYPE) ++*(int *)p;
+    if (!strncmp(lf->lfFaceName, "Noto", 4) && type == 0) ++*(int *)p;
     return 1;
 }
 
@@ -667,7 +670,7 @@ static void test_misc(void)
 {
     PIXELFORMATDESCRIPTOR pfd;
     CHARSETINFO cs;
-    WORD gi[3];
+    WORD gi[2];
     ABC abc[2];
     LOGFONTA lf;
     DWORD fs = 1u << 17;
@@ -690,14 +693,20 @@ static void test_misc(void)
           "TranslateCharsetInfo: code page 932 is SHIFTJIS_CHARSET, signature bit 17");
     CHECK(TranslateCharsetInfo(&fs, &cs, TCI_SRCFONTSIG) && cs.ciACP == 932 &&
           TranslateCharsetInfo((DWORD *)(ULONG_PTR)ANSI_CHARSET, &cs, TCI_SRCCHARSET) && cs.ciACP == 1252, "TranslateCharsetInfo by signature and charset");
-    CHECK(GetGlyphIndicesW(g_dc, L"A~\x01", 3, gi, GGI_MARK_NONEXISTING_GLYPHS) == 3 && gi[0] == 'A' && gi[1] == '~' && gi[2] == 0xffff,
-          "GetGlyphIndicesW marks glyphs the font lacks");
-    CHECK(GetCharABCWidthsW(g_dc, 'A', 'B', abc) && abc[0].abcA == 0 && abc[0].abcB == 8 && abc[1].abcC == 0, "GetCharABCWidthsW: 8 pixel cells");
-    CHECK(GetFontData(g_dc, 0, 0, 0, 0) == GDI_ERROR && GetOutlineTextMetricsW(g_dc, 0, 0) == 0, "a raster font has no TrueType data");
+    SetLastError(0);
+    CHECK(GetGlyphIndicesW(g_dc, L"A~", 2, gi, GGI_MARK_NONEXISTING_GLYPHS) == GDI_ERROR && GetLastError() == ERROR_NOT_SUPPORTED,
+          "GetGlyphIndicesW is refused: the realisation is a two-face composite");
+    {
+        INT w[2] = { 0, 0 };
+        CHECK(GetCharABCWidthsW(g_dc, 'A', 'B', abc) && GetCharWidth32W(g_dc, 'A', 'B', w) && w[0] > 0 &&
+              abc[0].abcA + (int)abc[0].abcB + abc[0].abcC == w[0] && abc[1].abcA + (int)abc[1].abcB + abc[1].abcC == w[1],
+              "GetCharABCWidthsW adds up to GetCharWidth32W");
+    }
+    CHECK(GetFontData(g_dc, 0, 0, 0, 0) == GDI_ERROR && GetOutlineTextMetricsW(g_dc, 0, 0) == 0, "no font tables are exposed");
     memset(&lf, 0, sizeof lf);
     lf.lfCharSet = DEFAULT_CHARSET;
     EnumFontFamiliesExA(g_dc, &lf, enum_a, (LPARAM)&found, 0);
-    CHECK(found == 1, "EnumFontFamiliesExA offers the built-in font");
+    CHECK(found == 1, "EnumFontFamiliesExA offers the Noto family");
 }
 
 int main(void)
