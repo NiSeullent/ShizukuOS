@@ -150,6 +150,15 @@ int blk_authority_bind_archive_origin(void)
  external_origin=observed_origin;roles_kind=2;rc=0;
 done:mutex_unlock(&lock);return rc;
 }
+int blk_authority_bind_memory_origin(void)
+{
+ shz_storage_provenance_t observed_origin;unsigned i;int rc=-1;
+ if(archive_source_origin(&observed_origin))return -1;
+ acquire();for(i=0;i<used;i++)if(entries[i].owner)goto done;
+ if(roles_kind)goto done;
+ external_origin=observed_origin;roles_kind=3;rc=0;
+done:mutex_unlock(&lock);return rc;
+}
 int blk_authority_pin_archive(void *owner,archive_source_t *cap,const archive_source_info_t *review,blk_authority_source_t *out)
 {
  archive_source_info_t info;
@@ -161,7 +170,7 @@ static int roles_ok(void)
 {
  shz_storage_provenance_t actual;
  if(roles_kind==1)return pin_ok(&boot_role)&&pin_ok(&system_role);
- return roles_kind==2&&!archive_source_origin(&actual)&&!memcmp(&actual,&external_origin,sizeof actual);
+ return (roles_kind==2||roles_kind==3)&&!archive_source_origin(&actual)&&!memcmp(&actual,&external_origin,sizeof actual);
 }
 /* Readiness is derived from the existing bound roles under the same lock. */
 int blk_authority_roles_ready(void)
@@ -173,9 +182,11 @@ static int target_excluded(blk_dev_t *d)
 {
  const shz_storage_locator_t *a,*b;
  if(roles_kind==1)return d==boot_role.whole||d==system_role.whole;
- if(roles_kind!=2||!d||!shz_storage_locator_valid(&d->storage)||
+ if((roles_kind!=2&&roles_kind!=3)||!d||!shz_storage_locator_valid(&d->storage)||
     d->storage.sectors!=d->sectors||d->storage.block_size!=d->sector_size)return 1;
  a=&external_origin.boot;b=&d->storage;
+ /* RAM-only source without a firmware locator: there is no boot unit to keep out. */
+ if(roles_kind==3&&!shz_storage_locator_valid(a))return 0;
  /* Same physical unit is excluded even if media geometry/EUI changed. */
  return same_unit(a,b);
 }

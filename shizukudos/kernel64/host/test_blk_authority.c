@@ -67,6 +67,27 @@ int main(int argc,char **argv)
  device(&boot,"boot");device(&source,"source");device(&other,"other");device(&target,"target");
  partition=target;strcpy(partition.name,"targetp1");partition.parent=&target;partition.flags=BLK_F_PARTITION;
  partition.start_lba=4;partition.sectors=16;CHECK(blk_register(&partition)==0);
+ if(argc>1 && !strncmp(argv[1],"memory",6)) {
+  /* The boot medium cannot be named (BIOS, USB, IDE) or does not match a registered disk. */
+  static uint8_t archive[16]={'S','H','Z','A','R','C','0','1'};shz_bootinfo_t bi={0};
+  const int unmatched=!strcmp(argv[1],"memory-unmatched");
+  bi.magic=SHZ_BOOTINFO_MAGIC;bi.abi_major=SHZ_ABI_MAJOR;bi.size=sizeof bi;bi.domain_id=SHZ_DOM_KERNEL64;
+  bi.initrd_gpa=(uint64_t)(uintptr_t)archive;bi.initrd_size=16;bi.ram_size=bi.initrd_gpa+16;
+  if(unmatched){bi.flags=SHZ_BIF_UEFI_DIRECT;bi.storage.magic=SHZ_STORAGE_MAGIC;bi.storage.version=SHZ_STORAGE_VERSION;
+   bi.storage.size=sizeof bi.storage;bi.storage.flags=SHZ_STORAGE_ARCHIVE_READ;bi.storage.boot=boot.storage;
+   bi.storage.boot.sectors++;bi.storage.archive=bi.storage.boot;bi.storage.archive_gpa=bi.initrd_gpa;bi.storage.archive_size=16;}
+  CHECK(k64_boot_storage_bind(&bi,1)!=0);CHECK(!blk_authority_roles_ready());
+  CHECK(k64_boot_storage_bind_memory(&bi,0)!=0);
+  bi.channel_count=1;CHECK(k64_boot_storage_bind_memory(&bi,1)!=0);bi.channel_count=0; /* Supervisor domain */
+  CHECK(k64_boot_storage_bind_memory(&bi,1)==0);CHECK(blk_authority_roles_ready());
+  CHECK(k64_boot_storage_bind_memory(&bi,1)!=0); /* one binding per boot */
+  CHECK(blk_authority_pin_source(&source,&sources[0])==0);sources[1]=sources[0];
+  CHECK(blk_authority_review(&target,sources,&review)==0);
+  CHECK(blk_authority_review(&partition,sources,&review)!=0);
+  CHECK((blk_authority_review(&boot,sources,&review)!=0)==unmatched); /* a reported boot unit stays protected */
+  printf("BLK_AUTHORITY memory origin checks=%u failures=%u\n",checks,failures);
+  return failures?1:0;
+ }
  CHECK(blk_authority_pin_source(&source,&sources[0])==0);
  stale=sources[0].identity;failing=1;
  CHECK(blk_read(&source,0,1,out)!=0);failing=0;

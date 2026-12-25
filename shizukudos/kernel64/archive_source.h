@@ -13,6 +13,10 @@ typedef struct {
  * It independently checks header/ranges and the versioned loader handoff.
  * No caller approval/hash substitutes for observed physical origin. */
 int archive_source_bind_origin(const shz_bootinfo_t *,const uint8_t *,uint64_t);
+/* The same archive when the boot medium cannot be named (legacy BIOS, USB or
+ * another controller the loader does not describe): the bytes in RAM are the
+ * source and the origin locators stay zero. */
+int archive_source_bind_memory(const shz_bootinfo_t *,const uint8_t *,uint64_t);
 int archive_source_origin(shz_storage_provenance_t *);
 /* Kernel-only exact accepted-loader-archive namespace custody. */
 fsnode_t *archive_source_bound_node(const char *);
