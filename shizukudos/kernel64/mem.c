@@ -388,6 +388,42 @@ size_t kheap_used(void)
   const size_t n=heap_used_bytes;shz_mem_lock_leave(&heap_lock,g);return n; }
 size_t kheap_total(void) { return heap_total_bytes; }   /* HEAP_BYTES minus block headers and fenced firmware holes */
 
+/* Allocations larger than the heap can hold (RAM file data): whole contiguous pages with one header page in front.
+ * Only for callers that bound the size themselves; kmalloc never falls back to this. */
+#define HLARGE 0x4c524745424b3436ull
+struct hlarge { uint64_t magic; uint64_t pages; struct hlarge *next; };
+static struct hlarge *large_head;
+
+void *kmalloc_large(uint64_t bytes)
+{
+    const uint64_t pages = bytes / PAGE_SIZE + (bytes % PAGE_SIZE != 0) + 1;
+    if (!bytes || pages > 0xffffffffull) return 0;
+    const uint64_t pa = pmm_alloc_contig((unsigned)pages);
+    if (!pa) return 0;
+    struct hlarge *h = (struct hlarge *)p2v(pa);
+    h->magic = HLARGE;
+    h->pages = pages;
+    const shz_mem_guard_t guard=shz_mem_lock_enter(&heap_lock);KASSERT(guard.valid);
+    h->next = large_head;
+    large_head = h;
+    shz_mem_lock_leave(&heap_lock,guard);
+    return (uint8_t *)h + PAGE_SIZE;
+}
+
+void kfree_large(void *p)
+{
+    if (!p) return;
+    const shz_mem_guard_t guard=shz_mem_lock_enter(&heap_lock);KASSERT(guard.valid);
+    struct hlarge **link, *h;
+    for (link = &large_head; *link && (uint8_t *)*link + PAGE_SIZE != p; link = &(*link)->next) KASSERT((*link)->magic == HLARGE);
+    h = *link;
+    KASSERT(h && h->magic == HLARGE);
+    *link = h->next;
+    h->magic = 0;
+    shz_mem_lock_leave(&heap_lock,guard);
+    pmm_free_contig((uint64_t)h - p2v(0), (unsigned)h->pages);
+}
+
 /* ---------------------------------------------------------------- init */
 static void map_2m(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
 {

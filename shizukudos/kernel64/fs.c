@@ -248,22 +248,37 @@ int fs_read(fsnode_t *n, uint64_t off, void *buf, uint64_t len, uint64_t *done)
     return 0;
 }
 
+/* RAM file storage. The kernel heap is small (11 MiB), so a file that outgrows FS_RAM_SMALL takes contiguous pages
+ * instead (mem.c kmalloc_large). Which allocator owns a node's data follows from its capacity. The weak bodies are for
+ * host builds of this file, where large files are simply refused. */
+#define FS_RAM_SMALL (1ull << 20)
+#define FS_RAM_FILE_MAX (256ull << 20)
+__attribute__((weak)) void *kmalloc_large(uint64_t bytes) { (void)bytes; return 0; }
+__attribute__((weak)) void kfree_large(void *p) { (void)p; }
+
+static void ram_free(uint8_t *data, uint64_t cap)
+{
+    if (cap > FS_RAM_SMALL) kfree_large(data);
+    else kfree(data);
+}
+
 static int reserve(fsnode_t *n, uint64_t need)
 {
     uint8_t *nd;
     uint64_t cap;
     if (n->readonly) return -1;
-    if (need > (64ull << 20)) return -2; /* reject before capacity doubling can overflow */
+    if (need > FS_RAM_FILE_MAX) return -2; /* reject before capacity doubling can overflow */
     if (need <= n->cap) return 0;
-    if (need > (64ull << 20)) return -2;            /* before growth: doubling toward a need above 2^63 wraps to 0 */
     cap = n->cap ? n->cap : 256;
     while (cap < need) cap *= 2;
-    if (cap > (64ull << 20)) return -2;
-    nd = kmalloc(cap);
+    /* A size set in one step (SetEndOfFile before writing a large file) is taken as it is, not rounded up to 2^k. */
+    if (need > FS_RAM_SMALL && need > 2 * n->cap) cap = (need + 0xffffull) & ~0xffffull;
+    if (cap > FS_RAM_FILE_MAX) return -2;
+    nd = cap > FS_RAM_SMALL ? kmalloc_large(cap) : kmalloc(cap);
     if (!nd) return -2;
     if (n->size) memcpy(nd, n->data, n->size);
     if (cap > n->size) memset(nd + n->size, 0, cap - n->size);
-    if (n->data) kfree(n->data);
+    if (n->data) ram_free(n->data, n->cap);
     total_bytes += cap - n->cap;
     n->data = nd;
     n->cap = cap;
@@ -338,7 +353,7 @@ int fs_remove_checked(fsnode_t *n)
     }
     fs_notify(n, 2, NOTIFY_NAME(n));                           /* FILE_ACTION_REMOVED (RAM volume; ipc_notify.c) */
     detach(n);
-    if (n->data && !n->readonly) { total_bytes -= n->cap; kfree(n->data); }
+    if (n->data && !n->readonly) { total_bytes -= n->cap; ram_free(n->data, n->cap); }
     kfree(n);
     return 0;
 }

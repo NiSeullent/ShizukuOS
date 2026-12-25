@@ -188,23 +188,37 @@ python3 shizukudos/win64/webkit/deps/toolchain.py && python3 shizukudos/win64/we
 python3 shizukudos/win64/webkit/port/build_port.py --target T_WK_RENDER,Terrasphere
 python3 shizukudos/win64/webkit/port/tests/run_wk_render.py
 python3 shizukudos/win64/webkit/port/tests/run_terrasphere.py
-python3 shizukudos/win64/build.py --browser   # packs Terrasphere into WIN64.IMG, so the shell shows it
+python3 shizukudos/win64/build.py   # again: packs the built browser into WIN64.IMG
+python3 tools/build_ci_iso.py --boot-test
 ```
 
-`win64/build.py --browser` packs the program (stripped, with libc++ and libunwind) as
-`\SHZ\SYS64\TERRASPHERE.EXE`. It is off by default, and the shell hides the entry when the file is absent.
+**Packaging.** `win64/build.py` packs the browser whenever it is built (and needs `llvm-strip` and the `brotli` tool):
+`\SHZ\SYS64\TERRASPHERE.EXE` is a small launcher (`port/programs/TerrasphereLauncher.c`) and
+`\SHZ\SYS64\TERRASPHERE.PAK` holds the stripped program, libc++ and libunwind as one Brotli stream (about 30 MB instead
+of 112 MB). The first start unpacks into `%TEMP%\Terrasphere` behind a "preparing" window. On an installed system that is
+on the disk, so later starts skip the unpacking until the package changes. Without a WebKit build the image has neither
+file and the shell hides the entry, so CI images have no browser.
 
-**The browser is not on the ISO or an installed system yet.** The image grows from about 35 MB to about 150 MB, past
-the UEFI loader's 64 MiB boot-archive limit (`boot_profile/native_installer_capacity.h`), the installer's 128 MiB ESP
-and 128 MiB `INSTALL.IMG`, and the 128 MiB ESP of `tools/verify/verify.py`. Only a direct Multiboot boot (QEMU
-`-kernel`) has been run. Shipping it needs the browser loaded from the system volume instead of the boot archive, or a
-much smaller build plus larger limits.
+**Where it is.** It is in `WIN64.IMG` (about 64 MB with the browser) on the ISO and on the installed system's ESP.
+`install/mkpayload.py` leaves it out of the installer's own runtime and of `SYSTEM.ARC`, which keeps `INSTALL.IMG` under
+its 128 MiB bound (121 MB measured). The UEFI loader's Kernel64 archive limit is 128 MiB (was 64 MiB).
+
+Three kernel changes were needed for it:
+
+- the RAM volume takes files larger than the kernel heap (contiguous pages, up to 256 MiB);
+- the Windows cryptographic providers are in the registry from boot: a signed-in user cannot write HKLM, so the
+  first-use registration failed and the browser closed at start;
+- a signed-in user can list a folder other than a drive root: `FindFirstFile` opens `dir\`, which the account path rule
+  refused, so no fonts were found and pages had no text.
+
+The last two also apply to every other program run by a signed-in user.
 
 ### 6.4 Open items
 
 - A `main` that returns ends in `abort()` (exit code 3) during CRT teardown; the programs leave with `ExitProcess`.
   The failing static destructor has not been identified.
-- The stripped program is about 111 MB (61 MB code, 31 MB mostly ICU data) and is loaded into RAM with the image.
+- The stripped program is about 112 MB (61 MB code, 31 MB mostly ICU data). Unpacked, it takes that much of the RAM
+  volume on a live boot, or of the disk on an installed system.
 - No JIT (C loop), no GPU, no audio/video, no downloads, no persistent cookies or cache, no certificate error page.
 - Evidence is `GUEST_RUN` under QEMU TCG only; no KVM or hardware run.
 

@@ -32,3 +32,9 @@ set_target_properties(T_WK_RENDER PROPERTIES OUTPUT_NAME T_WK_RENDER)
 add_executable(Terrasphere programs/Terrasphere.cpp)
 target_link_libraries(Terrasphere PRIVATE ShizukuWebKit)
 target_link_options(Terrasphere PRIVATE -municode -Wl,--subsystem,windows)
+
+# \SHZ\SYS64\TERRASPHERE.EXE on the OS image: unpacks TERRASPHERE.PAK (Brotli) and runs the browser.
+add_executable(TerrasphereLauncher programs/TerrasphereLauncher.c)
+target_include_directories(TerrasphereLauncher PRIVATE "${Brotli_INCLUDE_DIR}")
+target_link_libraries(TerrasphereLauncher PRIVATE ${Brotli_DEC_LIBRARY} ${Brotli_LIBRARY} user32 gdi32)
+target_link_options(TerrasphereLauncher PRIVATE -municode -Wl,--subsystem,windows)

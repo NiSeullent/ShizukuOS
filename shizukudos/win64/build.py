@@ -10,6 +10,7 @@ Export lists are generated from the sources: every function defined with NTAPI i
 every K32API function in kernel32 is exported, so an API exists exactly when it has a body.
 """
 import argparse
+import hashlib
 import importlib.util
 import json
 import re
@@ -517,30 +518,44 @@ def build_wineport():
 
 
 def webkit_browser_files(packed):
-    """Terrasphere (the ShizukuWebKit browser) as \\SHZ\\SYS64\\TERRASPHERE.EXE with its libc++ runtime, when
-    webkit/port/build_port.py --target Terrasphere has built it; only with --browser. WebKit is not part of this build.
-    It is opt-in because the program adds about 115 MiB to the boot archive, more than the UEFI loader accepts (64 MiB)
-    and more than the installer's ESP and payload hold (128 MiB): use it for direct Multiboot boots (QEMU -kernel, or a
-    boot menu that loads WIN64.IMG itself). Without it the image has no browser and the shell hides the entry.
-    `packed` is the upper-case set of paths already in the archive."""
+    """The Terrasphere browser, when webkit/port/build_port.py --target Terrasphere,TerrasphereLauncher has built it.
+    WebKit is not part of this build (it takes about an hour on four cores): without it the image has no browser and the
+    shell hides the entry. The program is over 100 MiB, more than the boot loader and the installer media hold, so it
+    travels as a Brotli stream (TERRASPHERE.PAK, about a quarter of that) with a small launcher, TERRASPHERE.EXE, that
+    unpacks it at first start (webkit/port/programs/TerrasphereLauncher.c). `packed` is the upper-case set of paths
+    already in the archive."""
     exe = BUILD / "win64/webkit/shizuku/bin/Terrasphere.exe"
+    launcher = exe.with_name("TerrasphereLauncher.exe")
     runtime = BUILD / "webkit/toolchain/x86_64-w64-mingw32/bin"
     sources = [exe, runtime / "libc++.dll", runtime / "libunwind.dll"]
+    if not all(f.is_file() for f in [launcher, *sources]):
+        return []
     strip = shutil.which("llvm-strip-18") or shutil.which("llvm-strip") or shutil.which("x86_64-w64-mingw32-strip")
-    missing = [str(f) for f in sources if not f.is_file()]
-    if missing or not strip:
-        raise SystemExit("--browser: not built (webkit/port/build_port.py --target Terrasphere): "
-                         + (", ".join(missing) or "no llvm-strip"))
+    brotli = shutil.which("brotli")
+    if not strip or not brotli:
+        raise SystemExit("the browser is built, but packing it needs llvm-strip and brotli (apt-get install llvm brotli)")
     stage = OUT / "webkit-image"
     stage.mkdir(parents=True, exist_ok=True)
-    out = []
+    contents = []
+    for f in [*sources, launcher]:
+        run([strip, "--strip-all", "-o", str(stage / f.name), str(f)])
     for f in sources:
-        name = "TERRASPHERE.EXE" if f == exe else f.name
-        if f"\\SHZ\\SYS64\\{name}".upper() in packed:
-            continue
-        run([strip, "--strip-all", "-o", str(stage / name), str(f)])
-        out.append((f"\\SHZ\\SYS64\\{name}", (stage / name).read_bytes()))
-    return out
+        contents.append((f.name, (stage / f.name).read_bytes()))
+    raw = struct.pack("<8sII", b"SHZPAK1", len(contents), 0)
+    raw += b"".join(struct.pack("<48sQ", name.encode("ascii"), len(data)) for name, data in contents)
+    raw += b"".join(data for _, data in contents)
+    # Compressing takes minutes: keep the result for the same input.
+    pak, key = stage / "TERRASPHERE.PAK", stage / "TERRASPHERE.PAK.sha256"
+    digest = hashlib.sha256(raw).hexdigest()
+    if not pak.is_file() or not key.is_file() or key.read_text() != digest:
+        (stage / "TERRASPHERE.RAW").write_bytes(raw)
+        key.unlink(missing_ok=True)
+        run([brotli, "--force", "--quality=10", "--lgwin=24", "-o", str(pak), str(stage / "TERRASPHERE.RAW")])
+        (stage / "TERRASPHERE.RAW").unlink()
+        key.write_text(digest)
+    out = [("\\SHZ\\SYS64\\TERRASPHERE.EXE", (stage / launcher.name).read_bytes()),
+           ("\\SHZ\\SYS64\\TERRASPHERE.PAK", pak.read_bytes())]
+    return [(path, data) for path, data in out if path.upper() not in packed]
 
 
 def runtime_source_paths():
@@ -562,8 +577,6 @@ def runtime_source_paths():
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--no-wineport", action="store_true", help="do not build/pack the DLLs ported from Wine")
-    ap.add_argument("--browser", action="store_true",
-                    help="pack the built Terrasphere browser into WIN64.IMG (too large for UEFI/installer media)")
     ap.add_argument("--dev-desktop", action="store_true",
                     help="keep the development desktop (apps/shzdesk) as SHZDESK.EXE, as tests/run_k64_desktop.py drives it")
     args = ap.parse_args()
@@ -634,8 +647,7 @@ def main():
             raise RuntimeError("SHZDESK.EXE has unresolved imports: " + ", ".join(bad))
         files += desktop_files if native_desktop else desktop_files[1:]
     desktop_info["default"] = "native shell" if native_desktop else "development desktop (apps/shzdesk)"
-    if args.browser:
-        files += webkit_browser_files({path.upper() for path, _ in files})
+    files += webkit_browser_files({path.upper() for path, _ in files})
     data_dir = W64 / "tests" / "data"
     if data_dir.exists():
         for f in sorted(data_dir.iterdir()):
