@@ -205,6 +205,7 @@ def build_all(args, stack, private_finalize=None):
                                                   REPO / "drivers" / "ahci_native" / "ahci.c",
                                                   REPO / "drivers" / "xhci_native" / "xhci.c", REPO / "drivers" / "xhci_usb" / "xhci_usb.c",
                                                   REPO / "drivers" / "xhci_usb" / "hid_interrupt.c", REPO / "drivers" / "usb_native" / "ntwu_usb.c",
+                                                  REPO / "drivers" / "xhci_usb" / "hid_host.c", REPO / "drivers" / "xhci_usb" / "hid_keyboard.c",
                                                   REPO / "drivers" / "shz_laptop" / "hid.c", REPO / "drivers" / "shz_laptop" / "pointer_adapter.c",
                                                   REPO / "drivers" / "shz_laptop" / "ps2_touchpad.c",
                                                   REPO / "drivers" / "common" / "device.c", *libsfs, *dead_screen_sources(), *kernel_font_sources(),

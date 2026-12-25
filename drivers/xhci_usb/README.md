@@ -250,3 +250,14 @@ code under GPL-2.0-only. No external USB stack, firmware, SDK, QEMU implementati
 example driver or specification pseudocode was copied. Memory layout, callback
 contracts and this bounded fixture profile are project design choices, not
 USB-host conformance or certification claims.
+
+## Kernel64 USB keyboard and mouse host (`hid_host.c`, `hid_keyboard.c`)
+
+Used by `shizukudos/kernel64/laptop_input_native.c` in the standalone profile. It runs up to four xHCI controllers with
+several devices each: keyboards (boot protocol, translated to PS/2 set-1 with key repeat), mice and tablets (report
+descriptor, boot fallback), USB 2 hubs with transaction translators, hot plug, lock LEDs and endpoint-halt recovery.
+Intel 7/8/9-series ports are routed from EHCI to xHCI.
+
+Evidence: GUEST_RUN. In QEMU (`run_k64_gui.py --usb`, no i8042) a keyboard and a mouse behind a USB hub delivered the
+key, pointer, button and wheel input of `T_GUI_INPUT`. Not run on physical hardware. Absent: SuperSpeed hubs, EHCI-only
+machines, mass storage, and devices other than HID input.

@@ -25,7 +25,9 @@ INCLUDES = ['-I' + str(ROOT / d) for d in ('drivers/common', 'drivers/shz_laptop
                                             'drivers/usb_native')] + ['-I' + str(HERE)]
 MANIFEST = HID_SOURCES + [HERE / 'hid_interrupt.h', HERE / 'test_hid_interrupt.c', ROOT / 'drivers/xhci_native/xhci.h',
     ROOT / 'drivers/xhci_native/xhci_internal.h', ROOT / 'drivers/usb_native/ntwu_usb.h',
-    HERE / 'xhci_usb.h', HERE / 'test_usb_xhci.c', HERE / 'test.py', HERE / 'README.md']
+    HERE / 'xhci_usb.h', HERE / 'test_usb_xhci.c', HERE / 'test.py', HERE / 'README.md',
+    HERE / 'hid_keyboard.c', HERE / 'hid_keyboard.h', HERE / 'test_hid_keyboard.c',
+    HERE / 'hid_host.c', HERE / 'hid_host.h']
 
 
 def digest(path):
@@ -84,6 +86,19 @@ def main():
         if counters.get('status') != 'PASS' or counters.get('scenarios', 0) < 13:
             raise RuntimeError('HID interrupt model did not report all scenarios: ' + output)
         result['hid_interrupt'][label] = {'passed': True, 'counters': counters}
+    result['hid_keyboard'] = {}
+    for compiler, label, extra in (
+        ('gcc', 'gcc', []),
+        ('clang', 'clang_sanitized', ['-fsanitize=address,undefined', '-fno-omit-frame-pointer'])
+    ):
+        executable = BUILD / (label + '-keyboard-test')
+        run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *extra, '-I' + str(HERE),
+             HERE / 'hid_keyboard.c', HERE / 'test_hid_keyboard.c', '-o', executable])
+        output = run([executable], dict(os.environ, ASAN_OPTIONS='detect_leaks=1:abort_on_error=1',
+                                        UBSAN_OPTIONS='halt_on_error=1'))
+        if ' 0 failed' not in output:
+            raise RuntimeError('USB keyboard translation test failed: ' + output)
+        result['hid_keyboard'][label] = {'passed': True, 'output': output.strip()}
     for compiler, target in (('gcc', ['-m32']),
                              ('clang', ['--target=i386-unknown-none-elf'])):
         objects = []

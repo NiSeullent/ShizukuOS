@@ -127,9 +127,13 @@ static int legacy_handoff(struct xhci_device *x)
     if(!legacy) return XHCI_OK;
     if(!x->ops.write8) return XHCI_UNSUPPORTED;
     x->legacy_base=legacy;x->legacy_owned=1; /* write failure can have side effects */
-    if((result=legacy_byte(x,1))!=0 ||
-       (result=wait_bits(x,legacy,0x01010000u,0x01000000u,LEGACY_US))!=0 ||
-       (result=xhci_i_read(x,legacy+4,&value))!=0) return result;
+    if((result=legacy_byte(x,1))!=0) return result;
+    result=wait_bits(x,legacy,0x01010000u,0x01000000u,LEGACY_US);
+    /* Some firmware never clears its ownership flag. The host session owns the
+     * machine after boot services, so clear it and continue. */
+    if(result==XHCI_TIMEOUT && x->host_mode)
+        result=x->ops.write8(x->ops.context,legacy+2,0)?XHCI_OK:XHCI_IO;
+    if(result || (result=xhci_i_read(x,legacy+4,&value))!=0) return result;
     /* Preserve RsvdP, disable known SMI enables; no RW1C status is echoed. */
     value&=0x000e1feeu;
     return xhci_i_write(x,legacy+4,value);
@@ -158,6 +162,10 @@ int xhci_close(struct xhci_device *x)
         }
         x->dma_published=0;
     }
+    if(x->scratch_owned) {
+        x->ops.release(x->ops.context,&x->scratch_dma);x->scratch_owned=0;
+        xhci_i_zero(&x->scratch_dma,sizeof(x->scratch_dma));
+    }
     if(x->device_dma_owned) {
         x->ops.release(x->ops.context,&x->device_dma);x->device_dma_owned=0;
         xhci_i_zero(&x->device_dma,sizeof(x->device_dma));
@@ -182,7 +190,19 @@ int xhci_i_fail(struct xhci_device *x,int error)
 }
 static int overlap(uint32_t a,uint32_t an,uint32_t b,uint32_t bn)
 { return a<=b?b-a<an:a-b<bn; }
-static int open_slots(struct xhci_device *x,const struct xhci_ops *ops,const struct xhci_config *cfg,uint32_t slots)
+static int allocate_scratchpads(struct xhci_device *x,uint64_t limit)
+{
+    uint8_t *array;size_t bytes=(size_t)(x->scratchpads+1u)*4096u;uint32_t i;
+    if(!x->ops.allocate(x->ops.context,bytes,4096,limit,&x->scratch_dma)) return XHCI_NO_MEMORY;
+    x->scratch_owned=1;
+    if(!x->scratch_dma.cpu || (x->scratch_dma.bus&4095u) || x->scratch_dma.bytes<bytes ||
+       x->scratch_dma.bus>limit-(bytes-1u)) return XHCI_INVALID;
+    array=x->scratch_dma.cpu;xhci_i_zero(array,bytes);
+    for(i=0;i<x->scratchpads;++i) xhci_i_put64(array+i*8u,x->scratch_dma.bus+(uint64_t)(i+1u)*4096u);
+    return xhci_i_sync(x,&x->scratch_dma,0,bytes,1);
+}
+static int open_slots(struct xhci_device *x,const struct xhci_ops *ops,const struct xhci_config *cfg,
+                      uint32_t slots,uint32_t host)
 {
     struct xhci_ops callbacks;struct xhci_config config;
     uint32_t first,hcs1,hcs2,db,rt,pages,op_bytes,rt_bytes,db_bytes;
@@ -195,7 +215,7 @@ static int open_slots(struct xhci_device *x,const struct xhci_ops *ops,const str
     xhci_i_copy(&callbacks,ops,sizeof(callbacks));xhci_i_copy(&config,cfg,sizeof(config));
     xhci_i_zero(x,sizeof(*x));xhci_i_copy(&x->ops,&callbacks,sizeof(callbacks));
     x->mmio_bytes=config.mmio_bytes;x->timeout_us=config.timeout_us;x->state=XHCI_STARTING;
-    x->enabled_slots=slots;
+    x->enabled_slots=slots;x->host_mode=host;
     if((result=xhci_i_read(x,0,&first))!=0 || (result=xhci_i_read(x,4,&hcs1))!=0 ||
        (result=xhci_i_read(x,8,&hcs2))!=0 || (result=xhci_i_read(x,16,&x->hccparams1))!=0 ||
        (result=xhci_i_read(x,20,&db))!=0 || (result=xhci_i_read(x,24,&rt))!=0) return xhci_i_fail(x,result);
@@ -204,7 +224,7 @@ static int open_slots(struct xhci_device *x,const struct xhci_ops *ops,const str
     x->scratchpads=((hcs2>>27)&31u)|((hcs2>>16)&0x3e0u);
     x->doorbell_base=db&~3u;x->runtime_base=rt&~31u;
     if((x->version!=0x100 && x->version!=0x110 && x->version!=0x120) ||
-       x->scratchpads || !x->max_slots || !x->max_ports || !x->max_interrupters ||
+       (x->scratchpads && !host) || !x->max_slots || !x->max_ports || !x->max_interrupters ||
        x->max_interrupters>1024 || x->hccparams1==UINT32_MAX) return xhci_i_fail(x,XHCI_UNSUPPORTED);
     op_bytes=0x400u+x->max_ports*16u;rt_bytes=32u+x->max_interrupters*32u;
     db_bytes=(x->max_slots+1u)*4u;
@@ -216,6 +236,14 @@ static int open_slots(struct xhci_device *x,const struct xhci_ops *ops,const str
     if((result=xhci_i_read(x,x->op_base+PAGESIZE,&pages))!=0) return xhci_i_fail(x,result);
     if(!(pages&1u)) return xhci_i_fail(x,XHCI_UNSUPPORTED);
     if((result=legacy_handoff(x))!=0 || (result=halt_reset(x))!=0) return xhci_i_fail(x,result);
+    if(host) {
+        /* Intel controllers need about 1 ms after reset before MMIO access. */
+        struct xhci_deadline d;uint64_t start=x->ops.now_us(x->ops.context);
+        xhci_i_begin(x,&d);
+        while(x->ops.now_us(x->ops.context)-start<1000u) x->ops.relax(x->ops.context);
+        if(slots>x->max_slots) slots=x->max_slots;
+        x->enabled_slots=slots;
+    }
     limit=(x->hccparams1&1u)?UINT64_MAX:UINT32_MAX;
     if(!x->ops.allocate(x->ops.context,XHCI_DMA_BYTES,4096,limit,&x->dma)) return xhci_i_fail(x,XHCI_NO_MEMORY);
     x->dma_owned=1;
@@ -223,7 +251,11 @@ static int open_slots(struct xhci_device *x,const struct xhci_ops *ops,const str
        x->dma.bytes<XHCI_DMA_BYTES || x->dma.bus>limit-(XHCI_DMA_BYTES-1u) ||
        (uintptr_t)x->dma.cpu>UINTPTR_MAX-(XHCI_DMA_BYTES-1u)) return xhci_i_fail(x,XHCI_INVALID);
     memory=x->dma.cpu;xhci_i_zero(memory,XHCI_DMA_BYTES);
-    if(slots) {
+    if(host && x->scratchpads) {
+        if((result=allocate_scratchpads(x,limit))!=0) return xhci_i_fail(x,result);
+        xhci_i_put64(memory,x->scratch_dma.bus);
+    }
+    if(slots && !host) {
         if(!x->ops.allocate(x->ops.context,XHCI_DEVICE_DMA_BYTES,4096,limit,&x->device_dma))
             return xhci_i_fail(x,XHCI_NO_MEMORY);
         x->device_dma_owned=1;
@@ -262,9 +294,11 @@ static int open_slots(struct xhci_device *x,const struct xhci_ops *ops,const str
     x->state=XHCI_READY;return XHCI_OK;
 }
 int xhci_open(struct xhci_device *x,const struct xhci_ops *ops,const struct xhci_config *cfg)
-{ return open_slots(x,ops,cfg,0); }
+{ return open_slots(x,ops,cfg,0,0); }
 int xhci_open_one_slot(struct xhci_device *x,const struct xhci_ops *ops,const struct xhci_config *cfg)
-{ return open_slots(x,ops,cfg,1); }
+{ return open_slots(x,ops,cfg,1,0); }
+int xhci_open_host(struct xhci_device *x,const struct xhci_ops *ops,const struct xhci_config *cfg,uint32_t slots)
+{ return slots && slots<=255u?open_slots(x,ops,cfg,slots,1):XHCI_INVALID; }
 static int publish(struct xhci_device *x,uint32_t offset,uint32_t type,uint64_t address,
                    uint32_t control,uint32_t cycle)
 {

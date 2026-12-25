@@ -56,6 +56,10 @@ DISPLAYS = {
 }
 
 
+USB_INPUT = ["-device", "qemu-xhci,id=xhci", "-device", "usb-hub,bus=xhci.0,port=1",
+             "-device", "usb-kbd,bus=xhci.0,port=1.1", "-device", "usb-mouse,bus=xhci.0,port=1.2"]
+
+
 # ---------------------------------------------------------------- PPM access
 class Image:
     def __init__(self, path):
@@ -819,6 +823,9 @@ def main():
                     help="also attach QEMU's Intel e1000 NIC and carry the ReactOS e1000 driver package, ndis.sys and "
                          "T_DRV_PNP.EXE in the initrd (as tests/run_k64_pnp.py composes it), so the real driver is installed "
                          "and loaded through SHZPNP.EXE before T_GUI_STATUS draws the PCI table (needs the built corpus)")
+    ap.add_argument("--usb", action="store_true",
+                    help="no i8042: the same key, mouse and wheel input arrives through a USB keyboard and mouse behind a USB hub "
+                         "on an xHCI controller (the kernel's USB HID host)")
     args = ap.parse_args()
     stub, kernel, initrd = K64S / "boot.elf", K64S / "KERNEL64S.BIN", WIN64 / "WIN64.IMG"
     for f in (stub, kernel, initrd):
@@ -841,7 +848,9 @@ def main():
     sock = sockdir / "qmp.sock"
     trace_path = out / "qemu-trace.log"
     trace_path.unlink(missing_ok=True)
-    cmd = [args.qemu, "-machine", "pc", "-accel", accel, "-cpu", "max", "-m", args.memory, "-nodefaults",
+    if args.usb:
+        pnp_devices = pnp_devices + USB_INPUT
+    cmd = [args.qemu, "-machine", "pc,i8042=off" if args.usb else "pc", "-accel", accel, "-cpu", "max", "-m", args.memory, "-nodefaults",
            *DISPLAYS[args.display], *pnp_devices, "-kernel", str(stub), "-initrd", f"{kernel},{initrd}", "-serial", f"file:{serial_path}",
            "-qmp", f"unix:{sock},server=on,wait=off", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-no-reboot"]
     if args.display != "vga":                             # host-side record of every virtio-gpu command QEMU processed
