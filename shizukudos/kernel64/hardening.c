@@ -110,6 +110,39 @@ static int probe_exec(uint64_t va)
     return (int)faulted;
 }
 
+static int probe_write(uint64_t va)
+{
+    uint32_t faulted = 1;
+    probe_drops_return = 0;
+    __asm__ volatile("lea 1f(%%rip), %%rax\n\t"
+                     "mov %%rax, %[at]\n\t"
+                     "lea 2f(%%rip), %%rax\n\t"
+                     "mov %%rax, %[resume]\n\t"
+                     "movb (%[va]), %%al\n\t"
+                     "1: movb %%al, (%[va])\n\t"          /* writes back the same byte if it is not stopped */
+                     "movl $0, %[faulted]\n"
+                     "2:"
+                     : [at] "=m"(probe_at), [resume] "=m"(probe_resume), [faulted] "+m"(faulted)
+                     : [va] "r"(va)
+                     : "rax", "memory");
+    probe_at = 0;
+    return (int)faulted;
+}
+
+/* W^X: bit 0 a write to kernel text through the image alias faulted, bit 1 through the direct map, bit 2 a CALL into
+ * kernel data faulted. */
+unsigned arch_wx_probe(void)
+{
+    static uint8_t data_ret = 0xc3;
+    const uint64_t code = (uint64_t)&arch_harden_cpu, f = irq_save();
+    unsigned stopped = 0;
+    if (probe_write(code)) stopped |= 1;
+    if (probe_write(p2v(kimage_v2p(code)))) stopped |= 2;
+    if (probe_exec((uint64_t)&data_ret)) stopped |= 4;
+    irq_restore(f);
+    return stopped;
+}
+
 /* Maps one user page holding a single RET in the unused low half of the kernel address space and tries to read and to
  * execute it from ring 0. Returns the features that stopped the access (CR4 bit positions), -1 on a setup failure. */
 int64_t arch_hardening_probe(void)

@@ -3,10 +3,13 @@ ENTRY(_start)
 SECTIONS
 {
     . = 0xFFFFFFFF80100000;
+    __text_start = .;
     .text : AT(0x100000) { *(.text.entry) *(.text .text.*) }
     . = ALIGN(4096);
+    __text_end = .;                         /* mem.c maps [start, end) read-only and executable */
     .rodata : AT(ADDR(.rodata) - 0xFFFFFFFF80000000) { *(.rodata .rodata.*) }
     . = ALIGN(4096);
+    __rodata_end = .;                       /* [__text_end, end) is read-only and not executable */
     .data : AT(ADDR(.data) - 0xFFFFFFFF80000000) { *(.data .data.*) }
     . = ALIGN(4096);
     .bss (NOLOAD) : { __bss_start = .; *(.bss .bss.*) *(COMMON) __bss_end = .; }

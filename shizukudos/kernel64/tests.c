@@ -149,6 +149,7 @@ static void test_user(void)
     CHECK("CPU protections offered by CPUID are on", (read_cr4() & (CR4_SMEP | CR4_SMAP | CR4_UMIP)) == want);
     CHECK("ring 0 cannot read (SMAP) or execute (SMEP) a user page",
           arch_hardening_probe() == (int64_t)(want & (CR4_SMEP | CR4_SMAP)));
+    CHECK("kernel text is read-only in both mappings and kernel data is not executable", arch_wx_probe() == 7);
     const uint64_t free_before = pmm_free_count();
     const uint32_t gp_before = arch_exception_count(13), pf_before = arch_exception_count(14);
 

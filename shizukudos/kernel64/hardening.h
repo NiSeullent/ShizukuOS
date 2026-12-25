@@ -33,4 +33,5 @@ uint64_t arch_canary_value(void);
 extern uint64_t __stack_chk_guard;
 int arch_probe_fixup(struct regs *r);   /* isr_dispatch: 1 when the fault was an armed self-test probe */
 int64_t arch_hardening_probe(void);     /* CR4 bits that stopped a ring-0 access to a user page, -1 on setup failure */
+unsigned arch_wx_probe(void);           /* 7 when kernel text is not writable and kernel data not executable */
 #endif
