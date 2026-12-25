@@ -25,7 +25,7 @@
  * port. BLK_CTL_XFER_MODE forces PIO to test both. After every data command the R1 card status error bits are checked.
  *
  * Errors: a controller error status (command timeout/CRC/end-bit/index, data timeout/CRC/end-bit, Auto CMD12, ADMA)
- * or an R1 error bit fails the command; the driver then resets the CMD/DAT lines, sends CMD12 when a multi-block
+ * or an R1 error bit fails the command; a write succeeds only when CMD13 then reports the card done and error free; the driver then resets the CMD/DAT lines, sends CMD12 when a multi-block
  * transfer was open, reads the card state with CMD13 and retries the transfer once. Transfers have a deadline of
  * timeout_ms (default 2000 ms + 1 ms per 64 KiB). BLK_CTL_ERROR_TEST issues a read beyond the card's end on purpose.
  * Completion is polled (yielding to other threads when the scheduler runs): QEMU completes a command inside the
@@ -445,11 +445,20 @@ static int sd_write(blk_dev_t *d, uint64_t lba, unsigned count, const void *buf)
     mutex_lock(&h->lock);
     rc = rw(h, 1, lba, count, (void *)buf);
     if (rc == SD_OK) {                                  /* programming finished: CMD13 until ready-for-data again */
+        /* Some cards report OUT_OF_RANGE after a multiple-block write that ends on their last block. */
+        const uint32_t errors = lba + count == d->sectors ? R1_ERRORS & ~(1u << 31) : R1_ERRORS;
         uint32_t st = 0;
         const uint64_t t0 = now_us();
-        while (card_status(h, &st) == SD_OK && (R1_STATE(st) == 7 || !(st & (1u << 8)))) {   /* prg / not ready */
+        for (;;) {
+            if ((rc = card_status(h, &st)) != SD_OK) break;
+            if (st & errors) { rc = SD_ECARD; break; }
+            if (R1_STATE(st) != 7 && (st & (1u << 8))) break;                   /* not prg, ready for data */
             if (now_us() - t0 > (uint64_t)h->timeout_ms * 1000u) { rc = SD_ETIMEDOUT; break; }
             relax();
+        }
+        if (rc != SD_OK) {
+            kprintf("K64 sdhci%u: write lba %llu x%u not confirmed by the card (%d, status %x)\n", h->idx, lba, count, rc, st);
+            ++h->errors;
         }
     }
     mutex_unlock(&h->lock);

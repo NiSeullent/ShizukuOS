@@ -90,6 +90,7 @@ typedef struct {
     unsigned auto12;
 } card_t;
 
+static uint32_t hc_program_error(void);
 static void set_bits(uint32_t *r, unsigned lo, unsigned len, uint32_t v)
 {
     unsigned i;
@@ -158,10 +159,13 @@ typedef struct {
     uint64_t power_on;                                  /* when bus power came up (0: off) */
     int no_detect_pins;                                 /* soldered device: card-detect and write-protect read 0 */
     int wp_switch;                                      /* a card with its write-protect tab set */
+    int mute_cmd13;                                     /* the card stops answering SEND_STATUS */
+    uint32_t program_error;                             /* R1 bits the next SEND_STATUS after a write reports */
     unsigned adma_descs, adma_xfers, pio_blocks;
     uint64_t now;
 } hc_t;
 static hc_t hc;
+static uint32_t hc_program_error(void) { const uint32_t e = hc.program_error; hc.program_error = 0; return e; }
 
 static uint16_t r16(unsigned o) { return (uint16_t)(hc.r[o] | (hc.r[o + 1] << 8)); }
 static uint32_t r32(unsigned o) { return (uint32_t)r16(o) | ((uint32_t)r16(o + 2) << 16); }
@@ -263,6 +267,7 @@ static int card_cmd(card_t *c, unsigned idx, uint32_t arg, uint32_t *resp)
         return 4;
     case 13:
         if ((arg >> 16) != c->rca) return 0;
+        c->status_err |= hc_program_error();
         resp[0] = card_r1(c);
         return 4;
     case 16:
@@ -375,7 +380,7 @@ static void do_command(void)
     int n;
     cur_idx = idx;
     /* A card needs about a millisecond after bus power before it listens (SD Physical Layer 6.4). */
-    if (!hc.power_on || hc.now - hc.power_on < 1000) {
+    if (!hc.power_on || hc.now - hc.power_on < 1000 || (idx == 13 && hc.mute_cmd13)) {
         if (type) raise_err(1);
         raise_ni(NI_CMD);
         return;
@@ -536,6 +541,7 @@ static void data_tests(const char *what, blk_dev_t *d, card_t *c)
 static void laptop_tests(card_t *c)
 {
     blk_dev_t *d;
+    uint8_t *buf = arena_buf(200);
 
     /* A soldered eMMC: the controller says "embedded slot", card-detect and write-protect are not wired. */
     card_init(c, C_EMMC);
@@ -557,6 +563,23 @@ static void laptop_tests(card_t *c)
     reset_model(c);
     hc.no_detect_pins = 1;
     CHECK(sdhci_host_test_probe(hc.r, &d) != 0, "empty removable slot: no device");
+
+    /* A write is only done when the card says it programmed it. */
+    card_init(c, C_SDHC);
+    reset_model(c);
+    d = 0;
+    CHECK(sdhci_host_test_probe(hc.r, &d) == 0, "SDHC: card initialised for the write-status checks");
+    if (!d) return;
+    memset(buf, 0x5a, 8 * 512);
+    hc.program_error = 1u << 21;                        /* CARD_ECC_FAILED found while programming */
+    CHECK(d->write(d, 100, 8, buf) != 0, "write: a programming error in the card status fails the request");
+    CHECK(d->write(d, 100, 8, buf) == 0, "write: the next one succeeds");
+    hc.mute_cmd13 = 1;
+    CHECK(d->write(d, 100, 1, buf) != 0, "write: no answer to SEND_STATUS fails the request");
+    hc.mute_cmd13 = 0;
+    CHECK(d->write(d, 100, 1, buf) == 0, "write: works once the card answers again");
+    hc.program_error = 1u << 31;                        /* some cards report this after writing their last block */
+    CHECK(d->write(d, d->sectors - 8, 8, buf) == 0, "write: OUT_OF_RANGE after a transfer ending at the last block is ignored");
 }
 
 int main(void)
