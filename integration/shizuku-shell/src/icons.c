@@ -147,6 +147,17 @@ static void Draw(PEN *p, int kind, uint32_t accent)
         Ring(p, 27, 27, 19, 7, accent);
         Stroke(p, 40, 40, 55, 55, 8, accent, 255);
         break;
+    case SHZ_ICON_BROWSER:                               /* a globe: parallels and a meridian */
+        Tile(p, 0x0a84ff);
+        Ring(p, 32, 32, 20, 4, 0xffffff);
+        Stroke(p, 13, 32, 51, 32, 3.5f, 0xffffff, 255);
+        Stroke(p, 32, 13, 23, 22, 3.5f, 0xffffff, 255);
+        Stroke(p, 23, 22, 23, 42, 3.5f, 0xffffff, 255);
+        Stroke(p, 23, 42, 32, 51, 3.5f, 0xffffff, 255);
+        Stroke(p, 32, 13, 41, 22, 3.5f, 0xffffff, 255);
+        Stroke(p, 41, 22, 41, 42, 3.5f, 0xffffff, 255);
+        Stroke(p, 41, 42, 32, 51, 3.5f, 0xffffff, 255);
+        break;
     case SHZ_ICON_SEARCH:
         Tile(p, 0x5e5ce6);
         Ring(p, 28, 28, 14, 5, 0xffffff);

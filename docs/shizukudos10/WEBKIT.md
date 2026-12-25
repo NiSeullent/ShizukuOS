@@ -162,10 +162,43 @@ Media Foundation, full-screen and resource-usage files. Everything is linked sta
 WebKit/WebKitLegacy are off. The port layer (`port/shizuku/`) builds a WebCore `Page` in the same process, as WebCore's own
 `SVGImage` does. It paints through `GraphicsContextSkia` into a 32-bit top-down DIB (Skia CPU raster). Window messages
 drive the input. Fonts are FreeType through Skia's directory font manager, reading `%WEBKIT_TESTFONTS%` or
-`<windir>\fonts` (`port/webcore/FontManagerShizuku.cpp`). Skia's Ganesh/GL code compiles against ANGLE's headers and a
-stub EGL (`port/egl/shzegl.c`) whose `eglInitialize` fails, and accelerated buffers are disabled at start. Networking
-(R3) uses a `ResourceHandle` on curl.
+`<windir>\fonts` (`port/webcore/FontManagerShizuku.cpp`, which also maps common family names such as Arial,
+sans-serif and Malgun Gothic to the installed Noto fonts and falls back to another installed font for a missing
+character, e.g. Hangul). Skia's Ganesh/GL code compiles against ANGLE's headers and a
+stub EGL (`port/egl/shzegl.c`, plus link-only GL/EGL symbols in `port/egl/shzgl.c`) whose `eglInitialize` fails, and
+accelerated buffers are disabled at start. Loading is a `LoaderStrategy` on the system's WinHTTP (TLS by the runtime's
+Schannel), with `file:` and `data:` (`port/shizuku/ShizukuLoader.cpp`); curl is still built because WebCore links it.
 
 Upstream changes are kept as patches (`port/patches/`, listed in the manifest as `shizuku_port_patches`) and new files
 as an overlay (`port/overlay/`, `shizuku_port_overlay`). `port/build_port.py` restores the patched files, applies
 the patches after W1's patches, and refuses an overlay file that exists upstream.
+
+### 6.3 Terrasphere
+
+`port/programs/Terrasphere.cpp` is the browser: tabs, back/forward/reload/stop/home, address and search bar, bookmarks,
+link status, keyboard shortcuts, a Korean start page (`about:home`) and an offline rendering test page (`about:test`).
+The page itself is WebCore (`port/shizuku/ShizukuBrowser.cpp`). The program's own pages load as `shizuku-page:` documents
+because WebCore cancels every `about:` URL except `about:blank` and `about:srcdoc`.
+
+Build (about 25 minutes on four cores after the toolchain and dependencies; WebCore is not part of `win64/build.py`):
+
+```
+python3 shizukudos/kbuild.py && python3 shizukudos/win64/build.py
+python3 shizukudos/win64/webkit/deps/toolchain.py && python3 shizukudos/win64/webkit/deps/build_deps.py
+python3 shizukudos/win64/webkit/port/build_port.py --target T_WK_RENDER,Terrasphere
+python3 shizukudos/win64/webkit/port/tests/run_wk_render.py
+python3 shizukudos/win64/webkit/port/tests/run_terrasphere.py
+python3 shizukudos/win64/build.py      # packs Terrasphere into WIN64.IMG, so the shell shows it
+```
+
+When `Terrasphere.exe` exists, `win64/build.py` packs it (stripped, with libc++ and libunwind) as
+`\SHZ\SYS64\TERRASPHERE.EXE`; otherwise the image has no browser and the shell hides its entry.
+
+### 6.4 Open items
+
+- A `main` that returns ends in `abort()` (exit code 3) during CRT teardown; the programs leave with `ExitProcess`.
+  The failing static destructor has not been identified.
+- The stripped program is about 111 MB (61 MB code, 31 MB mostly ICU data) and is loaded into RAM with the image.
+- No JIT (C loop), no GPU, no audio/video, no downloads, no persistent cookies or cache, no certificate error page.
+- Evidence is `GUEST_RUN` under QEMU TCG only; no KVM or hardware run.
+

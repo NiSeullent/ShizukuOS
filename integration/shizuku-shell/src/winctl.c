@@ -31,7 +31,7 @@ int ShzIconForWindow(HWND hwnd)
     static const struct { const WCHAR *cls; int icon; } known[] = {
         { SHZ_CLASS_FILES, SHZ_ICON_FOLDER }, { L"ShizukuTextEditor", SHZ_ICON_EDITOR },
         { L"ShizukuSearch", SHZ_ICON_SEARCH }, { L"ShizukuSettings", SHZ_ICON_SETTINGS },
-        { SHZ_CLASS_RUN, SHZ_ICON_RUN },
+        { SHZ_CLASS_RUN, SHZ_ICON_RUN }, { L"ShizukuTerrasphere", SHZ_ICON_BROWSER },
         { L"ShzCalc", SHZ_ICON_CALC }, { L"ShzPaint", SHZ_ICON_PAINT }, { L"ShzArchive", SHZ_ICON_ARCHIVE },
         { L"ShzClock", SHZ_ICON_CLOCK }, { L"ShzCharMap", SHZ_ICON_CHARMAP }, { L"ShzTaskMgr", SHZ_ICON_TASKS },
         { L"ShzSysInfo", SHZ_ICON_INFO }, { L"ShzSnake", SHZ_ICON_SNAKE }, { L"ShzReversi", SHZ_ICON_REVERSI },

@@ -516,6 +516,29 @@ def build_wineport():
                    for n, m in res["modules"].items()}
 
 
+def webkit_browser_files(packed):
+    """Terrasphere (the ShizukuWebKit browser) as \\SHZ\\SYS64\\TERRASPHERE.EXE with its libc++ runtime, when
+    webkit/port/build_port.py --target Terrasphere has built it. WebKit is not part of this build (it takes about an hour
+    on four cores): without it the image has no browser and the shell hides the entry. `packed` is the upper-case set
+    of paths already in the archive."""
+    exe = BUILD / "win64/webkit/shizuku/bin/Terrasphere.exe"
+    runtime = BUILD / "webkit/toolchain/x86_64-w64-mingw32/bin"
+    sources = [exe, runtime / "libc++.dll", runtime / "libunwind.dll"]
+    strip = shutil.which("llvm-strip-18") or shutil.which("llvm-strip") or shutil.which("x86_64-w64-mingw32-strip")
+    if not all(f.is_file() for f in sources) or not strip:
+        return []
+    stage = OUT / "webkit-image"
+    stage.mkdir(parents=True, exist_ok=True)
+    out = []
+    for f in sources:
+        name = "TERRASPHERE.EXE" if f == exe else f.name
+        if f"\\SHZ\\SYS64\\{name}".upper() in packed:
+            continue
+        run([strip, "--strip-all", "-o", str(stage / name), str(f)])
+        out.append((f"\\SHZ\\SYS64\\{name}", (stage / name).read_bytes()))
+    return out
+
+
 def runtime_source_paths():
     """Local build inputs, including patches, specs, resources and shipped fixtures."""
     suffixes = {".c", ".cpp", ".cc", ".cxx", ".h", ".s", ".asm", ".rc", ".json", ".py", ".patch",
@@ -605,6 +628,7 @@ def main():
             raise RuntimeError("SHZDESK.EXE has unresolved imports: " + ", ".join(bad))
         files += desktop_files if native_desktop else desktop_files[1:]
     desktop_info["default"] = "native shell" if native_desktop else "development desktop (apps/shzdesk)"
+    files += webkit_browser_files({path.upper() for path, _ in files})
     data_dir = W64 / "tests" / "data"
     if data_dir.exists():
         for f in sorted(data_dir.iterdir()):

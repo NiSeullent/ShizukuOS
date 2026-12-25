@@ -2,88 +2,27 @@
  * SPDX-License-Identifier: GPL-2.0-only
  * ShizukuDOS "Shizuku" WebKit port: WebCore's platform strategies for the single-process port.
  *
- * This first version serves milestone R1 (offscreen rendering of documents given as data): the loader strategy fails
- * every network load with a cancellation error (documents are written straight into the frame's DocumentWriter, so
- * no resource loader is needed), the pasteboard is empty, and blobs are not supported. R2/R3 replace the loader with
- * the curl-backed one.
+ * Loading is in ShizukuLoader.cpp; the pasteboard strategy is empty (editing uses WebCore's Win32 clipboard) and
+ * blobs are not supported yet.
  */
 #include "ShizukuConfig.h"
 #include "ShizukuPlatformStrategies.h"
+#include "ShizukuLoader.h"
 
 #include <WebCore/BlobRegistry.h>
-#include <WebCore/CachedResource.h>
 #include <WebCore/LoaderStrategy.h>
-#include <WebCore/LocalFrame.h>
 #include <WebCore/MediaStrategy.h>
-#include <WebCore/NetworkLoadMetrics.h>
 #include <WebCore/PasteboardItemInfo.h>
 #include <WebCore/PasteboardStrategy.h>
-#include <WebCore/ResourceError.h>
-#include <WebCore/ResourceRequest.h>
-#include <WebCore/ResourceResponse.h>
 #include <WebCore/SharedBuffer.h>
-#include <WebCore/SubresourceLoader.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/URL.h>
 
 namespace Shizuku {
 using namespace WebCore;
 
-static constexpr auto errorDomain = "ShizukuWebKit"_s;
-
-class LoaderStrategyNoNetwork final : public LoaderStrategy {
-    WTF_MAKE_FAST_ALLOCATED;
-public:
-    static ResourceError error(const URL& url, int code, ASCIILiteral text, ResourceError::Type type = ResourceError::Type::General)
-    {
-        return ResourceError(errorDomain, code, url, String(text), type);
-    }
-
-    void loadResource(LocalFrame&, CachedResource&, ResourceRequest&&, const ResourceLoaderOptions&, CompletionHandler<void(RefPtr<SubresourceLoader>&&)>&& completion) final
-    {
-        completion(nullptr);
-    }
-    void loadResourceSynchronously(FrameLoader&, ResourceLoaderIdentifier, const ResourceRequest& request, ClientCredentialPolicy, const FetchOptions&, const HTTPHeaderMap&, ResourceError& outError, ResourceResponse&, Vector<uint8_t>&) final
-    {
-        outError = cancelledError(request);
-    }
-    void pageLoadCompleted(Page&) final { }
-    void browsingContextRemoved(LocalFrame&) final { }
-    void remove(ResourceLoader*) final { }
-    void setDefersLoading(ResourceLoader&, bool) final { }
-    void crossOriginRedirectReceived(ResourceLoader*, const URL&) final { }
-    void servePendingRequests(ResourceLoadPriority) final { }
-    void suspendPendingRequests() final { }
-    void resumePendingRequests() final { }
-    void preconnectTo(FrameLoader&, ResourceRequest&& request, StoredCredentialsPolicy, ShouldPreconnectAsFirstParty, PreconnectCompletionHandler&& completion) final
-    {
-        if (completion)
-            completion(cancelledError(request));
-    }
-    void setCaptureExtraNetworkLoadMetricsEnabled(bool) final { }
-    bool isOnLine() const final { return false; }
-    void addOnlineStateChangeListener(Function<void(bool)>&&) final { }
-    void isResourceLoadFinished(CachedResource&, CompletionHandler<void(bool)>&& callback) final { callback(true); }
-
-    ResourceError cancelledError(const ResourceRequest& r) const final { return error(r.url(), 1, "Cancelled"_s, ResourceError::Type::Cancellation); }
-    ResourceError blockedError(const ResourceRequest& r) const final { return error(r.url(), 2, "Blocked"_s); }
-    bool isBlockedError(const ResourceError& e) const final { return e.domain() == errorDomain && e.errorCode() == 2; }
-    ResourceError blockedByContentBlockerError(const ResourceRequest& r) const final { return error(r.url(), 3, "Blocked by a content blocker"_s); }
-    ResourceError cannotShowURLError(const ResourceRequest& r) const final { return error(r.url(), 4, "Cannot show this URL"_s); }
-    ResourceError interruptedForPolicyChangeError(const ResourceRequest& r) const final { return error(r.url(), 5, "Interrupted by a policy change"_s); }
-#if ENABLE(CONTENT_FILTERING)
-    ResourceError blockedByContentFilterError(const ResourceRequest& r) const final { return error(r.url(), 6, "Blocked by a content filter"_s); }
-#endif
-    ResourceError cannotShowMIMETypeError(const ResourceResponse& r) const final { return error(r.url(), 7, "Cannot show this content type"_s); }
-    ResourceError fileDoesNotExistError(const ResourceResponse& r) const final { return error(r.url(), 8, "File does not exist"_s); }
-    ResourceError httpsUpgradeRedirectLoopError(const ResourceRequest& r) const final { return error(r.url(), 9, "HTTPS upgrade redirect loop"_s); }
-    ResourceError httpNavigationWithHTTPSOnlyError(const ResourceRequest& r) const final { return error(r.url(), 10, "HTTP navigation in HTTPS-only mode"_s); }
-    bool isHttpNavigationWithHTTPSOnlyError(const ResourceError& e) const final { return e.domain() == errorDomain && e.errorCode() == 10; }
-    ResourceError pluginWillHandleLoadError(const ResourceResponse& r) const final { return error(r.url(), 11, "Plug-in will handle the load"_s); }
-};
-
 class PasteboardStrategyEmpty final : public PasteboardStrategy {
-    WTF_MAKE_FAST_ALLOCATED;
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(PasteboardStrategyEmpty);
 public:
     String readStringFromPasteboard(size_t, const String&, const String&, const PasteboardContext*) final { return { }; }
     RefPtr<SharedBuffer> readBufferFromPasteboard(std::optional<size_t>, const String&, const String&, const PasteboardContext*) final { return nullptr; }
@@ -98,11 +37,11 @@ public:
 };
 
 class MediaStrategyNone final : public MediaStrategy {
-    WTF_MAKE_FAST_ALLOCATED;
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(MediaStrategyNone);
 };
 
 class BlobRegistryNone final : public BlobRegistry {
-    WTF_MAKE_FAST_ALLOCATED;
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(BlobRegistryNone);
 public:
     void registerInternalFileBlobURL(const URL&, Ref<BlobDataFileReference>&&, const String&, const String&) final { }
     void registerInternalBlobURL(const URL&, Vector<BlobPart>&&, const String&) final { }
@@ -119,7 +58,7 @@ public:
 
 class ShizukuPlatformStrategies final : public PlatformStrategies {
 private:
-    LoaderStrategy* createLoaderStrategy() final { return new LoaderStrategyNoNetwork; }
+    LoaderStrategy* createLoaderStrategy() final { return &shizukuLoaderStrategy(); }
     PasteboardStrategy* createPasteboardStrategy() final { return new PasteboardStrategyEmpty; }
     MediaStrategy* createMediaStrategy() final { return new MediaStrategyNone; }
     BlobRegistry* createBlobRegistry() final { return new BlobRegistryNone; }

@@ -50,6 +50,9 @@ static inline struct shz_hash *hash_of(HCRYPTHASH x)
     return (h && h->magic == 0x48534853) ? h : NULL;
 }
 
+/* A CreateTimerQueueTimer timer over a thread pool timer (members CreateTimerQueueTimer and DeleteTimerQueueTimer). */
+struct shz_timer { PTP_TIMER tp; WAITORTIMERCALLBACK callback; void *param; volatile LONG running_thread; volatile LONG deleted; };
+
 /* @@ MoveFileExA */
 typedef BOOL (WINAPI *MoveFileExA_t)(LPCSTR, LPCSTR, DWORD);
 EXPORT BOOL WINAPI MoveFileExA(LPCSTR from, LPCSTR to, DWORD flags)
@@ -411,3 +414,175 @@ INT WSAAPI GetNameInfoW(const SOCKADDR *sa, socklen_t salen, PWCHAR host, DWORD 
     return 0;
 }
 IMP(GetNameInfoW);
+
+/* @@ CreateTimerQueue */
+typedef HANDLE (WINAPI *CreateTimerQueue_t)(void);
+EXPORT HANDLE WINAPI CreateTimerQueue(void)
+{
+    REAL("kernel32.dll", CreateTimerQueue, CreateTimerQueue_t) return fn_();
+    return (HANDLE)(ULONG_PTR)0x54515a53;                       /* one pseudo queue: timers are independent */
+}
+IMP(CreateTimerQueue);
+
+/* @@ CreateTimerQueueTimer */
+typedef BOOL (WINAPI *CreateTimerQueueTimer_t)(PHANDLE, HANDLE, WAITORTIMERCALLBACK, PVOID, DWORD, DWORD, ULONG);
+static VOID CALLBACK shz_timer_fire(PTP_CALLBACK_INSTANCE instance, PVOID context, PTP_TIMER tp)
+{
+    struct shz_timer *t = (struct shz_timer *)context;
+    (void)instance;
+    InterlockedExchange(&t->running_thread, (LONG)GetCurrentThreadId());
+    t->callback(t->param, TRUE);
+    InterlockedExchange(&t->running_thread, 0);
+    if (t->deleted) { CloseThreadpoolTimer(tp); HeapFree(GetProcessHeap(), 0, t); }   /* deleted by its own callback */
+}
+EXPORT BOOL WINAPI CreateTimerQueueTimer(PHANDLE out, HANDLE queue, WAITORTIMERCALLBACK callback, PVOID param,
+                                         DWORD due, DWORD period, ULONG flags)
+{
+    struct shz_timer *t;
+    ULARGE_INTEGER when;
+    FILETIME ft;
+    REAL("kernel32.dll", CreateTimerQueueTimer, CreateTimerQueueTimer_t) return fn_(out, queue, callback, param, due, period, flags);
+    (void)queue; (void)flags;
+    if (!out || !callback) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    t = (struct shz_timer *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *t);
+    if (!t) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+    t->callback = callback;
+    t->param = param;
+    t->tp = CreateThreadpoolTimer(shz_timer_fire, t, NULL);
+    if (!t->tp) { HeapFree(GetProcessHeap(), 0, t); return FALSE; }
+    when.QuadPart = (ULONGLONG)(-(LONGLONG)due * 10000);        /* relative, in 100 ns units */
+    ft.dwLowDateTime = when.LowPart;
+    ft.dwHighDateTime = when.HighPart;
+    *out = t;
+    SetThreadpoolTimer(t->tp, &ft, period, 0);
+    return TRUE;
+}
+IMP(CreateTimerQueueTimer);
+
+/* @@ DeleteTimerQueueTimer */
+typedef BOOL (WINAPI *DeleteTimerQueueTimer_t)(HANDLE, HANDLE, HANDLE);
+EXPORT BOOL WINAPI DeleteTimerQueueTimer(HANDLE queue, HANDLE timer, HANDLE completion)
+{
+    struct shz_timer *t = (struct shz_timer *)timer;
+    REAL("kernel32.dll", DeleteTimerQueueTimer, DeleteTimerQueueTimer_t) return fn_(queue, timer, completion);
+    (void)queue;
+    if (!t) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    SetThreadpoolTimer(t->tp, NULL, 0, 0);
+    if (t->running_thread == (LONG)GetCurrentThreadId()) {
+        InterlockedExchange(&t->deleted, 1);                    /* freed when the callback returns */
+    } else {
+        WaitForThreadpoolTimerCallbacks(t->tp, TRUE);
+        CloseThreadpoolTimer(t->tp);
+        HeapFree(GetProcessHeap(), 0, t);
+    }
+    if (completion && completion != INVALID_HANDLE_VALUE) SetEvent(completion);
+    return TRUE;
+}
+IMP(DeleteTimerQueueTimer);
+
+/* @@ CreateMemoryResourceNotification */
+typedef HANDLE (WINAPI *CreateMemoryResourceNotification_t)(MEMORY_RESOURCE_NOTIFICATION_TYPE);
+EXPORT HANDLE WINAPI CreateMemoryResourceNotification(MEMORY_RESOURCE_NOTIFICATION_TYPE type)
+{
+    REAL("kernel32.dll", CreateMemoryResourceNotification, CreateMemoryResourceNotification_t) return fn_(type);
+    return CreateEventW(NULL, TRUE, FALSE, NULL);               /* never signalled: no memory pressure events */
+}
+IMP(CreateMemoryResourceNotification);
+
+/* @@ QueryMemoryResourceNotification */
+typedef BOOL (WINAPI *QueryMemoryResourceNotification_t)(HANDLE, PBOOL);
+EXPORT BOOL WINAPI QueryMemoryResourceNotification(HANDLE handle, PBOOL state)
+{
+    REAL("kernel32.dll", QueryMemoryResourceNotification, QueryMemoryResourceNotification_t) return fn_(handle, state);
+    if (!state) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *state = FALSE;
+    return TRUE;
+}
+IMP(QueryMemoryResourceNotification);
+
+/* @@ GetTimeZoneInformationForYear */
+typedef BOOL (WINAPI *GetTimeZoneInformationForYear_t)(USHORT, PDYNAMIC_TIME_ZONE_INFORMATION, LPTIME_ZONE_INFORMATION);
+EXPORT BOOL WINAPI GetTimeZoneInformationForYear(USHORT year, PDYNAMIC_TIME_ZONE_INFORMATION dynamic, LPTIME_ZONE_INFORMATION out)
+{
+    REAL("kernel32.dll", GetTimeZoneInformationForYear, GetTimeZoneInformationForYear_t) return fn_(year, dynamic, out);
+    (void)year; (void)dynamic;                                   /* the runtime keeps one rule set for every year */
+    return out && GetTimeZoneInformation(out) != TIME_ZONE_ID_INVALID;
+}
+IMP(GetTimeZoneInformationForYear);
+
+/* @@ K32QueryWorkingSet */
+typedef BOOL (WINAPI *K32QueryWorkingSet_t)(HANDLE, PVOID, DWORD);
+EXPORT BOOL WINAPI K32QueryWorkingSet(HANDLE process, PVOID buffer, DWORD size)
+{
+    REAL("kernel32.dll", K32QueryWorkingSet, K32QueryWorkingSet_t) return fn_(process, buffer, size);
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+IMP(K32QueryWorkingSet);
+
+/* @@ ExtractIconExW */
+typedef UINT (WINAPI *ExtractIconExW_t)(LPCWSTR, int, HICON *, HICON *, UINT);
+EXPORT UINT WINAPI ExtractIconExW(LPCWSTR file, int index, HICON *large, HICON *small, UINT count)
+{
+    REAL("shell32.dll", ExtractIconExW, ExtractIconExW_t) return fn_(file, index, large, small, count);
+    return 0;                                                    /* no icons in files: callers draw a generic one */
+}
+IMP(ExtractIconExW);
+
+/* @@ PathFileExistsA */
+typedef BOOL (WINAPI *PathFileExistsA_t)(LPCSTR);
+EXPORT BOOL WINAPI PathFileExistsA(LPCSTR path)
+{
+    REAL("shlwapi.dll", PathFileExistsA, PathFileExistsA_t) return fn_(path);
+    return path && GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+}
+IMP(PathFileExistsA);
+
+/* @@ PathGetCharTypeW */
+typedef UINT (WINAPI *PathGetCharTypeW_t)(WCHAR);
+EXPORT UINT WINAPI PathGetCharTypeW(WCHAR c)
+{
+    REAL("shlwapi.dll", PathGetCharTypeW, PathGetCharTypeW_t) return fn_(c);
+    if (c == L'\\' || c == L'/') return 0x0008;                 /* GCT_SEPARATOR */
+    if (c == L'*' || c == L'?') return 0x0004;                   /* GCT_WILD */
+    if (c < 0x20 || c == L'"' || c == L'<' || c == L'>' || c == L'|' || c == L':') return 0;  /* GCT_INVALID */
+    return c == L' ' || c == L',' || c == L';' || c == L'+' || c == L'=' || c == L'[' || c == L']' ? 0x0001 : 0x0003;
+}
+IMP(PathGetCharTypeW);
+
+/* @@ PathIsUNCA */
+typedef BOOL (WINAPI *PathIsUNCA_t)(LPCSTR);
+EXPORT BOOL WINAPI PathIsUNCA(LPCSTR path)
+{
+    REAL("shlwapi.dll", PathIsUNCA, PathIsUNCA_t) return fn_(path);
+    return path && path[0] == '\\' && path[1] == '\\';
+}
+IMP(PathIsUNCA);
+
+/* @@ PathRenameExtensionW */
+typedef BOOL (WINAPI *PathRenameExtensionW_t)(LPWSTR, LPCWSTR);
+EXPORT BOOL WINAPI PathRenameExtensionW(LPWSTR path, LPCWSTR extension)
+{
+    size_t end, i, n;
+    REAL("shlwapi.dll", PathRenameExtensionW, PathRenameExtensionW_t) return fn_(path, extension);
+    if (!path || !extension) return FALSE;
+    end = wcslen(path);
+    for (i = end; i > 0 && path[i - 1] != L'\\' && path[i - 1] != L' '; --i) {
+        if (path[i - 1] == L'.') { end = i - 1; break; }
+    }
+    n = wcslen(extension);
+    if (end + n >= MAX_PATH) return FALSE;
+    memcpy(path + end, extension, (n + 1) * sizeof(WCHAR));
+    return TRUE;
+}
+IMP(PathRenameExtensionW);
+
+/* @@ OleGetClipboard */
+typedef HRESULT (WINAPI *OleGetClipboard_t)(void **);
+EXPORT HRESULT WINAPI OleGetClipboard(void **data)
+{
+    REAL("ole32.dll", OleGetClipboard, OleGetClipboard_t) return fn_(data);
+    if (data) *data = NULL;
+    return (HRESULT)0x800401D0;                                  /* CLIPBRD_E_CANT_OPEN: no OLE clipboard objects */
+}
+IMP(OleGetClipboard);

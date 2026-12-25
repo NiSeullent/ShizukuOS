@@ -44,7 +44,7 @@ static void AddIcon(DKIND kind, SHZ_COMMAND id, const WCHAR *label, int icon)
 /* The built-in places first, then every program of the one catalogue whose executable really exists. */
 static void BuildIcons(void)
 {
-    static const SHZ_COMMAND commands[] = { SHZ_CMD_DOCUMENTS, SHZ_CMD_TEXT, SHZ_CMD_SAPPHIRE, SHZ_CMD_MUZIK,
+    static const SHZ_COMMAND commands[] = { SHZ_CMD_DOCUMENTS, SHZ_CMD_BROWSER, SHZ_CMD_TEXT, SHZ_CMD_SAPPHIRE, SHZ_CMD_MUZIK,
                                             SHZ_CMD_GAMES, SHZ_CMD_SEARCH, SHZ_CMD_SETTINGS, SHZ_CMD_RUN };
     unsigned i;
     g_nicons = 0;
