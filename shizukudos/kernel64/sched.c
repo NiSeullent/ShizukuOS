@@ -129,8 +129,13 @@ void sched_processor_times(uint64_t *idle, uint64_t *kernel, uint64_t *user)
 }
 thread_t *thread_current(void)
 {
+    /* Identity and current must be read without a preemption in between: a
+     * migrating thread would otherwise get the old CPU's current thread. */
+    const uint64_t flags = irq_save();
     const k64_cpu_sched_t *cpu = sched_owner_context();
-    return cpu ? cpu->current : 0;
+    thread_t *t = cpu ? cpu->current : 0;
+    irq_restore(flags);
+    return t;
 }
 void sched_set_current_kstack(uint64_t top)
 {
@@ -891,8 +896,9 @@ static void ap_work_worker(void *arg)
     thread_t *t=thread_current();
     KASSERT(origin && t && restricted_slot(t));
     for(;;) {
-        const unsigned cpu=sched_cpu_identity();unsigned slot=0;
+        unsigned slot=0;
         queue_guard_t g=queue_enter();
+        const unsigned cpu=sched_cpu_identity();
         KASSERT(cpu && cpu<K64_CPU_MAX && t==ap_cohort_work[origin][which].thread &&
             k64_rq_cohort_safe(t) && t->on_cpu==cpu && (t->cpu_mask&(1ull<<cpu)) && ap_work_pool);
         ap_cohort_work[origin][which].seen|=1ull<<cpu;
@@ -919,11 +925,24 @@ static void ap_cohort_worker(void *arg)
     uint32_t hash=0x534d5043u^slot;uint64_t loops=0,seen=0;
     const uint64_t until=ticks_now()+300;
     for (;;) {
-        const uint64_t flags=irq_save();const uint64_t charged=t->run_ticks;irq_restore(flags);
-        if(charged>=16 || ticks_now()>=until || __atomic_load_n(&ap_cohort_stop,__ATOMIC_ACQUIRE)) break;
+        /* One interrupts-off snapshot: this thread can be migrated between any
+         * two instructions that run with interrupts on. */
+        const uint64_t flags=irq_save();const uint64_t charged=t->run_ticks;
         const uint32_t owner=sched_cpu_identity();
-        KASSERT(owner && owner<K64_CPU_MAX && thread_current()==t && t->on_cpu==owner);
+        const int consistent=owner && owner<K64_CPU_MAX && thread_current()==t && t->on_cpu==owner;
+        irq_restore(flags);
+        /* Stop once what the exit code and the summary check has happened, not
+         * on the tick count alone: a slow virtual CPU can be charged all its
+         * ticks before this thread runs, or before it has run on both CPUs. */
+        /* Both CPU1 workers wait for the migration: a worker left alone on
+         * CPU1 is always running there and could never be moved. */
+        const int awaits_move=cpu==1 && ap_cohort_count>2 &&
+            (__atomic_load_n(&ap_cohort_work[1][0].seen,__ATOMIC_ACQUIRE)&6)!=6;
+        if((charged>=16 && loops && !awaits_move) ||
+           ticks_now()>=until || __atomic_load_n(&ap_cohort_stop,__ATOMIC_ACQUIRE)) break;
+        KASSERT(consistent);
         seen|=1ull<<owner;
+        __atomic_store_n(&ap_cohort_work[cpu][which].seen,seen,__ATOMIC_RELEASE);
         for(unsigned i=0;i<2048;i++) { hash=(hash<<5)|(hash>>27);hash^=0x9e3779b9u;hash+=(uint32_t)loops++; }
     }
     ap_cohort_work[cpu][which].hash=hash;
@@ -1058,6 +1077,12 @@ void sched_ap_reschedule(void)
     runqueues.cpu[cpu].reschedule_ack=runqueues.cpu[cpu].reschedule_request;
     queue_leave(g);schedule(0);
 }
+#ifdef SHZ_STANDALONE
+/* Wait for the next BSP tick between polls. The run queue ticket lock is FIFO
+ * and every AP tick takes it: polling it without a break made each tick wait
+ * behind this loop, longer than the tick period on a busy virtual machine. */
+static void cohort_poll_wait(void) { __asm__ volatile("hlt"); }
+#endif
 int sched_ap_cohort_finish(void)
 {
 #ifndef SHZ_STANDALONE
@@ -1068,7 +1093,7 @@ int sched_ap_cohort_finish(void)
     const uint64_t want=(1ull<<count)-1,deadline=ticks_now()+500;unsigned spins=0;
     while(sched_cpu_online_mask()!=want) {
         if(ticks_now()>=deadline || ++spins>=100000000u) return -1;
-        __asm__ volatile("pause");
+        cohort_poll_wait();
     }
     queue_guard_t g=queue_enter();
     for(unsigned cpu=1;cpu<count;cpu++) {
@@ -1089,7 +1114,9 @@ int sched_ap_cohort_finish(void)
             done+=k64_rq_reapable_locked(&runqueues,ap_cohort_work[cpu][i].thread);
         for(unsigned cpu=1;cpu<count;cpu++) acks+=runqueues.cpu[cpu].reschedule_ack==runqueues.cpu[cpu].reschedule_request;
         thread_t *move=ap_cohort_work[1][0].thread;
-        const int eligible=count>2 && !migrated && move->state==TS_READY && move->on_cpu==K64_CPU_NONE && move->run_ticks>=4;
+        /* Move it only after it has really executed on CPU1. */
+        const int eligible=count>2 && !migrated && move->state==TS_READY && move->on_cpu==K64_CPU_NONE && move->run_ticks>=4 &&
+            (__atomic_load_n(&ap_cohort_work[1][0].seen,__ATOMIC_ACQUIRE)&2);
         queue_leave(g);
         if(eligible && !thread_set_sched_policy(move,move->sched_priority,move->quantum_ticks,4)) {
             migrated=1;
@@ -1098,7 +1125,7 @@ int sched_ap_cohort_finish(void)
         }
         if(done==(count-1)*2 && acks==count-1) break;
         if(ticks_now()>=deadline || ++spins>=100000000u) return -1;
-        __asm__ volatile("pause");
+        cohort_poll_wait();
     }
     int bad=count>2 && !migrated;
     for(unsigned cpu=1;cpu<count;cpu++) {
@@ -1116,7 +1143,7 @@ int sched_ap_cohort_finish(void)
     for(unsigned cpu=1;cpu<count;cpu++) if(shz_smp_send_ipi(cpu,SHZ_SMP_VEC_RESCHEDULE)) return -1;
     while(sched_cpu_online_mask()!=1) {
         if(ticks_now()>=deadline || ++spins>=100000000u) return -1;
-        __asm__ volatile("pause");
+        cohort_poll_wait();
     }
     /* All cohort stacks are now inactive; only BSP can reclaim these slots. */
     for(unsigned cpu=1;cpu<count;cpu++) {

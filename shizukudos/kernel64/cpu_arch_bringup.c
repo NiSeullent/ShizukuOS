@@ -221,7 +221,8 @@ int shz_cpu_arch_sched_timer(unsigned cpu,int enable)
     scheduler_lapic[0x380/4]=0;
     if(enable) {
         scheduler_lapic[0x3e0/4]=3;
-        scheduler_lapic[0x320/4]=(1u<<17)|SHZ_SMP_VEC_TIMER;
+        /* One-shot, re-armed by every tick (see shz_cpu_arch_sched_irq). */
+        scheduler_lapic[0x320/4]=SHZ_SMP_VEC_TIMER;
         scheduler_lapic[0x380/4]=scheduler_timer_count;
     }
     irq_restore(flags);return 0;
@@ -237,8 +238,10 @@ void shz_cpu_arch_sched_irq(struct regs *r)
        !(t->cpu_mask&(1ull<<cpu)) || top<=t->stack_base ||
        t->on_cpu!=cpu || !(__atomic_load_n(&scheduler_gate_mask,__ATOMIC_ACQUIRE)&(1u<<cpu)) ||
        (r->cs&3) || at<t->stack_base || at>top-sizeof *r ||
-       r->rsp<t->stack_base || r->rsp>=top ||
+       r->rsp<t->stack_base || r->rsp>top ||
        (r->vector!=SHZ_SMP_VEC_TIMER && r->vector!=SHZ_SMP_VEC_RESCHEDULE)) fault();
+    /* rsp==top is an empty stack, not an overrun: the first instruction of a new
+     * thread can be interrupted before it has pushed anything. */
     /* Local APIC in-service state is released before any task-stack transfer. */
     shz_ap_work_trace_t *w=(__atomic_load_n(&work_trace_mask,__ATOMIC_ACQUIRE)&(1u<<cpu))?&tables[cpu]->work_trace:0;
     if(w) {
@@ -250,6 +253,12 @@ void shz_cpu_arch_sched_irq(struct regs *r)
         } else ++w->dropped;
     }
     shz_smp_apic_eoi();
+    /* Arm the next tick now, one full period from this one. A periodic timer
+     * queues missed periods when the CPU was held up (QEMU delivers them back to
+     * back), and the running thread then makes no progress between ticks. */
+#ifdef SHZ_STANDALONE
+    if(r->vector==SHZ_SMP_VEC_TIMER && scheduler_lapic) scheduler_lapic[0x380/4]=scheduler_timer_count;
+#endif
     if(w) {
         ++w->eoi;++w->sequence;
         if(w->count<SHZ_AP_WORK_TRACE_SLOTS) {

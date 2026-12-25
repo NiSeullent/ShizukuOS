@@ -54,6 +54,7 @@ static void owner_identity(unsigned cpu)
 int ntdrv_gs_all;
 uint64_t kernel_pml4(void) {return 0x1000;}
 uint64_t proc_pml4(process_t *p) {(void)p;return 0x1000;}
+void ds_native_context(uint32_t c,uint32_t p,uint32_t t) {(void)c;(void)p;(void)t;} /* dead-screen context */
 void tss_set_rsp0(uint64_t t) {(void)t;}
 int arch_sched_entry_bind(uint32_t cpu,uint64_t top) {(void)cpu;(void)top;return 0;}
 int arch_sched_entry_set_stack(uint32_t cpu,uint64_t top) {(void)cpu;(void)top;return 0;}
