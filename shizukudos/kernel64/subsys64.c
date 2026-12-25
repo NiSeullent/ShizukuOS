@@ -25,6 +25,7 @@
 #include "auth_policy.h"
 #include "../abi/shz_ipc.h"
 #include "../pma_bridge/service.h"
+#include "w64_gui_service.h"
 #include "w64_owner_service.h"
 
 #define W64_MAX_PROCS 4
@@ -354,6 +355,44 @@ static void fill_event(shz_w64_event_t *ev, const w64_slot_t *s, uint32_t state,
     ev->console_dropped = s->dropped;
 }
 
+/* ---------------------------------------------------------------- channel attestation (wire b5)
+ * The Supervisor records, in its own memory, that the Win98 domain's ring-0 VxD stamps a derived owner on every user
+ * W64 send for one channel generation (SHZ_HC_CHANNEL_ATTEST). The Supervisor revokes that record when the attester
+ * domain exits, fails or is restarted, WITHOUT changing the channel header, so every authorization re-asks
+ * SHZ_HC_CHANNEL_ATTESTED (a positive answer is never cached). attest_ever is a fail-closed latch only: after a
+ * positive answer, any refusal is REVOKED (nothing served), never the legacy unattested rules. */
+static volatile uint32_t attest_ever;
+#ifndef SHZ_STANDALONE
+static int chan_auth(void)
+{
+    hcreg_t st = SHZ_HC_CHANNEL_ATTESTED, bits, gen = 0;
+    uint32_t live, ever = attest_ever;
+    int a;
+    if (!chan) return ever ? SHZ_CHAN_AUTH_REVOKED : SHZ_CHAN_AUTH_LEGACY;
+    live = chan->generation;
+    bits = chan->channel_id;
+    __asm__ volatile("vmcall" : "+a"(st), "+b"(bits), "+c"(gen) : : "memory", "cc");
+    a = shz_chan_auth_state((long)st, bits, gen, live, SHZ_CHAN_ATTEST_W64_DERIVED_OWNER, &ever);
+    if (ever) attest_ever = 1;
+    return a;
+}
+#else
+static int chan_auth(void) { return SHZ_CHAN_AUTH_LEGACY; }  /* in-kernel loopback client: no VxD, no attestation */
+#endif
+static int chan_attested(void) { return chan_auth() == SHZ_CHAN_AUTH_ATTESTED; }
+int subsys64_channel_attested(void) { return chan_attested(); }
+
+/* Authorization state of the message being dispatched: one fresh Supervisor query per received message (handle()),
+ * REVOKED outside a dispatch so no stray use can succeed. */
+static int msg_auth = SHZ_CHAN_AUTH_REVOKED;
+
+/* A DERIVED (user) sender acts only on the slot it created once the channel is attested; non-DERIVED = in-VxD. */
+static int owner_ok(const shz_msg_hdr_t *m, const w64_slot_t *s)
+{
+    return shz_w64_console_owner_auth(msg_auth == SHZ_CHAN_AUTH_ATTESTED, msg_auth == SHZ_CHAN_AUTH_REVOKED,
+                                      s->own.owner_id, m->capability_id);
+}
+
 /* Owner departure / epoch fence: refuse further input, discard undelivered output, terminate with the
  * contract exit code and reap privately (no PROCESS_EXITED owed to a departed owner). */
 static void revoke_slot(struct w64_slot_s *s)
@@ -363,6 +402,7 @@ static void revoke_slot(struct w64_slot_s *s)
     s->out[0].tail = s->out[0].head;
     s->out[1].tail = s->out[1].head;
     irq_restore(fl);
+    w64_gui_revoke((uint32_t)s->pid, s->gen);
     s->own.owner_id = SHZ_W64_OWNER_NONE;
     ++owner_revoked;
     if (s->reaped) { s->used = 0; return; }
@@ -400,7 +440,7 @@ static void handle_query(const shz_msg_hdr_t *m)
     info.abi_minor = SHZ_ABI_MINOR;
     info.subsystem_version = SHZ_W64_SUBSYS_VERSION;
     info.capabilities = SHZ_W64_CAP_CONSOLE_OUTPUT | SHZ_W64_CAP_CONSOLE_INPUT | SHZ_W64_CAP_KILL |
-                        SHZ_W64_CAP_POOL_ARGS;
+                        SHZ_W64_CAP_POOL_ARGS | (w64_gui_enabled() ? SHZ_W64_CAP_GUI : 0u);
     if(shz_auth_bridge_development_allowed() ||
        !shz_auth_endpoint_query(w64_owner_broker_key(m->capability_id, chan->generation), 0, 0))
         info.capabilities|=SHZ_W64_CAP_CREATE;          /* enrolled realm: only an authenticated broker owner */
@@ -509,6 +549,7 @@ static void handle_console_ack(const shz_msg_hdr_t *m, const uint8_t *payload)
     if (shz_w64_console_check(m, payload, &c) != SHZ_OK || c.length) { ++refused; return; }
     s = slot_lookup(m, c.pid);
     if (!s || c.seq > s->seq_sent) { ++refused; return; }  /* acknowledging what was never sent: hostile, ignored */
+    if (!owner_ok(m, s)) { ++refused; return; }           /* another process's console window */
     if (c.seq > s->seq_acked)
         s->seq_acked = c.seq;
 }
@@ -545,6 +586,7 @@ static void handle_kill(const shz_msg_hdr_t *m, const uint8_t *payload)
     memcpy(&k, payload, sizeof k);
     s = slot_lookup(m, k.pid);
     if (!s) { reply(m, SHZ_E_NOENT, 0, 0); return; }
+    if (!owner_ok(m, s)) { ++refused; reply(m, SHZ_E_DENIED, 0, 0); return; }
     if (!s->reaped && s->proc && !s->proc->terminated) {
         process_terminate(s->proc, (int64_t)k.exit_code, 0);
         s->state = SHZ_W64_PS_KILLED;
@@ -561,9 +603,36 @@ static void handle_release(const shz_msg_hdr_t *m, const uint8_t *payload)
     memcpy(&k, payload, sizeof k);
     s = slot_lookup(m, k.pid);
     if (!s) { reply(m, SHZ_E_NOENT, 0, 0); return; }
+    if (!owner_ok(m, s)) { ++refused; reply(m, SHZ_E_DENIED, 0, 0); return; }
     if (!s->reaped || !s->exited_sent) { reply(m, SHZ_E_BUSY, 0, 0); return; }
+    w64_gui_revoke((uint32_t)s->pid, s->gen);
     s->used = 0;
     reply(m, SHZ_OK, 0, 0);
+}
+
+/* Native GUI frame pull (abi/shz_w64_gui.h): the request pid only selects this service's own slot. */
+static void handle_gui(const shz_msg_hdr_t *m, const uint8_t *payload)
+{
+    uint8_t out[SHZ_MSG_MAX_INLINE];
+    uint16_t len = 0;
+    w64_gui_subject_t sub;
+    w64_slot_t *s;
+    int32_t st;
+    if (m->flags & SHZ_MSGF_ONEWAY) { ++refused; return; }
+    if ((m->flags & SHZ_MSGF_BUFFER) || m->buffer_length) { ++refused; reply(m, SHZ_E_INVALID, 0, 0); return; }
+    s = slot_lookup(m, shz_w64_gui_selector_pid(payload, m->payload_length));   /* same owner/epoch binding */
+    memset(&sub, 0, sizeof sub);
+    if (s) {
+        sub.pid = (uint32_t)s->pid;
+        sub.slot_gen = s->gen;
+        sub.proc = s->reaped ? 0 : s->proc;
+        sub.owner_cap = s->own.owner_id;
+    }
+    sub.channel_gen = chan->generation;
+    sub.request_cap = m->capability_id;
+    sub.channel_attested = msg_auth == SHZ_CHAN_AUTH_ATTESTED;
+    st = w64_gui_handle(m->opcode, payload, m->payload_length, s ? &sub : 0, out, &len);
+    reply(m, st, st == SHZ_OK ? out : 0, st == SHZ_OK ? len : 0);
 }
 
 static void handle_owner_control(const shz_msg_hdr_t *m, const uint8_t *payload)
@@ -663,6 +732,15 @@ static void handle(const shz_msg_hdr_t *m, const uint8_t *payload)
             reply(m, SHZ_E_STALE, 0, 0);
         return;
     }
+    msg_auth = chan_auth();
+    if (msg_auth == SHZ_CHAN_AUTH_REVOKED) {
+        /* The attesting Win98 instance is gone: refuse everything on this channel and drop GUI views/snapshots. */
+        ++refused;
+        w64_gui_revoke_all();
+        if (!(m->flags & SHZ_MSGF_ONEWAY)) reply(m, SHZ_E_DENIED, 0, 0);
+        msg_auth = SHZ_CHAN_AUTH_REVOKED;
+        return;
+    }
     ++served;
     if (w64_known_opcode(m->opcode)) {
         /* Owner authority gate. GUI is not advertised (gui_enabled 0). SHUTDOWN needs the distinct privileged
@@ -684,11 +762,19 @@ static void handle(const shz_msg_hdr_t *m, const uint8_t *payload)
     case SHZ_OP_W64_CONSOLE_INPUT: handle_console_input(m, payload); break;
     case SHZ_OP_W64_KILL_PROCESS: handle_kill(m, payload); break;
     case SHZ_OP_W64_RELEASE: handle_release(m, payload); break;
+    case SHZ_OP_W64_GUI_QUERY_VIEW: case SHZ_OP_W64_GUI_FRAME_ACQUIRE: case SHZ_OP_W64_GUI_FRAME_READ:
+    case SHZ_OP_W64_GUI_FRAME_RELEASE: case SHZ_OP_W64_GUI_INPUT: case SHZ_OP_W64_GUI_CLOSE_VIEW:
+        handle_gui(m, payload); break;
     case SHZ_OP_W64_OWNER_CONTROL: handle_owner_control(m, payload); break;
     case SHZ_OP_W64_AUTH_LOGIN:
     case SHZ_OP_W64_AUTH_REGISTER:
     case SHZ_OP_W64_AUTH_CONFIRM_ELEVATION: handle_auth(m, payload); break;
     case SHZ_OP_W64_SHUTDOWN:
+        if (msg_auth == SHZ_CHAN_AUTH_ATTESTED && shz_w64_owner_cap_derived(m->capability_id)) {
+            ++refused;                                      /* only the VxD itself ends the subsystem */
+            if (!(m->flags & SHZ_MSGF_ONEWAY)) reply(m, SHZ_E_DENIED, 0, 0);
+            break;
+        }
         shutdown_requested = 1;
         shutdown_deadline = ticks_now() + W64_SHUTDOWN_WAIT_MS;
         KASSERT(shz_pma_service_shutdown(&pma_service) == SHZ_OK);
@@ -727,6 +813,7 @@ static int pump_slot(w64_slot_t *s)
             if (s->state != SHZ_W64_PS_KILLED) s->state = SHZ_W64_PS_EXITED;
             s->reaped = 1;
             s->proc = 0;
+            w64_gui_revoke((uint32_t)s->pid, s->gen);
             progressed = 1;
             if(s->rejected) {s->used=0;return 1;}
         }

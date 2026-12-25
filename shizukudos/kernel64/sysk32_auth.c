@@ -17,6 +17,9 @@
 #endif
 extern int32_t shz_token_bind_subject(process_t *,uint64_t,uint32_t,uint32_t);
 extern uint32_t shz_token_integrity(process_t *,uint32_t);
+extern int shz_token_registry_context(process_t *);
+extern void reg_lock(void);
+extern void reg_unlock(void);
 /* ep_published: admitted by shz_auth_endpoint_publish; ep_revoked: the owner's
  * login generation ended (depart, relogin, channel epoch reset) before publication,
  * so the held child can never be published. */
@@ -92,6 +95,47 @@ static int bind(process_t *p,const shz_subject *s) {
     st=shz_token_bind_subject(p,s->auth_id,s->session,s->integrity);
     if(st)return st;
     {const uint64_t f2=irq_save();b->subject=*s;irq_restore(f2);}return 0;
+}
+int shz_auth_registry_subject(process_t *p,shz_subject *out,int *active) {
+    shz_subject s=subject(p);binding *b;uint64_t f;unsigned i;int allowed=0;
+    *out=s;*active=initialized&&authority.count;
+    if(!p||!p->used||p->teardown||s.flags||!shz_token_registry_context(p))return 0;
+    f=irq_save();b=find(p,0);allowed=!b||!b->pending;irq_restore(f);
+    if(!allowed)return 0;
+    /* Keep the initial development realm until trusted enrollment. Its USER
+     * nodes carry a separate registry epoch and never become account data. */
+    if(!*active)return 1;
+    if(s.uid<1000u||s.uid>=1000u+SHZ_ACCOUNT_LIMIT||!s.session||s.reserved||
+       s.auth_id!=(((uint64_t)s.uid<<32)|s.session))return 0;
+    allowed=0;mutex_lock(&authority_lock);
+    for(i=0;i<authority.count;i++)if(authority.accounts[i].uid==s.uid&&authority.accounts[i].roles==s.roles){allowed=1;break;}
+    mutex_unlock(&authority_lock);return allowed;
+}
+/* Filesystem DAC subject (ShizukuFS, kernel64/sfs_mount.c). Snapshot of the bound subject of
+ * the kernel's own process object; never derived from caller-supplied data. 1 = usable, 0 =
+ * refuse. *active is read under authority_lock: 0 only when the authority truly has no
+ * enrolled account. Unlike the registry getter, a process in teardown keeps its immutable
+ * bound subject (delete-on-close at exit); once its binding is gone subject() yields the
+ * anonymous default, which libsfs refuses while accounts are active. */
+int shz_auth_fs_subject(process_t *,shz_subject *,int *);
+int shz_auth_fs_subject(process_t *p,shz_subject *out,int *active) {
+    shz_subject s;binding *b;uint64_t f;unsigned i;int allowed;
+    memset(out,0,sizeof *out);*active=1;
+    if(!p||!p->used)return 0;
+    s=subject(p);
+    f=irq_save();b=find(p,0);allowed=!b||!b->pending;irq_restore(f);
+    if(!allowed)return 0;
+    init();mutex_lock(&authority_lock);
+    *active=authority.count!=0;allowed=!*active;
+    if(*active&&s.uid>=1000u&&s.uid<1000u+SHZ_ACCOUNT_LIMIT&&s.session&&!s.reserved&&
+       s.auth_id==(((uint64_t)s.uid<<32)|s.session))
+        for(i=0;i<authority.count;i++)if(authority.accounts[i].uid==s.uid&&authority.accounts[i].roles==s.roles){allowed=1;break;}
+    mutex_unlock(&authority_lock);
+    /* Sandboxed or anonymous subjects while accounts are active are not authority accounts;
+     * hand them to the mapper, which grants only world access (sandbox) or refuses. */
+    if(!allowed&&*active&&((s.flags&SHZ_SUBJECT_SANDBOX)||!s.uid))allowed=1;
+    if(allowed)*out=s;
+    return allowed;
 }
 int shz_auth_inherit(process_t *parent,process_t *child) {
     shz_subject s;if(!parent)return 0;
@@ -340,7 +384,6 @@ int shz_auth_syscall_allowed(process_t *p,uint32_t n) {
     case SYS_NtLoadDriver:case SYS_NtUnloadDriver:case SYS_NtShzSetupBlkWrite:
     case SYS_NtShzBlkRead:case SYS_NtShzSetupBlkRead:case SYS_NtDeviceIoControlFile:
     case SYS_NtShzBlkWrite:case SYS_NtShzBlkBatch:case SYS_NtShzBlkControl:case SYS_NtShzBlkDiscard:
-    case SYS_NtCreateKey:case SYS_NtSetValueKey:case SYS_NtDeleteKey:case SYS_NtDeleteValueKey:
         s=subject(p);return s.uid&&s.roles==SHZ_ROLE_ADMIN&&s.integrity>=0x3000&&!s.flags;
     case SYS_NtCreateNamedPipeFile:case SYS_NtUserClipboard:return 0;
     default:return 1;
@@ -534,10 +577,10 @@ int32_t shz_auth_endpoint_register(uint64_t owner,const char *user,const void *p
     shz_subject who;endpoint *e;int32_t st=STATUS_ACCESS_DENIED;
     memset(&who,0,sizeof who);
     if(!owner||!cred_shape_ok(user,pw,n)||(roles&~SHZ_ROLE_ADMIN))return STATUS_INVALID_PARAMETER;
-    init();mutex_lock(&authority_lock);
+    init();reg_lock();mutex_lock(&authority_lock);   /* same order as SHZ_AUTH_REGISTER */
     e=ep_find(owner);
     if(e&&authority.count&&!sealed&&ep_take_elevation(e,&who))st=register_locked(&who,0,user,pw,n,roles);
-    shz_secret_clear(&who,sizeof who);mutex_unlock(&authority_lock);return st;
+    shz_secret_clear(&who,sizeof who);mutex_unlock(&authority_lock);reg_unlock();return st;
 }
 int32_t shz_auth_endpoint_query(uint64_t owner,shz_subject *out,uint64_t *epoch) {
     endpoint *e;int32_t st=STATUS_ACCESS_DENIED;
@@ -702,13 +745,16 @@ int32_t shz_auth_syscall(process_t *p,uint64_t op,uint64_t input,uint64_t bytes,
     who=subject(p);
     if(op==SHZ_AUTH_REGISTER) {
         binding *b;uint64_t f=irq_save();b=find(p,0);if(b)grant=b->bootstrap;irq_restore(f);
-        mutex_lock(&authority_lock);
+        /* Enrollment changes the USER security epoch. Registry operations
+         * hold reg_lock through authorization and effects; use that same
+         * lock before authority_lock so the transition cannot split them. */
+        reg_lock();mutex_lock(&authority_lock);
         st=b&&b->logon_broker&&!firstboot_origin_valid(b)?STATUS_ACCESS_DENIED:
             register_locked(&who,grant,req.user,req.password,req.password_bytes,req.roles);
         if(!st&&grant) {f=irq_save();b=find(p,0);if(b)b->bootstrap=0;irq_restore(f);}
         if(!st&&b&&b->logon_broker)st=firstboot_stage_registered_locked();
         reply.accounts=authority.count;
-        mutex_unlock(&authority_lock);
+        mutex_unlock(&authority_lock);reg_unlock();
         /* Registration can be committed even when progress/copyout fails. The
          * helper must requery accounts before retry, never register blindly. */
         if(!st&&copy_to_user(p,output,&reply,sizeof reply))st=STATUS_ACCESS_VIOLATION;

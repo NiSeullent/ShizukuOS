@@ -112,8 +112,14 @@ static thread_t server_thread;
 int ipc_init(const shz_bootinfo_t *bi)
 {
     CHECK(bi->channel_count == 1);
+<<<<<<< main
+    ++ipc_calls; ipc_sequence = ++fixture_sequence;
+||||||| base
+    ++ipc_calls; ipc_sequence = ++sequence;
+=======
     ++ipc_calls; ipc_sequence = ++fixture_sequence;
     return 1; /* The actual binder is covered separately; this models success. */
+>>>>>>> pub
 }
 void ipc_server_thread(void *unused) { (void)unused; }
 thread_t *thread_create(const char *name, void (*worker)(void *), void *arg)
@@ -127,6 +133,13 @@ uint32_t ipc_requests_served(void) { return 0; }
 #else
 uint64_t phys_base_va;
 static uint8_t archive[64];
+<<<<<<< main
+void ds_native_init(void) { ++ds_calls; ++fixture_sequence; }
+void ds_native_control(void) { ++control_calls; ++fixture_sequence; }
+||||||| base
+void ds_native_init(void) { ++ds_calls; ++sequence; }
+void ds_native_control(void) { ++control_calls; ++sequence; }
+=======
 /* These profiles never request the optional laptop firmware probe. A call
  * here is a fixture failure, not successful hardware discovery. */
 int k64_laptop_firmware_init(const shz_bootinfo_t *bi)
@@ -139,6 +152,7 @@ const struct shz_laptop_firmware *k64_laptop_firmware_snapshot(void)
 }
 void ds_native_init(void) { ++ds_calls; ++fixture_sequence; }
 void ds_native_control(void) { ++control_calls; ++fixture_sequence; }
+>>>>>>> pub
 void ds_native_timer_ready(void) { }
 void krandom_init(const void *data, size_t length)
 {
