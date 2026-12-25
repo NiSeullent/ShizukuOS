@@ -90,8 +90,10 @@ static fsnode_t *bound_node_locked(const char *path)
  for(i=0;i<count;i++){
   const uint8_t *e=origin_table+16+(uint64_t)i*136;
   uint64_t off=read64(e+120),len=read64(e+128);
-  if(off<=origin_size&&len<=origin_size-off&&fs_lookup((const char *)e)==node&&
-     node->data==origin_bytes+off&&node->size==len)selected++;
+  /* Compare the extent first: looking up every entry's path on each call made
+   * installer disk I/O quadratic in the number of archive files. */
+  if(off<=origin_size&&len<=origin_size-off&&node->data==origin_bytes+off&&node->size==len&&
+     fs_lookup((const char *)e)==node)selected++;
  }
  return selected==1?node:0;
 }
@@ -111,7 +113,7 @@ int archive_source_open(void *owner,const char *path,archive_source_t **out,arch
  for(i=0;i<count;i++){
   const uint8_t *e=origin_table+16+(uint64_t)i*136;
   uint64_t eo=read64(e+120),el=read64(e+128);
-  if(fs_lookup((const char *)e)==node&&node->data==origin_bytes+eo&&node->size==el){off=eo;length=el;selected++;}
+  if(node->data==origin_bytes+eo&&node->size==el&&fs_lookup((const char *)e)==node){off=eo;length=el;selected++;}
  }
  if(selected!=1||off>origin_size||length>origin_size-off)goto done;
  for(i=0;i<ARCHIVE_SOURCE_SLOTS;i++)if(!slots[i].refs){s=&slots[i];break;}
