@@ -38,7 +38,7 @@ struct ahci_ops {
     void (*relax)(void *);     /* bounded; no driver reentry */
 };
 struct ahci_config {
-    uint32_t pci_class;       /* exactly 0x010601: storage/SATA/AHCI */
+    uint32_t pci_class;       /* 0x010601 (storage/SATA/AHCI) or 0x010400 (Intel RAID mode, see ahci_pci_kind) */
     uint32_t pci_command;     /* caller already enabled memory + bus mastering */
     uint32_t abar_bytes;      /* size of exclusively mapped MMIO BAR */
     uint32_t port;            /* 0..31 or AHCI_AUTO_PORT */
@@ -55,6 +55,17 @@ struct ahci_identity {
     char model[41];
     char serial[21];         /* actual ATA IDENTIFY words10..19, empty if unavailable */
 };
+/* What a PCI storage function is, from its class code (class<<16 | subclass<<8 | prog-if), vendor and the raw value of
+ * config register 0x20 (BAR4). Intel firmware in "RAID"/"RST" mode reports class 01/04 with the same AHCI registers in
+ * BAR5. Intel VMD also reports 01/04, but it is a PCI domain of its own behind 64-bit BARs (0x24 is the upper half of
+ * BAR4, not an ABAR). */
+enum { AHCI_PCI_OTHER = 0, AHCI_PCI_AHCI, AHCI_PCI_INTEL_RAID, AHCI_PCI_INTEL_VMD };
+static inline int ahci_pci_kind(uint32_t class_code, uint32_t vendor, uint32_t bar4_raw)
+{
+    if (class_code == 0x010601) return AHCI_PCI_AHCI;
+    if (vendor != 0x8086 || (class_code >> 8) != 0x0104) return AHCI_PCI_OTHER;
+    return (bar4_raw & 7u) == 4u ? AHCI_PCI_INTEL_VMD : AHCI_PCI_INTEL_RAID;
+}
 /* Intel Matrix (IMSM) RAID keeps its metadata anchor in the second-to-last sector of every member disk. */
 static inline int ahci_is_imsm_anchor(const uint8_t sector[512])
 {

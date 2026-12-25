@@ -8,7 +8,9 @@
  * ahci_native's contract: callbacks return nonzero on success; up to four 512-byte sectors per command; the core polls
  * PxCI/PxTFD with now_us() as its deadline clock (the TSC here, so it also works with interrupts masked) and never
  * touches memory outside the one 4 KiB DMA block it was given. Each disk has its own core instance, DMA block and lock.
- * A disk carrying Intel RAID (IMSM) metadata is registered read-only: writing to one member would corrupt the array.
+ * Intel controllers in RAID mode are driven as AHCI (the disks, not the firmware's volumes). A disk carrying Intel
+ * RAID (IMSM) metadata is registered read-only: writing to one member would corrupt the array. VMD, and NVMe drives
+ * remapped behind a RAID-mode controller, are not supported and are reported in the log.
  * Errors: the core closes a port after any failed command. The next request reopens it (checked against the disk's
  * serial number and size); a failed read or write is retried once that way, a failed flush is only reported. After
  * AHCI_REOPEN_LIMIT reopen attempts in a row have failed the disk is left alone.
@@ -254,7 +256,7 @@ static struct ahci_ops disk_ops(ahci_disk_t *a)
 }
 
 /* Takes one controller over and opens every port with a link. */
-static void add_controller(const pci_dev_t *d)
+static void add_controller(const pci_dev_t *d, int kind)
 {
     ahci_hba_t *h = &hbas[nhba];
     ahci_disk_t probe;                              /* register access for the takeover: owns no memory */
@@ -274,7 +276,7 @@ static void add_controller(const pci_dev_t *d)
     h->abar = mmio_map(bar, size);
     if (!h->abar) { kprintf("K64 ahci: %x:%x.%x: cannot map ABAR\n", d->bus, d->dev, d->fn); return; }
     h->abar_bytes = (uint32_t)size;
-    h->cfg.pci_class = 0x010601;
+    h->cfg.pci_class = kind == AHCI_PCI_INTEL_RAID ? 0x010400 : 0x010601;
     h->cfg.pci_command = pci_cfg_read32(d, 4) & 0xffff;
     h->cfg.abar_bytes = h->abar_bytes;
     h->cfg.port = AHCI_AUTO_PORT;
@@ -290,8 +292,12 @@ static void add_controller(const pci_dev_t *d)
         return;
     }
     ++nhba;
-    kprintf("K64 ahci: %x:%x.%x %x:%x abar %llx, ports implemented %x, with a link %x\n", d->bus, d->dev, d->fn,
-            d->vendor, d->device, bar, probe.disk.ports, linked);
+    kprintf("K64 ahci: %x:%x.%x %x:%x abar %llx%s, ports implemented %x, with a link %x\n", d->bus, d->dev, d->fn,
+            d->vendor, d->device, bar, kind == AHCI_PCI_INTEL_RAID ? " (Intel RAID mode)" : "", probe.disk.ports, linked);
+    /* RST remapping: NVMe drives hidden inside this function's BAR5 (vendor capability register 0xa4, bit 0) */
+    if (kind == AHCI_PCI_INTEL_RAID && h->abar_bytes >= 0x80000 && (h->abar[0xa4 / 4] & 1))
+        kprintf("K64 ahci: %x:%x.%x: NVMe drives are remapped behind this controller and are not reachable; set the "
+                "SATA mode to AHCI in the firmware setup\n", d->bus, d->dev, d->fn);
     for (port = 0; port < 32 && ndisk < AHCI_MAX_DISKS; ++port)
         if (linked & (1u << port)) add_disk(h, port);
     if (ndisk != first) pci_claim(d, "ahci_blk (AHCI SATA)");
@@ -303,11 +309,17 @@ int ahci_blk_init(void)
     unsigned cursor = 0, seen = 0;
     tsc_per_ms = blk_tsc_per_ms();                 /* existing PIT measurement also works with interrupts off */
     while (nhba < AHCI_MAX_CTRL && !pci_next(&cursor, &d)) {
-        if (d.class_code != 1 || d.subclass != 6 || d.prog_if != 1) continue;
+        const uint32_t class_code = (uint32_t)d.class_code << 16 | (uint32_t)d.subclass << 8 | d.prog_if;
+        const int kind = ahci_pci_kind(class_code, d.vendor,
+                                       d.class_code == 1 && d.subclass == 4 ? pci_cfg_read32(&d, 0x20) : 0);
+        if (kind == AHCI_PCI_INTEL_VMD)
+            kprintf("K64 ahci: %x:%x.%x %x:%x: Intel VMD is not supported, drives behind it are not reachable; "
+                    "disable VMD in the firmware setup\n", d.bus, d.dev, d.fn, d.vendor, d.device);
+        if (kind != AHCI_PCI_AHCI && kind != AHCI_PCI_INTEL_RAID) continue;
         ++seen;
-        add_controller(&d);
+        add_controller(&d, kind);
     }
-    if (!seen) kprintf("K64 ahci: no AHCI controller (class 010601)\n");
+    if (!seen) kprintf("K64 ahci: no AHCI controller (class 010601, or Intel 010400)\n");
     return ndisk ? 0 : -1;
 }
 #else

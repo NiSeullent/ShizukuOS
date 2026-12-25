@@ -382,7 +382,7 @@ static int attach(struct ahci_device *a,const struct ahci_ops *ops,const struct 
     if (!a || !ops || !cfg || (a->state!=AHCI_EMPTY && a->state!=AHCI_CLOSED) ||
         !ops->read32 || !ops->write32 || !ops->allocate || !ops->release ||
         !ops->sync || !ops->now_us || !ops->relax || cfg->exclusive!=1 ||
-        cfg->pci_class!=0x010601 || (cfg->pci_command&6u)!=6u ||
+        (cfg->pci_class!=0x010601 && cfg->pci_class!=0x010400) || (cfg->pci_command&6u)!=6u ||
         cfg->abar_bytes<0x180 || cfg->port>AHCI_AUTO_PORT ||
         !cfg->command_timeout_us || cfg->command_timeout_us>30000000 || cfg->allow_write>1)
         return AHCI_INVALID;

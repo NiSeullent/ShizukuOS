@@ -41,7 +41,7 @@ Kernel64 uses this to register every disk on up to four controllers.
 The caller owns the PCI function and the entire HBA exclusively. It must have
 finished firmware storage use, established an uncached MMIO mapping with the true
 ABAR size, enabled PCI memory decoding/bus mastering, and supplied the verified
-`01/06/01` PCI class. The core validates these supplied facts and AHCI capability
+`01/06/01` PCI class, or `01/04/00` for an Intel controller in RAID mode (`ahci_pci_kind()` tells those from VMD; the core drives single disks and assembles no array). The core validates these supplied facts and AHCI capability
 registers; it does not enumerate PCI, size/map BARs, or grant itself ownership.
 Callbacks and destination pointers are trusted kernel interfaces, not user IOCTL
 buffers. Calls are serialized; no concurrent use, IRQ reentry, or copied context

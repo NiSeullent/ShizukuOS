@@ -669,14 +669,26 @@ static void firmware_link_states(void)
     no_leaks(&m);
 }
 
-static void imsm_anchor(void)
+static void intel_raid_mode(void)
 {
     uint8_t sector[512]={0};
+    CHECK(ahci_pci_kind(0x010601,0x1022,0)==AHCI_PCI_AHCI);
+    CHECK(ahci_pci_kind(0x010400,0x8086,0x0000f001)==AHCI_PCI_INTEL_RAID); /* BAR4 is an I/O BAR */
+    CHECK(ahci_pci_kind(0x010400,0x8086,0xa0000004)==AHCI_PCI_INTEL_VMD);  /* 64-bit BAR4 */
+    CHECK(ahci_pci_kind(0x010400,0x1000,0)==AHCI_PCI_OTHER);               /* another vendor's RAID HBA */
+    CHECK(ahci_pci_kind(0x010802,0x8086,0)==AHCI_PCI_OTHER);
     CHECK(!ahci_is_imsm_anchor(sector));
     memcpy(sector,"Intel Raid ISM Cfg Sig. 1.1.00",30);
     CHECK(ahci_is_imsm_anchor(sector));
     sector[23]='_';
     CHECK(!ahci_is_imsm_anchor(sector));
+    {                                   /* the core accepts the RAID class code and no other 01/xx class */
+        struct model m;struct ahci_device d={0};struct ahci_ops ops;struct ahci_config cfg=config();
+        reset(&m);ops=callbacks(&m);cfg.pci_class=0x010400;
+        CHECK(ahci_open(&d,&ops,&cfg)==AHCI_OK && ahci_close(&d)==AHCI_OK);no_leaks(&m);
+        reset(&m);memset(&d,0,sizeof(d));ops=callbacks(&m);cfg.pci_class=0x010401;
+        CHECK(ahci_open(&d,&ops,&cfg)==AHCI_INVALID);
+    }
 }
 
 static void several_ports(void)
@@ -717,7 +729,7 @@ int main(void)
     slow_completion();
     firmware_link_states();
     several_ports();
-    imsm_anchor();
+    intel_raid_mode();
     printf("PASS: AHCI native core %u assertions; no model DMA freed while active\n",assertions);
     return 0;
 }
