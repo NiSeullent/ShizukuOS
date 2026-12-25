@@ -65,7 +65,7 @@ def main():
     core = sources[Path('shizukudos/kernel64/ipc_core.c')].decode()
     proc = sources[Path('shizukudos/kernel64/ipc_proc.c')].decode()
     funcs = '\n'.join(definition(objects, n) for n in
-                      ('ob_create', 'ob_ref', 'ob_deref', 'handle_insert', 'handle_lookup', 'handle_ref', 'handle_close'))
+                      ('ob_create', 'ob_ref', 'ob_deref_status', 'ob_deref', 'handle_insert', 'handle_lookup', 'handle_ref', 'handle_close'))
     # These are declarations for unavailable services, not replacement behavior.
     decls = 'void reg_key_object_free(kobject_t *);\nvoid ipc_object_free(kobject_t *);\nvoid ipc_handle_closed(process_t *,kobject_t *);\n'
     fixture = fixture.replace('/* @PRODUCTION_OBJECT_FUNCTIONS@ */', decls + funcs)
