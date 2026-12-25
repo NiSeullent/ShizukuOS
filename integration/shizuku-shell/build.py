@@ -24,7 +24,8 @@ CC, DLLTOOL, WINDRES = "x86_64-w64-mingw32-gcc", "x86_64-w64-mingw32-dlltool", "
 COMMON = ["-O2", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
           "-mno-red-zone", "-fno-ident", "-fno-tree-loop-distribute-patterns",
           "-Wno-unused-function", "-Wno-unused-parameter", "-Wno-cast-function-type", "-DSHZ_THEME_NATIVE"]
-SOURCES = ["main.c", "ui.c", "tasks.c", "taskbar.c", "startmenu.c", "desktop.c", "files.c", "launcher.c", "theme.c", "wallpaper.c", "sound.c", "fileops.c", "editor.c", "catalog.c", "search.c", "firstboot.c"]
+SOURCES = ["main.c", "ui.c", "tasks.c", "taskbar.c", "startmenu.c", "desktop.c", "files.c", "launcher.c", "theme.c", "wallpaper.c", "sound.c", "fileops.c", "editor.c", "catalog.c", "search.c", "firstboot.c",
+           "raster.c", "gfx.c", "icons.c", "art.c", "popup.c", "calendar.c", "winctl.c"]
 THEME_FILES = ["tools/build_theme_extension.py", "tests/test_theme.c", "THEME-INTEGRATION.md",
                "themes/Slade/theme.ini", "themes/Flute/theme.ini", "themes/Jade/theme.ini",
                "themes/THEME-NOTICE.TXT", "themes/THEME-GPL3.TXT"]   # pinned inputs of the theme extension
@@ -65,6 +66,8 @@ def source_hashes():
     files += [HERE / t for t in THEME_FILES] + [HERE / "src" / "theme.h", HERE / "src" / "wallpaper.h", HERE / "src" / "sound.h"]
     files += [HERE / "src" / s for s in SOURCES] + [HERE / "src" / "shell.h", HERE / "src" / "strings_ko.h",
               HERE / "src" / "layout.h", HERE / "src" / "icons.h",
+              HERE / "src" / "raster.h", HERE / "src" / "gfx.h", HERE / "src" / "art.h", HERE / "src" / "popup.h",
+              HERE / "src" / "calendar.h", HERE / "src" / "winctl.h",
               HERE / "src" / "editor.h", HERE / "src" / "fileops.h", HERE / "src" / "catalog.h", HERE / "src" / "search.h",
               HERE / "res" / "shell_ko.rc.in", HERE / "tools" / "gen_rc.py", W64 / "crt" / "shzcrt.c"]
     files += sorted((W64 / "include").rglob("*.h")) + sorted((W64 / "crt").glob("*.h"))

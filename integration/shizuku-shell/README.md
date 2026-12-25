@@ -17,3 +17,6 @@ unverified), the desktop window registers with `SetShellWindow`. Build writes `<
 `<out>/receipt.json`. Not a Windows 10 compatibility claim; guest unverified.
 
 Latest build: `build/font-out2` (shell20 review fixes); `font-out1` is the earlier receipt.
+
+Preview on Linux (no guest; evidence is HOST_TESTED at most): `python3 tools/host_preview.py --out <dir>
+[--script tour.txt]` builds the shell with mingw, runs it under Wine on Xvfb and saves screenshots.

@@ -10,9 +10,13 @@ typedef enum {
 typedef struct {
     SHZ_COMMAND id;
     const WCHAR *name, *keywords, *verb;
+    const WCHAR *exe;          /* NULL: built into the shell. Otherwise listed only while this file exists. */
+    int icon;                  /* SHZ_ICON_* */
 } SHZ_COMMAND_INFO;
 unsigned ShzCommandCount(void);
 const SHZ_COMMAND_INFO *ShzCommandAt(unsigned index);
+const SHZ_COMMAND_INFO *ShzCommandFind(SHZ_COMMAND id);
+BOOL ShzCommandAvailable(const SHZ_COMMAND_INFO *command);
 BOOL ShzCommandInvoke(SHZ_COMMAND id);
 BOOL ShzOpenDocument(const WCHAR *path);
 BOOL ShzRunInput(const WCHAR *text);

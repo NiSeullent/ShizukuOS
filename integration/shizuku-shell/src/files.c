@@ -880,6 +880,15 @@ static LRESULT CALLBACK FilesProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_LBUTTONDOWN: if (w) OnClick(hwnd, w, (short)LOWORD(lp), (short)HIWORD(lp), FALSE); SetFocus(hwnd); return 0;
+    case WM_RBUTTONUP:          /* right click: select the row under the pointer and offer the same actions as F10 */
+        if (w && !w->renaming && !w->actions) {
+            SHZ_FILES_LAYOUT g = Geometry(hwnd);
+            int y = (short)HIWORD(lp), x = (short)LOWORD(lp);
+            if (x >= g.sidebar && y >= g.list_top && y < g.list_bottom) OnClick(hwnd, w, x, y, FALSE);
+            w->actions = TRUE; w->action_sel = 0; w->action_top = 0;
+            SetFocus(hwnd); InvalidateRect(hwnd, NULL, FALSE);
+        }
+        return 0;
     case WM_LBUTTONDBLCLK: if (w) OnClick(hwnd, w, (short)LOWORD(lp), (short)HIWORD(lp), TRUE); return 0;
     case WM_MOUSEWHEEL:
         if(w&&w->actions){int d=(short)HIWORD(wp)>0?-1:1;w->action_sel+=d;

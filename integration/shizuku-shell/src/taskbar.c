@@ -12,15 +12,22 @@
  *   COPYRIGHT Copyright 2006-2007 Thomas Weidenmueller <w3seek@reactos.org> and other ReactOS contributors.
  * Derived file is LGPL-2.1-or-later; see ../upstream/reactos/COPYING.LIB.
  *
- * Taskbar layout: Start left, live task buttons, clock right; one TrayGeometry() feeds paint/hover/click.
+ * Taskbar layout: Start, live task buttons with per-window pictograms, status, input language, clock with date,
+ * show-desktop edge; one TrayGeometry() feeds paint, hover and click.
  *
- * Visual style: tentative "glass-like gradient" direction only (flat vertical gradients drawn with FillRect).
- * No DWM, theme API or Longhorn/Aero resource is used or implied.
+ * Visual style: theme gradient with anti-aliased rounded buttons (gfx.c). Button fills are mixed from the taskbar
+ * background and text colours so dark and light themes both work. No DWM, theme API or vendor resource.
  */
 #include "shzcrt.h"
 #include "shell.h"
 #include "layout.h"
 #include "icons.h"
+#include "gfx.h"
+#include "popup.h"
+#include "winctl.h"
+#include "calendar.h"
+#include "catalog.h"
+#include "shz_ime.h"
 
 /* Published theme metrics are scaled consistently for painting, hit testing
  * and work-area reservation. Start | live task windows | status/clock form
@@ -33,20 +40,26 @@
 #define OVF_W    ShzPx(TH()->taskbar_overflow_width)
 #define BTN_H    ShzPx(TH()->buttons_height)
 #define BTN_GAP  ShzPx(TH()->buttons_gap)
+#define IME_W    ShzPx(36)
+#define PEEK_W   ShzPx(10)
+#define RADIUS   ShzPx(TH()->window_corner_radius)
 
 static RECT g_old_workarea;
 static BOOL g_workarea_changed;
 static int  g_tray_h;
 static int  g_hover_hidden;
-static int  g_hover = -2; /* -1=start, 0..63=task, -2=none */
+static HANDLE g_ime;                      /* shared input-language state (shz_ime.h) */
+
+enum { HIT_START = -1, HIT_NONE = -2, HIT_CLOCK = -3, HIT_IME = -4, HIT_PEEK = -5 };
+static int g_hover = HIT_NONE;            /* 0..63 = task */
 
 void ShzTaskbarInvalidate(void) { if (g_shell.tray) InvalidateRect(g_shell.tray, NULL, FALSE); }
 
-/* Single geometry source for paint, hover and click: Start | task buttons | [+N] | [status] | clock.
- * Nothing is reserved for idle branding; the status box exists only while a real transient message is visible,
- * and the overflow box only while task buttons really do not fit. */
+/* Single geometry source for paint, hover and click: Start | task buttons | [+N] | [status] | A | clock | edge.
+ * The status box exists only while a real transient message is visible, and the overflow box only while task
+ * buttons really do not fit. */
 typedef struct {
-    RECT start, area, overflow, status, clock;
+    RECT start, area, overflow, status, ime, clock, peek;
     BOOL status_on;
     int task_count;
     HWND task_handles[SHZ_MAX_TASKS]; /* paint snapshot: live table compaction cannot retarget a click */
@@ -55,6 +68,15 @@ typedef struct {
 static TRAYGEOM g_painted_geometry;
 static BOOL g_geometry_valid;
 static int g_painted_width, g_painted_height;
+
+static BOOL Hangul(void) { return g_ime && WaitForSingleObject(g_ime, 0) == WAIT_OBJECT_0; }
+
+static void ToggleLanguage(void)
+{
+    if (!g_ime) return;
+    if (Hangul()) ResetEvent(g_ime); else SetEvent(g_ime);
+    ShzTaskbarInvalidate();
+}
 
 static void TaskLayout(int width, int count, SHZ_TASKLAYOUT *out)
 {
@@ -69,12 +91,17 @@ static void TrayGeometry(const RECT *c, TRAYGEOM *g)
     ZeroMemory(g, sizeof *g);
     g->task_count = ShzClamp(g_shell.ntasks, 0, SHZ_MAX_TASKS);
     for (i = 0; i < g->task_count; ++i) g->task_handles[i] = g_shell.tasks[i].hwnd;
-    g->clock.left = right - CLOCK_W; g->clock.right = right - ShzPx(12);
+    g->peek.left = right - PEEK_W; g->peek.right = right; g->peek.top = c->top; g->peek.bottom = c->bottom;
+    right = g->peek.left - ShzPx(2);
+    g->clock.left = right - CLOCK_W; g->clock.right = right;
     g->clock.top = c->top; g->clock.bottom = c->bottom;
-    right = g->clock.left;
+    right = g->clock.left - ShzPx(2);
+    g->ime.left = right - IME_W; g->ime.right = right;
+    g->ime.top = (c->bottom - BTN_H) / 2; g->ime.bottom = g->ime.top + BTN_H;
+    right = g->ime.left - ShzPx(4);
     g->status_on = g_shell.status[0] && GetTickCount() - g_shell.status_tick < 8000;
     if (g->status_on) {
-        g->status.right = right - ShzPx(4); g->status.left = right - STATUS_W;
+        g->status.right = right; g->status.left = right - STATUS_W;
         g->status.top = c->top; g->status.bottom = c->bottom;
         right = g->status.left;
     }
@@ -106,16 +133,19 @@ static void TaskRect(const TRAYGEOM *g, int i, RECT *r)
     r->top = g->area.top; r->bottom = g->area.bottom;
 }
 
-/* Returns -1 for Start, 0..n for a task, -2 for nothing. */
+/* Returns HIT_* or 0..n for a task button. */
 static int TrayHit(const TRAYGEOM *g, POINT pt)
 {
     RECT r; int i;
-    if (PtInRect(&g->start, pt)) return -1;
+    if (PtInRect(&g->start, pt)) return HIT_START;
+    if (PtInRect(&g->clock, pt)) return HIT_CLOCK;
+    if (PtInRect(&g->ime, pt)) return HIT_IME;
+    if (PtInRect(&g->peek, pt)) return HIT_PEEK;
     for (i = 0; i < g->lay.per_line && i < g->task_count && i < SHZ_MAX_TASKS; ++i) {
         TaskRect(g, i, &r);
         if (PtInRect(&r, pt)) return i;
     }
-    return -2;
+    return HIT_NONE;
 }
 
 void ShzTaskbarGetStartRect(RECT *rc)
@@ -126,51 +156,101 @@ void ShzTaskbarGetStartRect(RECT *rc)
     *rc = g.start;
 }
 
-static void PaintButton(HDC dc, RECT r, const WCHAR *text, BOOL pushed, BOOL active, BOOL hover, int icon_kind)
+/* A translucent-looking fill: the taskbar background moved "weight" (0..255) towards the text colour. */
+static COLORREF Tone(int weight)
 {
     const SHZ_THEME *th = TH();
-    RECT icon;
-    COLORREF top = TC(pushed ? th->buttons_pressed_top : active || hover ? th->buttons_active_top : th->buttons_normal_top);
-    COLORREF bottom = TC(pushed ? th->buttons_pressed_bottom : active || hover ? th->buttons_active_bottom : th->buttons_normal_bottom);
-    ShzFillGradientV(dc, &r, top, bottom);
-    ShzFrame(dc, &r, TC(th->buttons_edge), 1);
-    if (active || pushed) {
-        RECT mark = r; mark.left += ShzPx(8); mark.right -= ShzPx(8);
-        mark.top = mark.bottom - ShzPx(3);
-        ShzFill(dc, &mark, TC(th->border_focus));
-    }
-    icon = r; icon.left += ShzPx(10); icon.top += (r.bottom-r.top-ShzPx(22))/2;
-    icon.right = icon.left+ShzPx(22); icon.bottom = icon.top+ShzPx(22);
-    ShzDrawIcon(dc, &icon, icon_kind, TC(th->buttons_text));
-    r.left += ShzPx(42); r.right -= ShzPx(10);
-    SetTextColor(dc, TC(pushed ? th->buttons_text_pressed : th->buttons_text));
+    COLORREF base = TC(th->taskbar_bg_top), ink = TC(th->taskbar_text);
+    return ShzTint(base, ink, weight * 100 / 255);
+}
+
+static void PaintPill(HDC dc, const RECT *r, int weight)
+{
+    ShzGfxRound(dc, r, RADIUS, Tone(weight + 8), Tone(weight), 255);
+    if (weight >= 30) ShzGfxOutline(dc, r, RADIUS, TC(TH()->taskbar_text), 34);
+}
+
+static void PaintTask(HDC dc, RECT r, const WCHAR *text, int icon_kind, BOOL active, BOOL hover, BOOL minimized)
+{
+    const SHZ_THEME *th = TH();
+    RECT icon, mark;
+    PaintPill(dc, &r, active ? 46 : hover ? 34 : minimized ? 10 : 20);
+    icon = r; icon.left += ShzPx(8); icon.top += (r.bottom - r.top - ShzPx(22)) / 2;
+    icon.right = icon.left + ShzPx(22); icon.bottom = icon.top + ShzPx(22);
+    ShzDrawIcon(dc, &icon, icon_kind, TC(th->border_focus));
+    mark.bottom = r.bottom - ShzPx(2); mark.top = mark.bottom - ShzPx(3);
+    mark.left = r.left + (r.right - r.left - ShzPx(active ? 28 : 10)) / 2;
+    mark.right = mark.left + ShzPx(active ? 28 : 10);
+    if (!minimized) ShzGfxRound(dc, &mark, ShzPx(2), TC(active ? th->border_focus : th->taskbar_text),
+                                TC(active ? th->border_focus : th->taskbar_text), active ? 255 : 120);
+    r.left += ShzPx(38); r.right -= ShzPx(8);
+    SetTextColor(dc, minimized ? Tone(170) : TC(th->taskbar_text));
     ShzDrawText(dc, text, &r, DT_SINGLELINE|DT_VCENTER|DT_LEFT|DT_END_ELLIPSIS|DT_NOPREFIX);
+}
+
+static void TwoDigits(WCHAR *out, unsigned v)
+{
+    out[0] = (WCHAR)(L'0' + v / 10 % 10); out[1] = (WCHAR)(L'0' + v % 10); out[2] = 0;
+}
+
+static void PaintClock(HDC dc, const RECT *area)
+{
+    static const WCHAR *days[7] = { L"\uC77C", L"\uC6D4", L"\uD654", L"\uC218", L"\uBAA9", L"\uAE08", L"\uD1A0" };
+    SYSTEMTIME st;
+    WCHAR time[8], date[24], part[4];
+    RECT r = *area;
+    GetLocalTime(&st);
+    ShzFormatTime(&st, time);
+    TwoDigits(date, st.wMonth); ShzWcsCat(date, 24, L"/");
+    TwoDigits(part, st.wDay); ShzWcsCat(date, 24, part);
+    ShzWcsCat(date, 24, L" (");
+    ShzWcsCat(date, 24, days[st.wDayOfWeek % 7]);
+    ShzWcsCat(date, 24, L")");
+    if (g_hover == HIT_CLOCK) { RECT h = r; h.top += ShzPx(5); h.bottom -= ShzPx(5); PaintPill(dc, &h, 26); }
+    SetTextColor(dc, TC(TH()->taskbar_text));
+    if (r.bottom - r.top >= ShzPx(40)) {
+        int mid = (r.top + r.bottom) / 2;
+        r.bottom = mid + ShzPx(1); r.top = r.bottom - ShzPx(20);
+        ShzDrawTextPx(dc, time, &r, DT_SINGLELINE | DT_VCENTER | DT_CENTER, ShzPx(15));
+        r.top = mid + ShzPx(1); r.bottom = r.top + ShzPx(18);
+        SetTextColor(dc, TC(TH()->taskbar_status_text));
+        ShzDrawTextPx(dc, date, &r, DT_SINGLELINE | DT_VCENTER | DT_CENTER, ShzPx(12));
+    } else ShzDrawText(dc, time, &r, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 }
 
 static void OnPaint(HWND hwnd)
 {
     PAINTSTRUCT ps;
-    RECT c, r;
+    SHZ_BACK back;
+    RECT c, r, icon;
     TRAYGEOM g;
     unsigned gen = (unsigned)ShzThemeGeneration();   /* captured before painting */
-    HDC dc = BeginPaint(hwnd, &ps);
-    SYSTEMTIME st;
-    WCHAR tm[8];
+    HDC screen = BeginPaint(hwnd, &ps), dc;
     HWND fg = GetForegroundWindow();
     int i;
-    if (!dc) return;
+    if (!screen) return;
     GetClientRect(hwnd, &c);
+    dc = ShzBackBegin(&back, screen, c.right, c.bottom);
     ShzFillGradientV(dc, &c, TC(TH()->taskbar_bg_top), TC(TH()->taskbar_bg_bottom));
-    r = c; r.bottom = r.top + (c.bottom - c.top) / 2;           /* upper "gloss" band: opaque overlay stripe (no alpha/blur) */
-    ShzFillGradientV(dc, &r, TC(TH()->taskbar_gloss_top), TC(TH()->taskbar_gloss_bottom));
+    r = c; r.bottom = r.top + 1;                                  /* hairline that separates bar and desktop */
+    ShzFill(dc, &r, TC(TH()->taskbar_gloss_top));
 
     TrayGeometry(&c, &g);
-    PaintButton(dc, g.start, ShzStr(IDS_START), g_shell.start_open, FALSE, g_hover == -1, SHZ_ICON_DROP);
+    /* start button */
+    PaintPill(dc, &g.start, g_shell.start_open ? 52 : g_hover == HIT_START ? 38 : 24);
+    icon = g.start; icon.left += ShzPx(12); icon.top += (g.start.bottom - g.start.top - ShzPx(24)) / 2;
+    icon.right = icon.left + ShzPx(24); icon.bottom = icon.top + ShzPx(24);
+    ShzDrawIcon(dc, &icon, SHZ_ICON_DROP, TC(TH()->border_focus));
+    r = g.start; r.left = icon.right + ShzPx(8);
+    SetTextColor(dc, TC(TH()->taskbar_text));
+    ShzDrawText(dc, ShzStr(IDS_START), &r, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+
     g_hover_hidden = g.lay.hidden;
     for (i = 0; i < g.lay.per_line && i < g.task_count && i < SHZ_MAX_TASKS; ++i) {
         TaskRect(&g, i, &r);
-        PaintButton(dc, r, g_shell.tasks[i].title[0] ? g_shell.tasks[i].title : L"-",
-                    FALSE, g.task_handles[i] == fg, g_hover == i, SHZ_ICON_DOCUMENT);
+        PaintTask(dc, r, g_shell.tasks[i].title[0] ? g_shell.tasks[i].title : L"-",
+                  ShzIconForWindow(g.task_handles[i]), g.task_handles[i] == fg, g_hover == i,
+                  IsIconic(g.task_handles[i]));
     }
     if (g.lay.hidden > 0) {                             /* visible "+N": buttons that do not fit are not drawn */
         WCHAR n[24] = L"+";
@@ -182,11 +262,15 @@ static void OnPaint(HWND hwnd)
         SetTextColor(dc, TC(TH()->taskbar_warn_text));
         ShzDrawText(dc, g_shell.status, &g.status, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS | DT_NOPREFIX);
     }
-
-    GetLocalTime(&st);
-    ShzFormatTime(&st, tm);
+    PaintPill(dc, &g.ime, g_hover == HIT_IME ? 36 : 16);
     SetTextColor(dc, TC(TH()->taskbar_text));
-    ShzDrawText(dc, tm, &g.clock, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+    ShzDrawText(dc, Hangul() ? L"\uD55C" : L"A", &g.ime, DT_SINGLELINE | DT_VCENTER | DT_CENTER);   /* 한 / A */
+
+    PaintClock(dc, &g.clock);
+    r = g.peek; r.right = r.left + 1; r.top += ShzPx(8); r.bottom -= ShzPx(8);
+    ShzFill(dc, &r, Tone(70));
+    if (g_hover == HIT_PEEK) { r = g.peek; r.left += 2; ShzFill(dc, &r, Tone(60)); }
+    ShzBackEnd(&back);
     if (EndPaint(hwnd, &ps)) {
         g_painted_geometry = g; g_painted_width = c.right; g_painted_height = c.bottom; g_geometry_valid = TRUE;
         static unsigned last_gen; static int have_last;   /* suppress identical idle repaints (clock ticks) */
@@ -197,27 +281,67 @@ static void OnPaint(HWND hwnd)
 
 static void OnClick(HWND hwnd, int x, int y)
 {
-    RECT c; TRAYGEOM g; POINT pt; int hit;
+    RECT c, wr; TRAYGEOM g; POINT pt; int hit;
     pt.x = x; pt.y = y;
     GetClientRect(hwnd, &c);
     TrayInputGeometry(&c, &g);
     hit = TrayHit(&g, pt);
-    if (hit == -1) {
+    ShzPopupClose();
+    if (hit != HIT_CLOCK) ShzCalendarClose();
+    if (hit == HIT_START) {
         /* A click that dismissed the menu by deactivating it must not reopen it at once (ReactOS tracks the
          * same race around the start button, traywnd.cpp ~lines 1950-1975). */
         if (!(g_shell.start_open == FALSE && GetTickCount() - g_shell.start_closed_tick < 250))
             ShzStartMenuToggle();
-    } else if (hit >= 0 && hit < g.task_count && IsWindow(g.task_handles[hit])) {
+        return;
+    }
+    ShzStartMenuClose();
+    if (hit == HIT_CLOCK) {
+        if (GetWindowRect(hwnd, &wr)) ShzCalendarToggle(wr.left + g.peek.right - ShzPx(6), wr.top - ShzPx(6));
+    } else if (hit == HIT_IME) ToggleLanguage();
+    else if (hit == HIT_PEEK) ShzShowDesktop();
+    else if (hit >= 0 && hit < g.task_count && IsWindow(g.task_handles[hit])) {
         ShzTaskActivate(g.task_handles[hit]); ShzTasksRefresh(); ShzTaskbarInvalidate();
     }
+}
+
+enum { TB_DESKTOP = 1, TB_FILES, TB_SEARCH, TB_SETTINGS };
+
+static void BarMenuDone(int id, LPARAM context)
+{
+    (void)context;
+    if (id == TB_DESKTOP) ShzShowDesktop();
+    else if (id == TB_FILES) ShzCommandInvoke(SHZ_CMD_FILES);
+    else if (id == TB_SEARCH) ShzCommandInvoke(SHZ_CMD_SEARCH);
+    else if (id == TB_SETTINGS) ShzCommandInvoke(SHZ_CMD_SETTINGS);
+}
+
+static void OnContext(HWND hwnd, int x, int y)
+{
+    static const SHZ_POPUP_ITEM bar[] = {
+        { TB_DESKTOP, L"\uBC14\uD0D5 \uD654\uBA74 \uBCF4\uAE30", SHZ_ICON_COMPUTER, FALSE },   /* 바탕 화면 보기 */
+        { TB_FILES, L"\uD30C\uC77C \uD0D0\uC0C9\uAE30", SHZ_ICON_FOLDER, FALSE },              /* 파일 탐색기 */
+        { TB_SEARCH, L"\uAC80\uC0C9", SHZ_ICON_SEARCH, FALSE },                                /* 검색 */
+        { 0, NULL, -1, FALSE },
+        { TB_SETTINGS, L"\uC124\uC815", SHZ_ICON_SETTINGS, FALSE },                            /* 설정 */
+    };
+    RECT c; TRAYGEOM g; POINT pt = { x, y }, screen = { x, y }; int hit;
+    GetClientRect(hwnd, &c); TrayInputGeometry(&c, &g);
+    hit = TrayHit(&g, pt);
+    ShzCalendarClose();
+    ClientToScreen(hwnd, &screen);
+    if (hit >= 0 && hit < g.task_count && IsWindow(g.task_handles[hit])) ShzWindowMenu(g.task_handles[hit], screen.x, screen.y);
+    else ShzPopupShow(bar, (int)(sizeof bar / sizeof bar[0]), screen.x, screen.y, BarMenuDone, 0);
 }
 
 static void OnHover(HWND hwnd, int x, int y)
 {
     RECT c; TRAYGEOM g; POINT pt = { x, y }; int hover;
+    TRACKMOUSEEVENT leave = { sizeof leave, TME_LEAVE, hwnd, 0 };
     GetClientRect(hwnd, &c); TrayInputGeometry(&c, &g);
     hover = TrayHit(&g, pt);
     if (hover != g_hover) { g_hover = hover; InvalidateRect(hwnd, NULL, FALSE); }
+    TrackMouseEvent(&leave);
 }
 
 static LRESULT CALLBACK TrayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -226,7 +350,14 @@ static LRESULT CALLBACK TrayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_PAINT: OnPaint(hwnd); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_MOUSEMOVE: OnHover(hwnd, (short)LOWORD(lp), (short)HIWORD(lp)); return 0;
-    case WM_LBUTTONDOWN: OnClick(hwnd, (short)LOWORD(lp), (short)HIWORD(lp)); return 0;
+    case WM_MOUSELEAVE: g_hover = HIT_NONE; InvalidateRect(hwnd, NULL, FALSE); return 0;
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: OnClick(hwnd, (short)LOWORD(lp), (short)HIWORD(lp)); return 0;
+    case WM_RBUTTONUP: OnContext(hwnd, (short)LOWORD(lp), (short)HIWORD(lp)); return 0;
+    case WM_MBUTTONUP: {                                   /* middle click closes that window */
+        RECT c; TRAYGEOM g; POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) }; int hit;
+        GetClientRect(hwnd, &c); TrayInputGeometry(&c, &g); hit = TrayHit(&g, pt);
+        if (hit >= 0 && hit < g.task_count && IsWindow(g.task_handles[hit])) PostMessageW(g.task_handles[hit], WM_CLOSE, 0, 0);
+        return 0; }
     case WM_TIMER:
         if (wp == SHZ_TIMER_TASKS) ShzTasksRefresh();
         InvalidateRect(hwnd, NULL, FALSE);
@@ -238,6 +369,7 @@ static LRESULT CALLBACK TrayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_DESTROY:
         KillTimer(hwnd, SHZ_TIMER_CLOCK);
         KillTimer(hwnd, SHZ_TIMER_TASKS);
+        if (g_ime) { CloseHandle(g_ime); g_ime = NULL; }
         if (g_shell.tray == hwnd) g_shell.tray = NULL;      /* no dangling handle for ShzSetStatus/cleanup */
         if (g_workarea_changed)
             SystemParametersInfoW(SPI_SETWORKAREA, 0, &g_old_workarea, SPIF_SENDCHANGE);
@@ -299,6 +431,7 @@ BOOL ShzTaskbarCreate(void)
         return FALSE;       /* tray window/work area are released by ShzShellCleanup() (main.c) after the message is shown */
     }
     g_shell.timers_ok = TRUE;
+    g_ime = CreateEventW(NULL, TRUE, FALSE, SHZ_IME_EVENT_NAME);   /* holds the mode while the shell runs */
     ShowWindow(g_shell.tray, SW_SHOWNOACTIVATE);
     UpdateWindow(g_shell.tray);
     return TRUE;

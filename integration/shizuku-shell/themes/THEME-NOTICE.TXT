@@ -3,6 +3,11 @@ Adapted external theme definition data: GNU GPL version 3.
 This notice applies to theme data; the native ShizukuOS shell/parser retains
 its own separate source license. The operating system is ShizukuOS.
 
+Modified 2026-12-25 by ShizukuOS: the Slade, Flute and Jade palettes and metrics
+were revised for the redesigned shell (Slade substantially replaced). The
+revised theme data stays under the same terms; the original adaptations are in
+the Git history. The correspondence hash below describes that original set.
+
 Selected actual upstream snapshots and CSS adaptation sources:
 Slade: B00merang-Project/Windows-7
   commit 943b5307b349d3526068be0fa32f7549ee37ab45

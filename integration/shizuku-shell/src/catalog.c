@@ -7,22 +7,31 @@
 #include "editor.h"
 #include "search.h"
 #include "fileops.h"
+#include "icons.h"
 
+#define SYS64 L"C:\\SHZ\\SYS64\\"
 static const SHZ_COMMAND_INFO commands[] = {
-    {SHZ_CMD_FILES, L"파일", L"files explorer 탐색기 폴더",L"files"},
-    {SHZ_CMD_DOCUMENTS, L"문서", L"documents 홈 저장 파일",L"documents"},
-    {SHZ_CMD_TEXT, L"텍스트 편집기", L"editor text notepad 메모 문서 새 파일",L"editor"},
-    {SHZ_CMD_SETTINGS, L"설정", L"settings personalization theme 테마 개인 설정",L"settings"},
-    {SHZ_CMD_SEARCH, L"검색", L"search find 검색 파일 창 앱",L"search"},
-    {SHZ_CMD_RUN, L"실행", L"run command 실행 명령",L"run"},
-    {SHZ_CMD_SAPPHIRE, L"Sapphire", L"image photo 그림 사진",L"sapphire"},
-    {SHZ_CMD_MUZIK, L"Muzik", L"music wav 음악 소리",L"muzik"},
-    {SHZ_CMD_GAMES, L"게임", L"games mines 지뢰 찾기",L"games"},
-    {SHZ_CMD_EXIT, L"세션 종료", L"exit logout 종료",L"exit"}
+    {SHZ_CMD_FILES, L"파일", L"files explorer 탐색기 폴더",L"files", NULL, SHZ_ICON_FOLDER},
+    {SHZ_CMD_DOCUMENTS, L"문서", L"documents 홈 저장 파일",L"documents", NULL, SHZ_ICON_DOCUMENT},
+    {SHZ_CMD_TEXT, L"텍스트 편집기", L"editor text notepad 메모 문서 새 파일",L"editor", NULL, SHZ_ICON_EDITOR},
+    {SHZ_CMD_SETTINGS, L"설정", L"settings personalization theme 테마 개인 설정",L"settings", NULL, SHZ_ICON_SETTINGS},
+    {SHZ_CMD_SEARCH, L"검색", L"search find 검색 파일 창 앱",L"search", NULL, SHZ_ICON_SEARCH},
+    {SHZ_CMD_RUN, L"실행", L"run command 실행 명령",L"run", NULL, SHZ_ICON_RUN},
+    {SHZ_CMD_SAPPHIRE, L"Sapphire 사진", L"sapphire image photo 그림 사진",L"sapphire", SYS64 L"SAPPHIRE.EXE", SHZ_ICON_IMAGE},
+    {SHZ_CMD_MUZIK, L"Muzik 음악", L"muzik music wav 음악 소리",L"muzik", SYS64 L"MUZIK.EXE", SHZ_ICON_MUSIC},
+    {SHZ_CMD_GAMES, L"지뢰 찾기", L"games mines 게임 지뢰 찾기",L"games", SYS64 L"GAMES.EXE", SHZ_ICON_GAME},
+    {SHZ_CMD_EXIT, L"세션 종료", L"exit logout 종료",L"exit", NULL, SHZ_ICON_POWER}
 };
 unsigned ShzCommandCount(void) { return sizeof commands/sizeof commands[0]; }
 const SHZ_COMMAND_INFO *ShzCommandAt(unsigned i)
 { return i<ShzCommandCount()?&commands[i]:NULL; }
+const SHZ_COMMAND_INFO *ShzCommandFind(SHZ_COMMAND id)
+{
+    for(unsigned i=0;i<ShzCommandCount();++i) if(commands[i].id==id) return &commands[i];
+    return NULL;
+}
+BOOL ShzCommandAvailable(const SHZ_COMMAND_INFO *c)
+{ return c && (!c->exe || GetFileAttributesW(c->exe)!=INVALID_FILE_ATTRIBUTES); }
 
 void ShzUserMessage(const WCHAR *text, DWORD error)
 {

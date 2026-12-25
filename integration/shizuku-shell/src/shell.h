@@ -94,6 +94,7 @@ void   ShzThemeShellReload(void);                   /* Settings only; re-read th
  * Honoured fmt bits: DT_SINGLELINE, DT_WORDBREAK (multi-line), DT_CENTER, DT_RIGHT, DT_VCENTER, DT_END_ELLIPSIS;
  * DT_NOPREFIX is always in effect ('&' is drawn literally); all other DT_* bits are ignored. Output is clipped to rc. */
 void   ShzDrawText(HDC dc, const WCHAR *s, RECT *rc, UINT fmt);
+void   ShzDrawTextPx(HDC dc, const WCHAR *s, RECT *rc, UINT fmt, int px);   /* explicit pixel size; 0 = theme size */
 void   ShzMarkPainted(BOOL tray);                              /* serial readiness markers, see ui.c */
 void   ShzMarkRegistered(void);
 BOOL   ShzMarkFontReady(void);        /* real font init; FALSE = fonts unavailable (shell must not run) */
@@ -125,6 +126,9 @@ BOOL ShzStartMenuRegister(void);
 void ShzStartMenuToggle(void);
 void ShzStartMenuClose(void);
 void ShzStartMenuRelayout(void);
+
+/* gfx-independent helper (ui.c): hide an activated flyout and hand activation back to the window that had it. */
+void ShzHideFlyout(HWND flyout, HWND previous);
 
 /* desktop.c */
 BOOL ShzDesktopCreate(void);
