@@ -8,16 +8,28 @@
 #include <plutovg.h>
 #include <stdint.h>
 
-#define AK_BG       0xF4F5F7u
-#define AK_SURFACE  0xFFFFFFu
-#define AK_TEXT     0x1D2430u
-#define AK_MUTED    0x6B7383u
-#define AK_LINE     0xDDE1E8u
-#define AK_ACCENT   0x2F6FEDu
-#define AK_ACCENT_D 0x2457C5u
-#define AK_HOVER    0xE9EEF9u
-#define AK_DANGER   0xD64545u
+/* The palette follows the desktop's appearance. ak_dark is refreshed on every paint (ak_canvas_size) from
+ * ShizukuOS user32; on another Windows the export is absent and the light palette stays. */
+static int ak_dark;
+static inline void ak_look(void)
+{
+    typedef DWORD (WINAPI *get_look)(void);
+    HMODULE u = GetModuleHandleW(L"user32.dll");
+    get_look get = u ? (get_look)(void *)GetProcAddress(u, "ShzGetDesktopAppearance") : NULL;
+    ak_dark = get && (get() & 1u /* SHZ_LOOK_DARK */);
+}
+
+#define AK_BG       (ak_dark ? 0x1E1E20u : 0xF4F5F7u)
+#define AK_SURFACE  (ak_dark ? 0x2A2A2Du : 0xFFFFFFu)
+#define AK_TEXT     (ak_dark ? 0xF2F2F4u : 0x1D2430u)
+#define AK_MUTED    (ak_dark ? 0xA1A1A8u : 0x6B7383u)
+#define AK_LINE     (ak_dark ? 0x45454Bu : 0xDDE1E8u)
+#define AK_ACCENT   (ak_dark ? 0x0A84FFu : 0x2F6FEDu)
+#define AK_ACCENT_D (ak_dark ? 0x409CFFu : 0x2457C5u)
+#define AK_HOVER    (ak_dark ? 0x36363Cu : 0xE9EEF9u)
+#define AK_DANGER   (ak_dark ? 0xE5534Bu : 0xD64545u)
 #define AK_OK       0x2E9E62u
+#define AK_ON_ACCENT 0xFFFFFFu                /* ink on accent and danger faces */
 
 /* ---------------------------------------------------------------- text */
 
@@ -99,6 +111,7 @@ static inline int ak_canvas_size(ak_canvas *c, int w, int h)
 {
     BITMAPINFO bi;
     void *bits = NULL;
+    ak_look();
     if (w < 1) w = 1;
     if (h < 1) h = 1;
     if (c->px && c->w == w && c->h == h) return 1;
@@ -206,10 +219,10 @@ static inline void ak_button_add(ak_canvas *c, ak_buttons *bs, int x, int y, int
     b = &bs->b[bs->n++];
     b->r.left = x; b->r.top = y; b->r.right = x + w; b->r.bottom = y + h;
     b->id = id; b->label = label; b->style = style;
-    if (style == 1) { face = AK_ACCENT; ink = AK_SURFACE; }
+    if (style == 1) { face = AK_ACCENT; ink = AK_ON_ACCENT; }
     if (style == 2) face = AK_BG;
     if (style == 3) { face = AK_HOVER; ink = AK_ACCENT_D; }
-    if (style == 4) { face = AK_DANGER; ink = AK_SURFACE; }
+    if (style == 4) { face = AK_DANGER; ink = AK_ON_ACCENT; }
     if (bs->hot == id && (style == 0 || style == 2)) face = AK_HOVER;
     if (bs->hot == id && style == 1) face = AK_ACCENT_D;
     if (bs->down == id && (style == 0 || style == 2)) face = AK_LINE;

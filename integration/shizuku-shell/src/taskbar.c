@@ -26,6 +26,7 @@
 #include "popup.h"
 #include "winctl.h"
 #include "calendar.h"
+#include "center.h"
 #include "catalog.h"
 #include "shz_ime.h"
 #include "dock.h"
@@ -334,6 +335,7 @@ static void OnContext(HWND hwnd, int x, int y)
     GetClientRect(hwnd, &c); TrayInputGeometry(&c, &g);
     hit = TrayHit(&g, pt);
     ShzCalendarClose();
+    ShzCenterClose();
     ClientToScreen(hwnd, &screen);
     if (hit >= 0 && hit < g.task_count && IsWindow(g.task_handles[hit])) ShzWindowMenu(g.task_handles[hit], screen.x, screen.y);
     else ShzPopupShow(bar, (int)(sizeof bar / sizeof bar[0]), screen.x, screen.y, BarMenuDone, 0);
@@ -453,7 +455,7 @@ BOOL ShzTaskbarCreate(void)
     g_tray_h = ShzPx(TH()->taskbar_height);
     if (g_tray_h < START_H + 4) g_tray_h = START_H + 4;
 
-    wc.cbSize = sizeof wc; wc.style = CS_DBLCLKS; wc.lpfnWndProc = TrayProc; wc.cbClsExtra = wc.cbWndExtra = 0;
+    wc.cbSize = sizeof wc; wc.style = CS_DBLCLKS | CS_DROPSHADOW; wc.lpfnWndProc = TrayProc; wc.cbClsExtra = wc.cbWndExtra = 0;
     wc.hInstance = g_shell.inst; wc.hIcon = NULL; wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
     wc.hbrBackground = NULL; wc.lpszMenuName = NULL; wc.lpszClassName = SHZ_CLASS_TRAY; wc.hIconSm = NULL;
     if (!RegisterClassExW(&wc)) { ShzSetStatus(IDS_ERR_CLASS, GetLastError()); return FALSE; }

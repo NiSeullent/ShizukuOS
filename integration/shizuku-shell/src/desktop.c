@@ -20,6 +20,7 @@
 #include "gfx.h"
 #include "popup.h"
 #include "calendar.h"
+#include "center.h"
 #include "catalog.h"
 #include "winctl.h"
 #include "dock.h"
@@ -195,6 +196,7 @@ static void DismissFlyouts(void)
     ShzStartMenuClose();
     ShzPopupClose();
     ShzCalendarClose();
+    ShzCenterClose();
 }
 
 static LRESULT CALLBACK DesktopProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)

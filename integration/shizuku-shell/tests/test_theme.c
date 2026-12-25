@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * Host control for src/theme.c (portable parser/state/capability part only). NOT a guest or Win32 execution test:
  * the native load/persist code (SHZ_THEME_NATIVE) is only compile/link checked by build.py.
- *   gcc -Wall -Wextra -Werror -I src tests/test_theme.c src/theme.c -o test_theme && ./test_theme themes
+ *   gcc -Wall -Wextra -Werror -I src -I ../../shizukudos/win64/include tests/test_theme.c src/theme.c -o test_theme && ./test_theme themes
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -266,6 +266,22 @@ int main(int argc, char **argv)
     { char small[8]; size_t w = ShzThemeMaskNames(0xFFFFFFFFu, small, sizeof small);
       CHECK(w < sizeof small && small[w] == 0 && strlen(small) == w);
       CHECK(ShzThemeMaskNames(1, NULL, 0) == 0); CHECK(ShzThemeMaskNames(1, small, 1) == 0 && small[0] == 0); }
+
+    /* dark variant: colours change, layout and behaviour keys do not, and text stays readable on its background */
+    { SHZ_THEME light, dark;
+      CHECK(ShzThemeParse(g_ini[0], g_len[0], &light, 0) == SHZ_TH_OK);
+      dark = light;
+      ShzThemeDarken(&dark);
+      CHECK(dark.background_surface == 0x1E1E20u && dark.background_surface_text == 0xF2F2F4u);
+      CHECK(dark.taskbar_style == light.taskbar_style && dark.taskbar_height == light.taskbar_height &&
+            dark.typography_size == light.typography_size && dark.files_row_height == light.files_row_height);
+      CHECK(dark.taskbar_bg_top != light.taskbar_bg_top && dark.menu_text != light.menu_text);
+      CHECK(dark.background_surface != dark.background_surface_text && dark.selection_top != dark.selection_text);
+      ShzThemeStateInit(&st);
+      ShzThemeSetDark(1);
+      CHECK(ShzThemeStateApply(&st, SHZ_THEME_SLADE, g_ini[0], g_len[0], &e) == SHZ_TH_OK && st.cur.background_surface == 0x1E1E20u);
+      ShzThemeSetDark(0);
+      CHECK(ShzThemeStateApply(&st, SHZ_THEME_SLADE, g_ini[0], g_len[0], &e) == SHZ_TH_OK && st.cur.background_surface == light.background_surface); }
 
     printf("test_theme: %d checks passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

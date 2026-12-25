@@ -79,7 +79,8 @@ def run_control(out):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     exe = out / "test_theme"
-    cc = subprocess.run(["gcc", "-Wall", "-Wextra", "-Werror", "-I", str(HERE / "src"), str(HERE / "tests" / "test_theme.c"),
+    cc = subprocess.run(["gcc", "-Wall", "-Wextra", "-Werror", "-I", str(HERE / "src"),
+                         "-I", str(HERE.parents[1] / "shizukudos" / "win64" / "include"), str(HERE / "tests" / "test_theme.c"),
                          str(HERE / "src" / "theme.c"), "-o", str(exe)], capture_output=True, text=True, timeout=60)
     log = "compile rc=%d\n%s%s" % (cc.returncode, cc.stdout, cc.stderr)
     rc = cc.returncode

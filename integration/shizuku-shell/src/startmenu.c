@@ -19,6 +19,7 @@
 #include "gfx.h"
 #include "popup.h"
 #include "calendar.h"
+#include "center.h"
 #include "shz_text_diag.h"
 
 typedef enum { K_HEADER, K_COMMAND, K_FIND, K_LINE, K_EXIT } KIND;
@@ -409,6 +410,7 @@ void ShzStartMenuToggle(void)
     if (g_shell.start_open) { ShzStartMenuClose(); return; }
     ShzPopupClose();
     ShzCalendarClose();
+    ShzCenterClose();
     g_qlen = 0; g_query[0] = 0; g_scroll = 0;
     BuildRows();
     SelectFirst();
