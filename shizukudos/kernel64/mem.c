@@ -168,18 +168,23 @@ static uint64_t *walk(uint64_t pml4, uint64_t va, int create, uint64_t user)
     int level;
     for (level = 3; level > 0; --level) {
         const unsigned idx = (va >> (12 + 9 * level)) & 511;
-        if (!(t[idx] & PT_P)) {
+        uint64_t e = __atomic_load_n(&t[idx], __ATOMIC_ACQUIRE);
+        if (!(e & PT_P)) {
             uint64_t pa;
             if (!create)
                 return 0;
             pa = pmm_alloc();
             if (!pa)
                 return 0;
-            t[idx] = pa | PT_P | PT_W | (user ? PT_U : 0);
-        } else if (user && !(t[idx] & PT_U)) {
-            t[idx] |= PT_U;
+            const uint64_t table = pa | PT_P | PT_W | (user ? PT_U : 0);
+            if (__atomic_compare_exchange_n(&t[idx], &e, table, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                e = table;
+            else
+                pmm_free(pa);                   /* another CPU installed this table first; use theirs */
         }
-        t = table_at(t[idx] & 0x000ffffffffff000ull);
+        if (user && !(e & PT_U))
+            e = __atomic_or_fetch(&t[idx], PT_U, __ATOMIC_ACQ_REL);
+        t = table_at(e & 0x000ffffffffff000ull);
     }
     return &t[(va >> 12) & 511];
 }

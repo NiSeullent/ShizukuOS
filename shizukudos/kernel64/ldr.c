@@ -696,14 +696,14 @@ int ldr_image_fault(process_t *p, vad_t *v, uint64_t addr)
     }
     /* The reads may have blocked (volume mutex): another thread of the process may have faulted the page in, or changed
      * or freed the range (the descriptor array can even have been reallocated), so look the descriptor up again. */
-    flags = irq_save();
+    const vad_guard_t g = vad_lock(p);
     v = vad_find(p, va);
     if (p->teardown || im->life.retired || !v || v->img != im || v->state != VAD_COMMITTED) {
         pmm_free(pa); result = STATUS_ACCESS_VIOLATION;
     } else if (vm_lookup(p->pml4, va, 0)) pmm_free(pa);
     else if (vm_map(p->pml4, va, pa, prot_to_ptflags(v->prot))) { pmm_free(pa); result = STATUS_NO_MEMORY; }
     else { ++im->pages_in; im->bytes_read += n; }
-    irq_restore(flags);
+    vad_unlock(p, g);
 done:
     flags = irq_save();
     { int release = shz_ldr_image_release(&im->life);

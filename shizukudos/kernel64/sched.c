@@ -46,6 +46,10 @@ static struct { thread_t *thread; uint64_t loops,seen,completed_count,completed_
 static kmutex_t smp_test_mutex;
 static ksem_t smp_test_sem;
 static volatile uint64_t smp_test_mutex_count,smp_test_sem_count;
+/* Address space lock admission, smp_vm_test.c. Weak so that host builds of the scheduler need no memory manager. */
+void __attribute__((weak)) smp_vm_test_prepare(void) {}
+void __attribute__((weak)) smp_vm_test_step(unsigned slot) { (void)slot; }
+int __attribute__((weak)) smp_vm_test_finish(void) { return 0; }
 static void smp_test_locked_increment(void)
 {
     mutex_lock(&smp_test_mutex);
@@ -996,7 +1000,7 @@ static void ap_cohort_worker(void *arg)
         seen|=1ull<<owner;
         __atomic_store_n(&ap_cohort_work[cpu][which].seen,seen,__ATOMIC_RELEASE);
         for(unsigned i=0;i<2048;i++) { hash=(hash<<5)|(hash>>27);hash^=0x9e3779b9u;hash+=(uint32_t)loops++; }
-        if(!(loops%(2048*4))) { smp_test_locked_increment();++locked_ops; }
+        if(!(loops%(2048*4))) { smp_test_locked_increment();++locked_ops;smp_vm_test_step(slot); }
     }
     ap_cohort_work[cpu][which].locked_ops=locked_ops;
     ap_cohort_work[cpu][which].hash=hash;
@@ -1149,6 +1153,7 @@ int sched_ap_cohort_finish(void)
         if(ticks_now()>=deadline || ++spins>=100000000u) return -1;
         cohort_poll_wait();
     }
+    smp_vm_test_prepare();
     mutex_init(&smp_test_mutex);sem_init(&smp_test_sem,1);
     smp_test_mutex_count=smp_test_sem_count=0;
     uint64_t bsp_ops=0;
@@ -1183,6 +1188,7 @@ int sched_ap_cohort_finish(void)
         if(done==(count-1)*2 && acks==count-1) break;
         if(ticks_now()>=deadline || ++spins>=100000000u) return -1;
         smp_test_locked_increment();++bsp_ops;
+        smp_vm_test_step(0);
         cohort_poll_wait();
     }
     int bad=count>2 && !migrated;
@@ -1201,6 +1207,7 @@ int sched_ap_cohort_finish(void)
     for(unsigned cpu=1;cpu<count;cpu++) for(unsigned i=0;i<2;i++) total+=ap_cohort_work[cpu][i].locked_ops;
     const int idle_locks=!smp_test_mutex.locked && !smp_test_mutex.waiters && smp_test_sem.count==1 && !smp_test_sem.waiters;
     bad|=total<=bsp_ops || smp_test_mutex_count!=total || smp_test_sem_count!=total || !idle_locks;
+    bad|=smp_vm_test_finish()!=0;
     kprintf("SMP-DISPATCH sync: ops=%llu mutex=%llu semaphore=%llu bsp=%llu idle=%u\n",total,smp_test_mutex_count,smp_test_sem_count,bsp_ops,(unsigned)idle_locks);
     __atomic_store_n(&ap_cohort_stop,1,__ATOMIC_RELEASE);
     for(unsigned cpu=1;cpu<count;cpu++) if(shz_smp_send_ipi(cpu,SHZ_SMP_VEC_RESCHEDULE)) return -1;

@@ -39,6 +39,9 @@ static int k_rdrand64(uint64_t *v) { *v = 0; return 1; }
 /* Actual loader descriptors, constants and selected function declarations. */
 #include "ldr_empty_types.inc"
 
+vad_guard_t vad_lock(process_t *p) { (void)p; return (vad_guard_t){host_irq_save(), 0}; }   /* counted like irq_save */
+void vad_unlock(process_t *p, vad_guard_t g) { (void)p; host_irq_restore(g.flags); }
+
 enum { HOST_PAGES = 32, HOST_VADS = 32 };
 static struct { uint64_t va, pa; } pages[HOST_PAGES];
 static unsigned npages;

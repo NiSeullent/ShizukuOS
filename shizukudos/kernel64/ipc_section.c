@@ -358,10 +358,12 @@ static void view_detach(process_t *p, view_t *v)
     cow_page_t *c, *n;
     for (pp = &ip->views; *pp; pp = &(*pp)->next)
         if (*pp == v) { *pp = v->next; break; }
+    const vad_guard_t g = vad_lock(p);          /* a copy on another CPU must not be inside a page being freed */
     if (!p->teardown || p->pml4 != kernel_pml4())
         for (va = v->base; va < v->base + v->size; va += PAGE_SIZE) vm_unmap(p->pml4, va, 0);
     for (c = v->cow; c; c = n) { n = c->next; pmm_free(c->pa); kfree(c); }
     v->cow = 0;
+    vad_unlock(p, g);
     --ipc_stat_views;
 }
 
