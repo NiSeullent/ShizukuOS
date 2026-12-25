@@ -391,15 +391,11 @@ int hcall_vmcall(domain_t *d)
         r[GPR_RBX] = ns;
         r[GPR_RCX] = ns >> 32;   /* Same sample's high word for protected-mode guests. */
         break;
-<<<<<<< main
+    }
     case SHZ_HC_CLOCK_SPLIT:
         status = shz_clock_split(r[GPR_RBX], r[GPR_RCX], clock_sample, 0,
                                  &r[GPR_RBX], &r[GPR_RCX]);
         break;
-||||||| base
-=======
-    }
->>>>>>> pub
     case SHZ_HC_SET_DOORBELL_VECTOR:
         if (r[GPR_RBX] < 32 || r[GPR_RBX] > 255) status = SHZ_E_INVALID;
         else d->doorbell_vector = (uint8_t)r[GPR_RBX];
@@ -430,7 +426,6 @@ int hcall_vmcall(domain_t *d)
         r[GPR_RCX] = d->chan[c].peer;
         break;
     }
-<<<<<<< main
     case SHZ_HC_CHANNEL_ATTEST: {
         uint64_t bits = 0;
         /* The Win98 domain is a 32-bit guest: only EBX/ECX/EDX are its arguments; stale upper halves never count. */
@@ -452,14 +447,6 @@ int hcall_vmcall(domain_t *d)
         r[GPR_RBX]=status==SHZ_OK?word:0;r[GPR_RCX]=status==SHZ_OK?40:0;
         break;
     }
-||||||| base
-=======
-    case SHZ_HC_NATIVE_GOP_EPOCH: {
-        uint32_t word=0;
-        status=win98_native_gop_epoch_word(d,r[GPR_RBX],r[GPR_RCX],&word);
-        r[GPR_RBX]=status==SHZ_OK?word:0;r[GPR_RCX]=status==SHZ_OK?40:0;
-        break;
-    }
     case SHZ_HC_DRIVER_REPORT: {
         /* Kernel64-only, RAM-only (never a shared IPC window), copied once
          * into Supervisor memory before any validation. */
@@ -475,7 +462,6 @@ int hcall_vmcall(domain_t *d)
         r[GPR_RBX] = (uint64_t)status;
         break;
     }
->>>>>>> pub
     case SHZ_HC_WALLTIME: {
         /* RTC registers are BCD (or binary, per register B bit 2); convert the platform clock. */
         const uint8_t regb = dev_cmos_read(0x0b), bin = (regb >> 2) & 1;
