@@ -5,7 +5,7 @@
  * (tests/run_k64_storage.py; one card per controller).
  *
  * Host bring-up: software reset (all), capabilities (base clock, voltages, ADMA2/SDMA, version), bus power at the
- * highest supported voltage, SD clock at <= 400 kHz for identification, every normal/error status enabled (signals off:
+ * highest supported voltage (with the card's off and ramp-up times), SD clock at <= 400 kHz for identification, every normal/error status enabled (signals off:
  * completion is polled, see below), data timeout at its maximum.
  *
  * Card identification (Physical Layer Simplified Spec 2.00 / JEDEC eMMC 4.x):
@@ -25,12 +25,14 @@
  * port. BLK_CTL_XFER_MODE forces PIO to test both. After every data command the R1 card status error bits are checked.
  *
  * Errors: a controller error status (command timeout/CRC/end-bit/index, data timeout/CRC/end-bit, Auto CMD12, ADMA)
- * or an R1 error bit fails the command; the driver then resets the CMD/DAT lines, sends CMD12 when a multi-block
+ * or an R1 error bit fails the command; a write succeeds only when CMD13 then reports the card done and error free; the driver then resets the CMD/DAT lines, sends CMD12 when a multi-block
  * transfer was open, reads the card state with CMD13 and retries the transfer once. Transfers have a deadline of
  * timeout_ms (default 2000 ms + 1 ms per 64 KiB). BLK_CTL_ERROR_TEST issues a read beyond the card's end on purpose.
  * Completion is polled (yielding to other threads when the scheduler runs): QEMU completes a command inside the
  * register write and an ADMA2 table in steps of 5 descriptors 100 ns apart, so an interrupt would only add latency;
  * the interrupt signal enables stay 0 and no INTx line is claimed.
+ * A controller whose slot type is "embedded" (soldered eMMC) need not wire card-detect or write-protect, and an MMC
+ * device has no write-protect switch: neither pin is consulted for them.
  * Limits: one slot per controller, no UHS-I/HS200 tuning, no CMD23, no SDIO, no card-detect hot plug (a card removed
  * while mounted fails its I/O), no eMMC boot/RPMB partitions.
  */
@@ -81,7 +83,7 @@ typedef struct {
     volatile uint8_t *r;
     uint32_t caps, caps_hi, base_khz, clock_khz;
     uint16_t version;                                   /* spec version field of the host controller version register */
-    int adma, force_pio, kind, block_addr, bus4;
+    int adma, force_pio, kind, block_addr, bus4, embedded;
     uint32_t rca, ocr, cid[4], csd[4], scr_hi;
     uint32_t timeout_ms;
     uint32_t *desc;                                     /* ADMA2 descriptor table (one page) */
@@ -130,6 +132,12 @@ static inline uint64_t now_us(void) { return mock_now_us(); }
 static void relax(void) { mock_relax(); }
 #endif
 
+static void delay_us(uint32_t us)
+{
+    const uint64_t t0 = now_us();
+    while (now_us() - t0 < us) relax();
+}
+
 static int wait_clear(sd_host_t *h, unsigned reg, uint32_t mask, uint32_t ms)
 {
     const uint64_t t0 = now_us();
@@ -175,6 +183,7 @@ static int set_clock(sd_host_t *h, uint32_t khz)
     }
     wr16(h, R_CLKCTL, (uint16_t)(v | 4));               /* SD clock enable */
     h->clock_khz = h->base_khz / div;
+    delay_us(1000);                                     /* at least 74 clocks before the first command */
     return SD_OK;
 }
 
@@ -436,11 +445,20 @@ static int sd_write(blk_dev_t *d, uint64_t lba, unsigned count, const void *buf)
     mutex_lock(&h->lock);
     rc = rw(h, 1, lba, count, (void *)buf);
     if (rc == SD_OK) {                                  /* programming finished: CMD13 until ready-for-data again */
+        /* Some cards report OUT_OF_RANGE after a multiple-block write that ends on their last block. */
+        const uint32_t errors = lba + count == d->sectors ? R1_ERRORS & ~(1u << 31) : R1_ERRORS;
         uint32_t st = 0;
         const uint64_t t0 = now_us();
-        while (card_status(h, &st) == SD_OK && (R1_STATE(st) == 7 || !(st & (1u << 8)))) {   /* prg / not ready */
+        for (;;) {
+            if ((rc = card_status(h, &st)) != SD_OK) break;
+            if (st & errors) { rc = SD_ECARD; break; }
+            if (R1_STATE(st) != 7 && (st & (1u << 8))) break;                   /* not prg, ready for data */
             if (now_us() - t0 > (uint64_t)h->timeout_ms * 1000u) { rc = SD_ETIMEDOUT; break; }
             relax();
+        }
+        if (rc != SD_OK) {
+            kprintf("K64 sdhci%u: write lba %llu x%u not confirmed by the card (%d, status %x)\n", h->idx, lba, count, rc, st);
+            ++h->errors;
         }
     }
     mutex_unlock(&h->lock);
@@ -587,10 +605,19 @@ static int host_init(sd_host_t *h)
     if (!h->base_khz) h->base_khz = 50000;              /* "get the base clock another way": assume 50 MHz */
     h->adma = (h->caps >> 19) & 1;
     h->timeout_ms = 2000;
-    if (!(rd32(h, R_PRNSTS) & PS_CARD_IN)) { kprintf("K64 sdhci%u: no card in the slot\n", h->idx); return -1; }
+    h->embedded = ((h->caps >> 30) & 3) == 1;           /* slot type */
+    if (!h->embedded) {
+        const uint64_t t0 = now_us();                   /* card detect is debounced */
+        while (!(rd32(h, R_PRNSTS) & PS_CARD_IN)) {
+            if (now_us() - t0 > 100000) { kprintf("K64 sdhci%u: no card in the slot\n", h->idx); return -1; }
+            relax();
+        }
+    }
     volt = (h->caps & (1u << 24)) ? 0x0e : (h->caps & (1u << 25)) ? 0x0c : 0x0a;   /* 3.3 V, 3.0 V, 1.8 V */
+    delay_us(10000);                                    /* the reset cut bus power: let the card see it go */
     wr8(h, R_PWRCTL, (uint8_t)volt);
     wr8(h, R_PWRCTL, (uint8_t)(volt | 1));
+    delay_us(10000);                                    /* voltage ramp */
     wr16(h, R_NORINTEN, 0x01ff & ~0x0100);              /* every status except card interrupt */
     wr16(h, R_ERRINTEN, 0x03ff);
     wr16(h, R_NORSIGEN, 0);                             /* completion is polled (see header) */
@@ -629,7 +656,10 @@ static int host_setup(sd_host_t *h)
     h->dev.name[n++] = 'm'; h->dev.name[n++] = 'm'; h->dev.name[n++] = 'c'; h->dev.name[n++] = 'b'; h->dev.name[n++] = 'l';
     h->dev.name[n++] = 'k'; h->dev.name[n++] = (char)('0' + h->idx); h->dev.name[n] = 0;
     h->dev.sector_size = 512;
-    h->dev.flags = BLK_F_REMOVABLE | ((rd32(h, R_PRNSTS) & PS_WP) ? 0 : BLK_F_READONLY);
+    if (!h->embedded && h->kind != KIND_MMC)            /* a card in a slot, with a write-protect tab */
+        h->dev.flags = BLK_F_REMOVABLE | ((rd32(h, R_PRNSTS) & PS_WP) ? 0 : BLK_F_READONLY);
+    else
+        h->dev.flags = h->embedded ? 0 : BLK_F_REMOVABLE;
     h->dev.read = sd_read;
     h->dev.write = (h->dev.flags & BLK_F_READONLY) ? 0 : sd_write;
     h->dev.flush = sd_flush;
@@ -664,38 +694,39 @@ static int host_setup(sd_host_t *h)
 #ifndef SDHCI_HOST_TEST
 int sdhci_blk_init(void)
 {
-    pci_dev_t all[32];
-    const unsigned n = pci_enumerate(all, 32);
-    unsigned i;
+    pci_dev_t pd;
+    unsigned cursor = 0;
     int registered = 0;
-    for (i = 0; i < n && nhosts < SD_MAX_HOSTS; ++i) {
+    while (nhosts < SD_MAX_HOSTS && !pci_next(&cursor, &pd)) {
         sd_host_t *h;
         uint64_t bar, size;
         int is_io;
-        if (all[i].class_code != 8 || all[i].subclass != 5) continue;
+        if (pd.class_code != 8 || pd.subclass != 5) continue;
         h = &hosts[nhosts];
         memset(h, 0, sizeof *h);
         h->idx = nhosts;
-        h->pci = all[i];
-        bar = pci_bar(&all[i], 0, &size, &is_io);
+        h->pci = pd;
+        bar = pci_bar(&pd, 0, &size, &is_io);
         if (!bar || is_io || size < 0x100) { kprintf("K64 sdhci%u: BAR0 unusable\n", h->idx); continue; }
-        pci_enable(&all[i], 0, 1, 1);
-        pci_intx_disable(&all[i], 1);                   /* polled: keep the shared legacy line quiet */
+        pci_enable(&pd, 0, 1, 1);
+        pci_intx_disable(&pd, 1);                   /* polled: keep the shared legacy line quiet */
         h->r = mmio_map(bar, 0x100);
         if (!h->r) continue;
         ++nhosts;
         if (host_setup(h)) { kprintf("K64 sdhci%u: no usable card\n", h->idx); continue; }
-        pci_claim(&all[i], "sdhci (SD/eMMC)");
+        pci_claim(&pd, "sdhci (SD/eMMC)");
         if (!blk_register(&h->dev)) ++registered;
     }
-    if (!nhosts) kprintf("K64 sdhci: no SD host controller (class 0805) on PCI bus 0\n");
+    if (!nhosts) kprintf("K64 sdhci: no SD host controller (class 0805)\n");
     return registered;
 }
 #else
 /* host test entry: one controller at `regs` */
 int sdhci_host_test_probe(void *regs, blk_dev_t **out)
 {
-    sd_host_t *h = &hosts[nhosts];
+    sd_host_t *h;
+    if (nhosts == SD_MAX_HOSTS) nhosts = 0;             /* the test probes more cards than there are slots */
+    h = &hosts[nhosts];
     memset(h, 0, sizeof *h);
     h->idx = nhosts;
     h->r = regs;

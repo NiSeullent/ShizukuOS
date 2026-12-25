@@ -8,7 +8,7 @@
 static unsigned assertions;
 #define CHECK(x) do { ++assertions; if (!(x)) { fprintf(stderr,"line %u: %s\n",(unsigned)__LINE__,#x); exit(1); } } while(0)
 enum { P=0x100, CLB=0, CLBU=4, FB=8, FBU=12, PIS=16, PIE=20, CMD=24,
-       TFD=32, SIG=36, SSTS=40, SERR=48, SACT=52, CI=56 };
+       TFD=32, SIG=36, SSTS=40, SCTL=44, SERR=48, SACT=52, CI=56 };
 struct model {
     uint32_t regs[0x1100/4];
     uint8_t identify[512];
@@ -19,6 +19,9 @@ struct model {
     unsigned pending,never_complete,late_error,short_transfer,unplug,stop_stuck;
     unsigned freeze_time,reverse_time,allocation_bad,bohc_stuck;
     unsigned cpu_sync,device_sync,opcode,count,completion_delay,sact_on_completion;
+    unsigned relax_us;          /* microseconds per relax(); 0: 1000 */
+    /* link states firmware may leave behind (selected port) */
+    unsigned need_spinup,slumbering,no_phy,need_comreset,comresets,in_reset;
     uint32_t selected_base;
     uint32_t cold_signature,delivered_signature;
     /* media written through WRITE DMA EXT (reads of these LBAs return the stored bytes) */
@@ -133,10 +136,24 @@ static int write32(void *opaque,uint32_t offset,uint32_t value)
         if((value&1u) && base==m->selected_base)
             CHECK(m->regs[(base+SIG)/4]==0x101 && !(m->regs[(base+TFD)/4]&0x88u));
         if(!(value&16u))CHECK(!(m->regs[(base+CMD)/4]&0x8000u));
-        m->regs[offset/4]=value&~0xc000u;
+        m->regs[offset/4]=value&~0xf000c000u;          /* ICC reads back idle once accepted */
+        if(base==m->selected_base) {
+            if(m->need_spinup && (value&2u)) { m->need_spinup=0; m->regs[(base+SSTS)/4]=0x123; }
+            if(m->slumbering && (value>>28)==1u) { m->slumbering=0; m->regs[(base+SSTS)/4]=0x123; }
+        }
         if((value&1u) || (base==m->selected_base && m->stop_stuck))m->regs[offset/4]|=0x8000u;
         if(value&16u)m->regs[offset/4]|=0x4000u;
         if(base==m->selected_base && !(m->regs[offset/4]&0xc000u))m->pending=0;
+    } else if(offset==m->selected_base+SCTL) {
+        if((value&0xfu)==1u) {
+            CHECK(!(m->regs[(m->selected_base+CMD)/4]&0x8001u));  /* COMRESET only with the engine stopped */
+            m->in_reset=1; ++m->comresets; m->regs[(m->selected_base+SSTS)/4]=0;
+        } else if(m->in_reset) {
+            m->in_reset=0; m->no_phy=0; m->regs[(m->selected_base+SSTS)/4]=0x123;
+            if(m->need_comreset) { m->need_comreset=0; m->cold_signature=0;
+                m->regs[(m->selected_base+SIG)/4]=0x101; m->regs[(m->selected_base+TFD)/4]=0x50; }
+        }
+        m->regs[offset/4]=value;
     } else if(offset==m->selected_base+CI) {
         issue_command(m,value);m->regs[offset/4]|=value;
     } else if(offset==m->selected_base+PIS || offset==m->selected_base+SERR || offset==8) {
@@ -184,7 +201,7 @@ static uint64_t now(void *opaque)
     return m->clock_ticks_per_ms ? ahci_ticks_to_us(m->clock,m->clock_ticks_per_ms) : m->clock;
 }
 static void relax(void *opaque)
-{ struct model *m=opaque;if(!m->freeze_time)m->clock+=m->clock_ticks_per_ms?m->clock_ticks_per_ms:1000u; }
+{ struct model *m=opaque;if(!m->freeze_time)m->clock+=m->clock_ticks_per_ms?m->clock_ticks_per_ms:m->relax_us?m->relax_us:1000u; }
 static struct ahci_ops callbacks(struct model *m)
 {
     const struct ahci_ops ops={m,read32,write32,allocate,release,sync_dma,now,relax};return ops;
@@ -614,6 +631,92 @@ static void actual_identify_serial(void)
     memset(m.identify+20,0xff,20);CHECK(ahci_parse_identify(m.identify,&id)==AHCI_OK && !id.serial[0]);
     memset(m.identify+20,0,20);CHECK(ahci_parse_identify(m.identify,&id)==AHCI_OK && !id.serial[0]);
 }
+static void slow_completion(void)
+{
+    struct model m;struct ahci_device a={0};struct ahci_ops ops;struct ahci_config cfg=config_rw();
+    uint8_t output[512];
+    /* A command that needs far more polls than AHCI_POLL_LIMIT but well under its deadline, as a disk spinning up
+     * or flushing does on real hardware (a poll there is about a microsecond, not this model's usual millisecond). */
+    reset(&m);w16(m.identify+166,0x6400);ops=callbacks(&m);cfg.command_timeout_us=30000000;
+    CHECK(ahci_open(&a,&ops,&cfg)==0);
+    m.relax_us=1;m.completion_delay=AHCI_POLL_LIMIT+500000u;
+    CHECK(ahci_read_sector(&a,11,output,512)==AHCI_OK && output[3]==pattern(11,3));
+    m.completion_delay=AHCI_POLL_LIMIT*3u;
+    CHECK(ahci_flush(&a)==AHCI_OK && a.state==AHCI_READY);
+    CHECK(ahci_close(&a)==0);no_leaks(&m);
+}
+
+static void firmware_link_states(void)
+{
+    struct model m;struct ahci_device a;struct ahci_ops ops;struct ahci_config cfg=config();
+    uint8_t output[512];unsigned mode;
+    for(mode=0;mode<5;++mode) {
+        reset(&m);memset(&a,0,sizeof(a));ops=callbacks(&m);cfg.command_timeout_us=30000000;
+        if(mode==0) { m.need_spinup=1; m.regs[0]|=1u<<27; m.regs[(P+SSTS)/4]=0; }  /* staggered spin-up */
+        if(mode==1) { m.slumbering=1; m.regs[(P+SSTS)/4]=0x623; }                  /* link left in slumber */
+        if(mode==2) { m.no_phy=1; m.regs[(P+SSTS)/4]=0x001; }                      /* presence, no phy link */
+        if(mode==3) { m.need_comreset=1; m.cold_signature=1;                        /* signature FIS lost */
+                      m.regs[(P+SIG)/4]=UINT32_MAX; m.regs[(P+TFD)/4]=0x7f; }
+        CHECK(ahci_open(&a,&ops,&cfg)==AHCI_OK);
+        CHECK(m.comresets==(mode==2||mode==3?1u:0u));
+        CHECK((m.regs[(P+SCTL)/4]&0xf0fu)==0x300u);  /* no partial/slumber from now on */
+        CHECK(!a.last_wait_reason && ahci_read_sector(&a,5,output,512)==AHCI_OK && output[7]==pattern(5,7));
+        CHECK(ahci_close(&a)==0);no_leaks(&m);
+    }
+    /* an empty port costs one bounded wait and no reset */
+    reset(&m);memset(&a,0,sizeof(a));ops=callbacks(&m);cfg=config();m.regs[(P+SSTS)/4]=0;
+    CHECK(ahci_open(&a,&ops,&cfg)==AHCI_NO_DEVICE && !m.comresets && m.clock<1000000u && !a.last_wait_reason);
+    no_leaks(&m);
+}
+
+static void intel_raid_mode(void)
+{
+    uint8_t sector[512]={0};
+    CHECK(ahci_pci_kind(0x010601,0x1022,0)==AHCI_PCI_AHCI);
+    CHECK(ahci_pci_kind(0x010400,0x8086,0x0000f001)==AHCI_PCI_INTEL_RAID); /* BAR4 is an I/O BAR */
+    CHECK(ahci_pci_kind(0x010400,0x8086,0xa0000004)==AHCI_PCI_INTEL_VMD);  /* 64-bit BAR4 */
+    CHECK(ahci_pci_kind(0x010400,0x1000,0)==AHCI_PCI_OTHER);               /* another vendor's RAID HBA */
+    CHECK(ahci_pci_kind(0x010802,0x8086,0)==AHCI_PCI_OTHER);
+    CHECK(!ahci_is_imsm_anchor(sector));
+    memcpy(sector,"Intel Raid ISM Cfg Sig. 1.1.00",30);
+    CHECK(ahci_is_imsm_anchor(sector));
+    sector[23]='_';
+    CHECK(!ahci_is_imsm_anchor(sector));
+    {                                   /* the core accepts the RAID class code and no other 01/xx class */
+        struct model m;struct ahci_device d={0};struct ahci_ops ops;struct ahci_config cfg=config();
+        reset(&m);ops=callbacks(&m);cfg.pci_class=0x010400;
+        CHECK(ahci_open(&d,&ops,&cfg)==AHCI_OK && ahci_close(&d)==AHCI_OK);no_leaks(&m);
+        reset(&m);memset(&d,0,sizeof(d));ops=callbacks(&m);cfg.pci_class=0x010401;
+        CHECK(ahci_open(&d,&ops,&cfg)==AHCI_INVALID);
+    }
+}
+
+static void several_ports(void)
+{
+    struct model m;struct ahci_device a={0},b={0},scratch={0};struct ahci_ops ops;struct ahci_config cfg=config();
+    const uint32_t five=P+5u*0x80u,two=P+2u*0x80u;uint8_t output[512];uint32_t linked=0;
+    reset(&m);ops=callbacks(&m);m.regs[0]|=5;m.regs[12/4]=(1u<<0)|(1u<<2)|(1u<<5);
+    m.regs[(five+SSTS)/4]=0x123;m.regs[(five+SIG)/4]=0x101;m.regs[(five+TFD)/4]=0x50;
+    m.regs[(five+CMD)/4]=0xc011;m.regs[(two+PIE)/4]=UINT32_MAX;
+    CHECK(ahci_takeover(&scratch,&ops,&cfg,&linked)==AHCI_OK && linked==((1u<<0)|(1u<<5)));
+    CHECK(!(m.regs[(five+CMD)/4]&0xc011u) && !m.regs[(two+PIE)/4] && !m.allocations && !m.commands);
+    CHECK(scratch.state==AHCI_CLOSED && ahci_close(&scratch)==AHCI_OK);
+    /* Opening one port leaves another owner's running engine alone. */
+    m.regs[(five+CMD)/4]=0xc011;cfg.port=0;
+    CHECK(ahci_open_port(&a,&ops,&cfg)==AHCI_OK && a.port==0 && ahci_read_sector(&a,1,output,512)==0);
+    CHECK(m.regs[(five+CMD)/4]==0xc011u && ahci_close(&a)==0);no_leaks(&m);
+    m.regs[(five+CMD)/4]=0;m.selected_base=five;cfg.port=5;
+    CHECK(ahci_open_port(&b,&ops,&cfg)==AHCI_OK && b.port==5 && ahci_read_sector(&b,2,output,512)==0);
+    CHECK(output[9]==pattern(2,9) && ahci_close(&b)==0);no_leaks(&m);
+    cfg.port=2;CHECK(ahci_open_port(&a,&ops,&cfg)==AHCI_NO_DEVICE);no_leaks(&m);  /* implemented, empty */
+    cfg.port=3;CHECK(ahci_open_port(&a,&ops,&cfg)==AHCI_NO_DEVICE);no_leaks(&m);  /* not implemented */
+    cfg.port=AHCI_AUTO_PORT;CHECK(ahci_open_port(&a,&ops,&cfg)==AHCI_INVALID);
+    CHECK(ahci_takeover(&scratch,&ops,&cfg,NULL)==AHCI_INVALID);
+    reset(&m);memset(&a,0,sizeof(a));ops=callbacks(&m);cfg=config();cfg.port=0;
+    m.regs[(P+SIG)/4]=0xeb140101u;                                  /* an optical drive */
+    CHECK(ahci_open_port(&a,&ops,&cfg)==AHCI_UNSUPPORTED && !m.commands);no_leaks(&m);
+}
+
 int main(void)
 {
     actual_identify_serial();
@@ -623,6 +726,10 @@ int main(void)
     cold_signature_and_fbs();
     qemu_identify_contract();
     batch_commands_and_clock();batch_errors_and_callback_failures();
+    slow_completion();
+    firmware_link_states();
+    several_ports();
+    intel_raid_mode();
     printf("PASS: AHCI native core %u assertions; no model DMA freed while active\n",assertions);
     return 0;
 }

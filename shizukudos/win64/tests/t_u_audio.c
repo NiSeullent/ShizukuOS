@@ -110,7 +110,11 @@ int main(void)
     U_CHECK("PlaySound(NULL) cancels async sound", PlaySoundA(0, 0, 0));
     U_CHECK("waveOut device free after cancel", waveOutOpen(&wo, 0, &fmt, 0, 0, CALLBACK_NULL) == MMSYSERR_NOERROR && waveOutClose(wo) == MMSYSERR_NOERROR);
     U_CHECK("SND_ALIAS is FALSE (no alias table, no default beep)", !PlaySoundA("SystemAsterisk", 0, SND_ALIAS | SND_NODEFAULT | SND_SYNC));
-    U_CHECK("SND_LOOP is FALSE (unsupported)", !PlaySoundA((LPCSTR)wav, 0, SND_MEMORY | SND_ASYNC | SND_LOOP));
+    U_CHECK("SND_LOOP without SND_ASYNC is FALSE", !PlaySoundA((LPCSTR)wav, 0, SND_MEMORY | SND_LOOP));
+    U_CHECK("SND_LOOP|SND_ASYNC starts a looping sound", PlaySoundA((LPCSTR)wav, 0, SND_MEMORY | SND_ASYNC | SND_LOOP));
+    Sleep(800);                                                  /* longer than the 500 ms clip: it has wrapped */
+    U_CHECK("PlaySound(NULL) stops the loop and frees the device",
+            PlaySoundA(0, 0, 0) && waveOutOpen(&wo, 0, &fmt, 0, 0, CALLBACK_NULL) == MMSYSERR_NOERROR && waveOutClose(wo) == MMSYSERR_NOERROR);
     memcpy(bad, wav, sizeof bad); le32(bad + 40, 0x7fffffffu);
     U_CHECK("malformed WAV (data size overflow) is FALSE", !PlaySoundA((LPCSTR)bad, 0, SND_MEMORY | SND_SYNC));
     U_CHECK("missing file is FALSE", !PlaySoundA("C:\\no\\such.wav", 0, SND_FILENAME | SND_SYNC | SND_NODEFAULT));

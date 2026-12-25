@@ -29,10 +29,19 @@ int close_status = ahci_close(&device);
 /* AHCI_QUARANTINED means keep device, callbacks and DMA memory alive. */
 ```
 
+An HBA with several disks is opened in two steps. `ahci_takeover()` performs the
+controller half of open once (handoff, AHCI mode, stopping every port, link
+bring-up) and returns the bitmap of ports with a link. `ahci_open_port()` then
+starts exactly the configured port with its own `struct ahci_device` and DMA
+page and leaves the other ports untouched, so the instances are independent. The
+exclusive-ownership rule below then applies to the set of instances as a whole,
+and a port may be reopened with `ahci_open_port()` after its instance was closed.
+Kernel64 uses this to register every disk on up to four controllers.
+
 The caller owns the PCI function and the entire HBA exclusively. It must have
 finished firmware storage use, established an uncached MMIO mapping with the true
 ABAR size, enabled PCI memory decoding/bus mastering, and supplied the verified
-`01/06/01` PCI class. The core validates these supplied facts and AHCI capability
+`01/06/01` PCI class, or `01/04/00` for an Intel controller in RAID mode (`ahci_pci_kind()` tells those from VMD; the core drives single disks and assembles no array). The core validates these supplied facts and AHCI capability
 registers; it does not enumerate PCI, size/map BARs, or grant itself ownership.
 Callbacks and destination pointers are trusted kernel interfaces, not user IOCTL
 buffers. Calls are serialized; no concurrent use, IRQ reentry, or copied context
@@ -74,8 +83,12 @@ interrupts and stops **every implemented port**: clear ST, wait up to 500 ms for
 CR; clear FRE, wait up to 500 ms for FR. Nonselected ports remain stopped.
 There is no restoration of firmware state on close.
 
-The selected port must already have an active link; `AHCI_AUTO_PORT` chooses the
-first candidate without a known unsupported signature. A cold controller may
+Before selecting a port the core brings links up: it sets PxCMD.SUD/POD (staggered
+spin-up), asks a port left in partial or slumber to become active, forbids further
+link power management (PxSCTL.IPM = 3), waits up to 200 ms, and issues one COMRESET
+to a port that reports a device but no usable link. `AHCI_AUTO_PORT` then chooses the
+first candidate without a known unsupported signature. A signature FIS that has not
+arrived after 1 s (or a device still busy after 10 s) also gets one COMRESET. A cold controller may
 report SIG `0xffffffff` and TFD `0x7f` until FIS reception is enabled. The adapter
 therefore confirms the ATA signature and ready task file only after installing
 its own receive buffer and enabling FRE, while ST is still clear. Unknown
@@ -87,9 +100,9 @@ Outstanding CI/SACT entries are
 rejected before replacing any DMA address. The adapter programs the DMA bases,
 acknowledges existing port error/status bits, enables FIS reception, then starts
 the command engine. Port multipliers and inherited enabled FIS-based switching
-(which requires a larger receive area) are rejected. Cold-link bring-up, power-up
-in standby, COMRESET, command-list override recovery and global HBA reset are
-deliberately absent. A port requiring them returns an error.
+(which requires a larger receive area) are rejected. Power-up in standby, command-list override
+recovery and global HBA reset are deliberately absent. A port requiring them
+returns an error.
 
 Four ATA opcodes can be submitted: `0xec` IDENTIFY DEVICE, `0x25` READ DMA EXT,
 and, only after an `allow_write = 1` open, `0x35` WRITE DMA EXT and `0xea` FLUSH
@@ -128,7 +141,7 @@ non-NCQ core never submits commands that use SACT. This reduces pending polling
 from five to three trapped MMIO reads while keeping the final task-file checks.
 After DMA synchronization, PRDBC must equal the entire requested byte count before
 the bounce data reaches the caller. Failure leaves the caller's whole read buffer unchanged.
-Backwards clock readings are errors; a separate one-million-poll bound prevents
+Backwards clock readings are errors; a separate bound of one million polls without the clock advancing prevents
 a frozen clock from causing an infinite loop. This bound is a fail-safe, not a
 replacement for the callback's real time contract.
 Kernel64 now supplies the existing PIT-channel-2 TSC measurement, frozen before

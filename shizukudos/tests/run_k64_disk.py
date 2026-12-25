@@ -286,13 +286,27 @@ def build_chromium_image(tree, image):
     return listing
 
 
-def run_qemu(args, accel, image, serial_path, memory, snapshot):
+def run_qemu(args, accel, image, serial_path, memory, snapshot, topology="default"):
     stub, kernel, initrd = K64S / "boot.elf", K64S / "KERNEL64S.BIN", WIN64 / "WIN64.IMG"
-    cmd = [args.qemu, "-machine", "pc", "-accel", accel, "-cpu", "max", "-m", memory, "-nodefaults", "-display", "none",
+    cmd = [args.qemu, "-machine", "q35" if topology == "multi" else "pc", "-accel", accel, "-cpu", "max", "-m", memory, "-nodefaults", "-display", "none",
            "-kernel", str(stub), "-initrd", f"{kernel},{initrd}", "-serial", f"file:{serial_path}",
-           "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-no-reboot",
-           "-device", "ahci,id=ahci0", "-drive", f"if=none,id=d0,file={image},format=raw{',snapshot=on' if snapshot else ''}",
-           "-device", "ide-hd,drive=d0,bus=ahci0.0"]
+           "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-no-reboot"]
+    drive = f"if=none,id=d0,file={image},format=raw{',snapshot=on' if snapshot else ''}"
+    if topology == "multi":
+        # q35's own AHCI (bus 0) holds only an optical drive; the FAT32 disk is on port 3 of a second controller behind
+        # a root port, a second SATA disk on its port 4, and an NVMe drive behind another root port.
+        cd, extra, nvme = (serial_path.parent / n for n in ("cd.iso", "extra.img", "nvme.img"))
+        for path, mib in ((cd, 16), (extra, 16), (nvme, 256)):     # T_BLK_RAW.EXE writes up to 16 MiB into NVMe
+            with open(path, "wb") as fh:
+                fh.truncate(mib << 20)
+        cmd += ["-drive", f"if=none,id=cd,file={cd},format=raw,media=cdrom", "-device", "ide-cd,drive=cd,bus=ide.0",
+                "-device", "pcie-root-port,id=rp0,chassis=1", "-device", "ich9-ahci,id=ahci1,bus=rp0",
+                "-drive", drive, "-device", "ide-hd,drive=d0,bus=ahci1.3",
+                "-drive", f"if=none,id=d1,file={extra},format=raw", "-device", "ide-hd,drive=d1,bus=ahci1.4",
+                "-device", "pcie-root-port,id=rp1,chassis=2",
+                "-drive", f"if=none,id=n0,file={nvme},format=raw", "-device", "nvme,serial=SHZMULTI,drive=n0,bus=rp1"]
+    else:
+        cmd += ["-device", "ahci,id=ahci0", "-drive", drive, "-device", "ide-hd,drive=d0,bus=ahci0.0"]
     serial_path.unlink(missing_ok=True)
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
@@ -349,6 +363,9 @@ def main():
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--memory", default="256", help="guest RAM; 256 MiB is smaller than the 320 MiB test DLL")
     ap.add_argument("--out", default=str(BUILD / "kernel64s" / "run_disk"))
+    ap.add_argument("--topology", choices=("default", "multi"), default="default",
+                    help="multi: q35, the FAT32 disk on port 3 of a second AHCI controller behind a root port, plus a "
+                         "second SATA disk, an optical drive and an NVMe drive behind another root port")
     ap.add_argument("--chromium", default="", help="chrome-win tree (read-only) for the Chromium probe run; empty: no probe")
     ap.add_argument("--chromium-image", default=str(SCRATCH / "k64-chromium-fat32.img"),
                     help="where the Chromium FAT32 image is built (outside the repository)")
@@ -401,13 +418,20 @@ def main():
     (out / "mdir.txt").write_text(listing)
 
     started = time.time()
-    cmd, qemu_rc, timed_out, qemu_out, serial = run_qemu(args, accel, image, serial_path, args.memory, False)
+    cmd, qemu_rc, timed_out, qemu_out, serial = run_qemu(args, accel, image, serial_path, args.memory, False, args.topology)
     ev, exit_code = base.parse(serial)
     checks = base.evaluate(serial, ev, exit_code, qemu_rc, memory=args.memory)
     e = lambda s: ev.get(s, 0)  # noqa: E731
     checks.append(base.check("AHCI: guest read sector 0 (crc32 and sector count match the host image)",
                              e(13) == (expect_sectors << 32) | expect_crc0,
                              f"guest={e(13):#x} host=({expect_sectors} << 32 | {expect_crc0:#x})"))
+    if args.topology == "multi":
+        disks = re.findall(r"^K64 ahci: ([0-9a-f]+):[0-9a-f]+\.[0-9a-f]+ [0-9a-f]+:[0-9a-f]+ port (\d+): \"", serial, re.M)
+        checks.append(base.check("multi: both SATA disks on the AHCI controller behind the root port (ports 3 and 4) registered",
+                                 [p for _, p in disks] == ["3", "4"] and all(b != "0" for b, _ in disks), str(disks)))
+        m = re.search(r"K64 blk: nvme0n1: (\d+) sectors", serial)
+        checks.append(base.check("multi: the NVMe drive behind the second root port registered",
+                                 bool(m) and int(m.group(1)) == (256 << 20) // 512, m.group(0) if m else "no nvme0n1 line"))
     checks += disk_checks(serial, ev, manifest, image)
     checks.insert(len(checks), base.check("host: fsck.fat -n finds the freshly built image clean (baseline)", fsck0.returncode == 0,
                                           f"rc={fsck0.returncode}"))
@@ -418,6 +442,7 @@ def main():
     status = "PASS" if all(x["status"] == "PASS" for x in checks) else "FAIL"
     chromium = chromium_probe(args, accel, out) if args.chromium else {"status": "not requested"}
     record = {"profile": "kernel64-standalone + AHCI FAT32 disk (no Supervisor, no VMX)", "accel": accel, "status": status,
+              "topology": args.topology,
               "checks": checks, "seconds": round(time.time() - started, 1),
               "evidence": {str(k): hex(v) for k, v in sorted(ev.items())}, "command": cmd, "qemu_output": qemu_out[-1500:],
               "serial_tail": serial[-4000:], "image_sha256_before_boot": image_sha256,

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * Kernel64 audio service: syscall NtShzSound (0xda, ABI ../abi/shz_audio.h), PCM conversion, one exclusive
- * process-owned output stream and a bounded 32-descriptor ring over a hardware backend (audio.h; AC97 in audio_ac97.c).
+ * process-owned output stream and a bounded 32-descriptor ring over a hardware backend (audio.h; AC97 in audio_ac97.c,
+ * Intel HD Audio in audio_hda.c).
  *
  * Authority: the caller's process_t* comes from the syscall dispatcher; the stream records process pointer, pid and
  * create_tick and pins the process object (ob_ref) until audio_process_teardown() (called from process_teardown())
@@ -221,7 +222,7 @@ static void fill_caps(shz_snd_caps *c, int present, const audio_hw_info *hi)
     c->size = sizeof *c; c->abi_version = SHZ_SND_ABI_VERSION;
     c->irq_line = 0xffffffffu;
     if (!present) return;
-    c->present = 1; c->backend = SHZ_SND_BACKEND_AC97;
+    c->present = 1; c->backend = hi->backend == SHZ_SND_BACKEND_HDA ? SHZ_SND_BACKEND_HDA : SHZ_SND_BACKEND_AC97;
     c->flags = (st.used ? SHZ_SND_CAPF_STREAM_OPEN : 0) | (hi->irq_line != 0xffffffffu ? SHZ_SND_CAPF_IRQ : 0) |
                (dev_faulted ? SHZ_SND_CAPF_FAULTED : 0);
     c->bits_mask = SHZ_SND_FMT_8BIT | SHZ_SND_FMT_16BIT;
@@ -235,7 +236,20 @@ static int backend_ready(audio_hw_info *hi)
 {
     if (!be) be = audio_backend_get();
     if (!be) return 0;
+    memset(hi, 0, sizeof *hi);
     return be->probe(hi) == 0;
+}
+
+/* Claim and start the sound device at boot, like the storage backends: a lazily probed function looks unclaimed and a
+ * hosted NT driver can bind it before the first wave call. */
+const char *audio_boot_probe(void)
+{
+    audio_hw_info hi;
+    int ok;
+    mutex_lock(&audio_lock);
+    ok = backend_ready(&hi);
+    mutex_unlock(&audio_lock);
+    return ok ? hi.backend == SHZ_SND_BACKEND_HDA ? "HD Audio" : "AC97" : 0;
 }
 
 static int32_t op_open(process_t *cur, uint64_t uin, uint32_t in_len, uint64_t uout, uint64_t out_len, uint64_t uret)

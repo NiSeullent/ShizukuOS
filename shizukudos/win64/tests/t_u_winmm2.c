@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * winmm.dll wave and MIDI device APIs on a system without audio or MIDI drivers. The expectations are the documented results
+ * winmm.dll wave and MIDI device APIs on a system without MIDI or wave-in drivers, with or without a wave-out device. The expectations are the documented results
  * for that situation (mmeapi.h): no devices are counted, an out-of-range device id is MMSYSERR_BADDEVICEID, the wave mapper
  * needs a driver (MMSYSERR_NODRIVER), the MIDI mapper reports MIDIERR_NODEVICE ("no MIDI port was found"), and a handle that no
  * open call returned is MMSYSERR_INVALHANDLE.
@@ -21,7 +21,10 @@ int main(void)
     MIDIINCAPSW ic;
     char data[16];
 
-    U_CHECK("waveOutGetNumDevs is 0 (no audio driver)", waveOutGetNumDevs() == 0);
+    /* A machine with a sound function has one wave-out device (played by T_U_AUDIO); the absent-device results below
+     * apply only when there is none. */
+    const UINT waves = waveOutGetNumDevs();
+    U_CHECK("waveOutGetNumDevs is 0 or 1", waves <= 1);
     U_CHECK("waveInGetNumDevs is 0", waveInGetNumDevs() == 0);
     U_CHECK("midiOutGetNumDevs is 0 (no MIDI driver)", midiOutGetNumDevs() == 0);
     U_CHECK("midiInGetNumDevs is 0", midiInGetNumDevs() == 0);
@@ -29,9 +32,14 @@ int main(void)
     memset(&fmt, 0, sizeof fmt);
     fmt.wFormatTag = WAVE_FORMAT_PCM; fmt.nChannels = 2; fmt.nSamplesPerSec = 44100; fmt.wBitsPerSample = 16;
     fmt.nBlockAlign = 4; fmt.nAvgBytesPerSec = 44100 * 4;
-    U_CHECK("waveOutOpen(device 0) is MMSYSERR_BADDEVICEID", waveOutOpen(&wo, 0, &fmt, 0, 0, CALLBACK_NULL) == MMSYSERR_BADDEVICEID && wo == 0);
-    U_CHECK("waveOutOpen(WAVE_MAPPER) is MMSYSERR_NODRIVER", waveOutOpen(&wo, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) == MMSYSERR_NODRIVER);
-    U_CHECK("waveOutOpen(WAVE_FORMAT_QUERY, no handle) is answered the same way", waveOutOpen(0, 0, &fmt, 0, 0, WAVE_FORMAT_QUERY) == MMSYSERR_BADDEVICEID);
+    if (!waves) {
+        U_CHECK("waveOutOpen(device 0) is MMSYSERR_BADDEVICEID", waveOutOpen(&wo, 0, &fmt, 0, 0, CALLBACK_NULL) == MMSYSERR_BADDEVICEID && wo == 0);
+        U_CHECK("waveOutOpen(WAVE_MAPPER) is MMSYSERR_NODRIVER", waveOutOpen(&wo, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) == MMSYSERR_NODRIVER);
+        U_CHECK("waveOutOpen(WAVE_FORMAT_QUERY, no handle) is answered the same way", waveOutOpen(0, 0, &fmt, 0, 0, WAVE_FORMAT_QUERY) == MMSYSERR_BADDEVICEID);
+    } else {
+        U_CHECK("waveOutOpen(device 1) is MMSYSERR_BADDEVICEID", waveOutOpen(&wo, 1, &fmt, 0, 0, CALLBACK_NULL) == MMSYSERR_BADDEVICEID && wo == 0);
+        U_CHECK("waveOutOpen(WAVE_FORMAT_QUERY) on device 0 succeeds", waveOutOpen(0, 0, &fmt, 0, 0, WAVE_FORMAT_QUERY) == MMSYSERR_NOERROR);
+    }
     U_CHECK("waveOutOpen without a format is MMSYSERR_INVALPARAM", waveOutOpen(&wo, 0, 0, 0, 0, CALLBACK_NULL) == MMSYSERR_INVALPARAM);
     U_CHECK("waveOutOpen with an unknown flag is MMSYSERR_INVALFLAG", waveOutOpen(&wo, 0, &fmt, 0, 0, 0x40000000) == MMSYSERR_INVALFLAG);
     wo = (HWAVEOUT)(ULONG_PTR)0x1234;

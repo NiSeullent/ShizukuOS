@@ -332,6 +332,8 @@ def main():
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--memory", default="256")
     ap.add_argument("--out", default=str(BUILD / "kernel64s" / "run_storage"))
+    ap.add_argument("--topology", choices=("default", "bridges"), default="default",
+                    help="bridges: q35 with the NVMe and both SD controllers each behind a pcie-root-port (bus != 0)")
     args = ap.parse_args()
     stub, kernel, initrd = K64S / "boot.elf", K64S / "KERNEL64S.BIN", WIN64 / "WIN64.IMG"
     for f in (stub, kernel, initrd):
@@ -357,20 +359,28 @@ def main():
     sector0 = (out / "nvme0n1.img").read_bytes()[:512]
 
     img = {n: out / f"{n}.img" for n in DEVICES}
-    cmd = [args.qemu, "-machine", "pc", "-accel", accel, "-cpu", "max", "-m", args.memory, "-nodefaults", "-display", "none",
+    bridges = args.topology == "bridges"
+    machine = "q35" if bridges else "pc"
+    ports = [a for i in range(3) for a in ("-device", f"pcie-root-port,id=rp{i},chassis={i + 1}")] if bridges else []
+    behind = (lambda i: f",bus=rp{i}") if bridges else (lambda i: "")
+
+    def sd_bus(n):                                  # QOM path of controller n's card slot
+        parent = f"/q35-pcihost/pcie.0/rp{n + 1}/rp{n + 1}" if bridges else "/i440FX-pcihost/pci.0"
+        return f"{parent}/sdhci{n}/sd-bus"
+    cmd = [args.qemu, "-machine", machine, "-accel", accel, "-cpu", "max", "-m", args.memory, "-nodefaults", "-display", "none",
            "-kernel", str(stub), "-initrd", f"{kernel},{initrd}", "-serial", f"file:{serial_path}",
-           "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-no-reboot",
+           "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-no-reboot", *ports,
            "-drive", f"if=none,id=nv1,file={img['nvme0n1']},format=raw,discard=unmap",
            "-drive", f"if=none,id=nv2,file={img['nvme0n2']},format=raw,discard=unmap",
-           "-device", "nvme,id=nvme0,serial=SHZNVME0",
+           "-device", "nvme,id=nvme0,serial=SHZNVME0" + behind(0),
            "-device", "nvme-ns,drive=nv1,bus=nvme0,nsid=1",
            "-device", "nvme-ns,drive=nv2,bus=nvme0,nsid=2,logical_block_size=4096,physical_block_size=4096",
            "-drive", f"if=none,id=nv3,file={img['nvme0n3']},format=raw",
            "-device", "nvme-ns,drive=nv3,bus=nvme0,nsid=3",
            "-drive", f"if=none,id=sd0,file={img['mmcblk0']},format=raw",
            "-drive", f"if=none,id=sd1,file={img['mmcblk1']},format=raw",
-           "-device", "sdhci-pci,id=sdhci0", "-device", "sd-card,drive=sd0,bus=/i440FX-pcihost/pci.0/sdhci0/sd-bus",
-           "-device", "sdhci-pci,id=sdhci1", "-device", "sd-card,drive=sd1,bus=/i440FX-pcihost/pci.0/sdhci1/sd-bus"]
+           "-device", "sdhci-pci,id=sdhci0" + behind(1), "-device", f"sd-card,drive=sd0,bus={sd_bus(0)}",
+           "-device", "sdhci-pci,id=sdhci1" + behind(2), "-device", f"sd-card,drive=sd1,bus={sd_bus(1)}"]
     started = time.time()
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
@@ -391,6 +401,10 @@ def main():
     dc, _ = device_checks(serial)
     checks += dc
     checks += driver_checks(serial)
+    if bridges:
+        buses = sorted(set(re.findall(r"^K64 (?:nvme0|sdhci[01]): ([0-9a-f]+):[0-9a-f]+\.[0-9a-f]+ ", serial, re.M)))
+        checks.append(base.check("NVMe and SD controllers were found on three secondary PCI buses (behind root ports)",
+                                 len(buses) == 3 and "0" not in buses, f"buses {buses}"))
     checks += fatdisk.disk_checks(serial, ev, manifest, img["nvme0n3"])   # T_DISK.EXE against the files packed into nvme0n3
     m = re.search(r"K64 disk: D: = (\S+), FAT32", serial)
     checks.append(base.check("D: is the FAT32 volume on NVMe namespace 3 (FAT32 reader over NVMe through blk.h)",

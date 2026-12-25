@@ -279,10 +279,12 @@ void gin_init(void)
     g_ptr_x = (int32_t)g_fb.width / 2;
     g_ptr_y = (int32_t)g_fb.height / 2;
     arrow_init();
-    k64_laptop_input_init();                                /* USB HID pointer thread (xHCI); independent of the i8042 */
+    k64_laptop_input_init();                                /* USB HID input thread (xHCI); independent of the i8042 */
+    /* A PC without an i8042 answers 0xFF on the status port, which would otherwise look like endless pending data. */
+    if (k_inb(I8042_STAT) == 0xFF) { kprintf("K64 gfx: no i8042 controller: keyboard and mouse input is USB only\n"); return; }
     ctl_cmd(0xAD);                                          /* keyboard port off */
     ctl_cmd(0xA7);                                          /* mouse port off */
-    while (k_inb(I8042_STAT) & 1) (void)k_inb(I8042_DATA);
+    for (id = 0; id < 4096 && (k_inb(I8042_STAT) & 1); ++id) (void)k_inb(I8042_DATA);
     ctl_cmd(0x20);
     cfg = dat_read(-1);
     if (cfg < 0) { kprintf("K64 gfx: no i8042 controller answered: no keyboard or mouse input\n"); return; }
@@ -314,7 +316,7 @@ void gin_init(void)
         }
         kprintf("K64 gfx: PS/2 aux route %s (probe=%d)\n", tp == 0 ? "synaptics-absolute" : "relative", tp);
     }
-    while (k_inb(I8042_STAT) & 1) (void)k_inb(I8042_DATA);
+    for (id = 0; id < 4096 && (k_inb(I8042_STAT) & 1); ++id) (void)k_inb(I8042_DATA);
     ctl_cmd(0x60);
     dat_write((uint8_t)(cfg | 0x03));                       /* IRQ 1 and IRQ 12 on */
     gin_thread = thread_create("gfxin", gin_main, 0);
@@ -741,6 +743,38 @@ int gin_pointer_inject(int32_t dx, int32_t dy, uint8_t buttons)
     r = gin_pointer_inject_locked(dx, dy, buttons);
     mutex_unlock(&gfx_lock);
     return r;
+}
+
+/* ---------------------------------------------------------------- USB HID devices (laptop_input_native.c) */
+void gin_hw_present(int keyboard)
+{
+    mutex_lock(&gfx_lock);
+    g_info |= keyboard ? SHZ_INFO_KEYBOARD : (SHZ_INFO_MOUSE | SHZ_INFO_WHEEL);
+    mutex_unlock(&gfx_lock);
+}
+void gin_hw_key(uint8_t scan, int e0, int pause, int up)
+{
+    uint8_t vk;
+    mutex_lock(&gfx_lock);
+    vk = pause ? VK_PAUSE : scan_to_vk(scan, e0);
+    if (vk) key_input(vk, scan, e0, up, 0);
+    mutex_unlock(&gfx_lock);
+}
+void gin_hw_pointer(int32_t x, int32_t y, int absolute, uint8_t buttons, int32_t wheel)
+{
+    uint32_t btn;
+    if (wheel > 32) wheel = 32;
+    if (wheel < -32) wheel = -32;
+    btn = ((buttons & 1u) ? MK_LBUTTON : 0) | ((buttons & 2u) ? MK_RBUTTON : 0) | ((buttons & 4u) ? MK_MBUTTON : 0) |
+          ((buttons & 8u) ? MK_XBUTTON1 : 0) | ((buttons & 16u) ? MK_XBUTTON2 : 0);
+    mutex_lock(&gfx_lock);
+    mouse_input(x, y, absolute, btn, wheel * 120, 0, 0);
+    mutex_unlock(&gfx_lock);
+}
+uint32_t gin_lock_leds(void)
+{
+    return (uint32_t)(g_async[VK_NUMLOCK] & 1) | (uint32_t)((g_async[VK_CAPITAL] & 1) << 1) |
+           (uint32_t)((g_async[0x91] & 1) << 2);                      /* VK_SCROLL */
 }
 
 #ifdef SHZ_STANDALONE

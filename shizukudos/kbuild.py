@@ -54,6 +54,7 @@ def standalone64_extra_sources():
             drivers / "ahci_native" / "ahci.c",
             drivers / "xhci_native" / "xhci.c", drivers / "xhci_usb" / "xhci_usb.c",
             drivers / "xhci_usb" / "hid_interrupt.c", drivers / "usb_native" / "ntwu_usb.c",
+            drivers / "xhci_usb" / "hid_host.c", drivers / "xhci_usb" / "hid_keyboard.c",
             drivers / "shz_laptop" / "hid.c", drivers / "shz_laptop" / "pointer_adapter.c",
             drivers / "shz_laptop" / "ps2_touchpad.c", drivers / "common" / "device.c",
             *sorted((REPO / "shizukufs" / "v1" / "libsfs").glob("*.c")), *kernel_font_sources()]

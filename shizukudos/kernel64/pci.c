@@ -2,6 +2,7 @@
  * Kernel64 PCI configuration space access and MMIO mapping (see pci.h). */
 #include "pci.h"
 
+#ifndef PCI_HOST_TEST                                   /* tests/test_pci_walk.c models the configuration space instead */
 static uint32_t cfg_addr(const pci_dev_t *d, unsigned off)
 {
     return 0x80000000u | ((uint32_t)d->bus << 16) | ((uint32_t)d->dev << 11) | ((uint32_t)d->fn << 8) | (off & 0xfc);
@@ -17,66 +18,124 @@ void pci_cfg_write32(const pci_dev_t *d, unsigned off, uint32_t v)
     k_outl(0xcfc, v);
 }
 
+#endif
+
+/* Real machines put NVMe, add-on SATA and often USB controllers behind PCIe root ports, i.e. on secondary buses, and
+ * may have several host bridges whose bus numbers only ACPI names. All 256 buses of segment 0 are therefore probed
+ * once (function 0 of every slot) and the populated ones remembered; bus numbers are the firmware's. */
+static uint8_t bus_present[32];
+static int bus_scanned;
+
+static int id_present(uint32_t id)
+{
+    const uint16_t vendor = (uint16_t)id;
+    return vendor != 0xffff && vendor != 0;
+}
+
+void pci_rescan(void) { bus_scanned = 0; }
+
+static void scan_buses(void)
+{
+    unsigned bus, dev;
+    if (bus_scanned) return;
+    memset(bus_present, 0, sizeof bus_present);
+    bus_present[0] = 1;                                     /* bit 0: bus 0 */
+    for (bus = 0; bus < 256; ++bus) {
+        for (dev = 0; dev < 32; ++dev) {
+            const pci_dev_t d = { .bus = (uint8_t)bus, .dev = (uint8_t)dev };
+            if (id_present(pci_cfg_read32(&d, 0))) {
+                bus_present[bus / 8] |= (uint8_t)(1u << (bus % 8));
+                break;
+            }
+        }
+        if (!bus && dev == 32) break;                       /* nothing at all on bus 0: no configuration space */
+    }
+    bus_scanned = 1;
+}
+
+/* Next present function at or after *cursor = bus << 8 | device << 3 | function (start at 0). 0 = found. */
+int pci_next(unsigned *cursor, pci_dev_t *out)
+{
+    scan_buses();
+    while (*cursor < 0x10000u) {
+        const unsigned bus = *cursor >> 8, dev = (*cursor >> 3) & 31, fn = *cursor & 7;
+        pci_dev_t d = { .bus = (uint8_t)bus, .dev = (uint8_t)dev, .fn = (uint8_t)fn };
+        uint32_t id, cls;
+        if (!(bus_present[bus / 8] & (1u << (bus % 8)))) { *cursor = (bus + 1) << 8; continue; }
+        id = pci_cfg_read32(&d, 0);
+        if (!id_present(id)) {
+            *cursor += fn ? 1 : 8;                          /* no function 0: no device in this slot */
+            continue;
+        }
+        *cursor += fn || (pci_cfg_read32(&d, 0x0c) >> 16) & 0x80 ? 1 : 8;    /* single-function device */
+        cls = pci_cfg_read32(&d, 8);
+        d.vendor = (uint16_t)id;
+        d.device = (uint16_t)(id >> 16);
+        d.class_code = (uint8_t)(cls >> 24);
+        d.subclass = (uint8_t)(cls >> 16);
+        d.prog_if = (uint8_t)(cls >> 8);
+        d.irq_line = (uint8_t)pci_cfg_read32(&d, 0x3c);
+        *out = d;
+        return 0;
+    }
+    return -1;
+}
+
 unsigned pci_enumerate(pci_dev_t *out, unsigned max)
 {
-    unsigned n = 0, dev, fn;
-    for (dev = 0; dev < 32; ++dev) {
-        for (fn = 0; fn < 8; ++fn) {
-            pci_dev_t d = { .bus = 0, .dev = (uint8_t)dev, .fn = (uint8_t)fn };
-            const uint32_t id = pci_cfg_read32(&d, 0);
-            uint32_t cls, hdr;
-            if ((id & 0xffff) == 0xffff) {
-                if (fn == 0) break;                         /* no function 0: no device in this slot */
-                continue;
-            }
-            cls = pci_cfg_read32(&d, 8);
-            hdr = pci_cfg_read32(&d, 0x0c);
-            d.vendor = (uint16_t)id;
-            d.device = (uint16_t)(id >> 16);
-            d.class_code = (uint8_t)(cls >> 24);
-            d.subclass = (uint8_t)(cls >> 16);
-            d.prog_if = (uint8_t)(cls >> 8);
-            d.irq_line = (uint8_t)pci_cfg_read32(&d, 0x3c);
-            if (n < max) out[n++] = d;
-            if (fn == 0 && !((hdr >> 16) & 0x80)) break;    /* single-function device */
-        }
-    }
+    unsigned n = 0, cursor = 0;
+    while (n < max && !pci_next(&cursor, &out[n])) ++n;
     return n;
 }
 
 int pci_find(uint16_t vendor, uint16_t device, pci_dev_t *out)
 {
-    pci_dev_t all[32];
-    const unsigned n = pci_enumerate(all, 32);
-    unsigned i;
-    for (i = 0; i < n; ++i)
-        if (all[i].vendor == vendor && all[i].device == device) {
-            *out = all[i];
+    unsigned cursor = 0;
+    pci_dev_t d;
+    while (!pci_next(&cursor, &d))
+        if (d.vendor == vendor && d.device == device) {
+            *out = d;
             return 0;
         }
     return -1;
 }
+
+#ifdef PCI_HOST_TEST
+#define PCI_IRQ_OFF() 0u                                /* user mode: no interrupt flag to clear */
+#define PCI_IRQ_BACK(f) ((void)(f))
+#else
+#define PCI_IRQ_OFF() irq_save()
+#define PCI_IRQ_BACK(f) irq_restore(f)
+#endif
 
 uint64_t pci_bar(const pci_dev_t *d, unsigned idx, uint64_t *size, int *is_io)
 {
     const unsigned off = 0x10 + idx * 4;
     const uint32_t orig = pci_cfg_read32(d, off);
     uint32_t probe, hi_orig = 0, hi_probe = 0;
-    uint64_t base, mask;
+    uint64_t base, mask, f;
+    uint32_t cmd;
     const int io = orig & 1, mem64 = !io && ((orig >> 1) & 3) == 2;
     if (is_io) *is_io = io;
+    /* While a BAR holds all ones the function decodes whatever address that is; with real RAM and devices mapped
+     * there, decoding must be off (and nothing may touch the device) until the address is back. */
+    f = PCI_IRQ_OFF();
+    cmd = pci_cfg_read32(d, 4) & 0xffffu;
+    if (cmd & 3) pci_cfg_write32(d, 4, cmd & ~3u);
     pci_cfg_write32(d, off, 0xffffffffu);
     probe = pci_cfg_read32(d, off);
     pci_cfg_write32(d, off, orig);
-    if (!probe || probe == 0xffffffffu) {
-        if (size) *size = 0;
-        return 0;
-    }
     if (mem64) {
         hi_orig = pci_cfg_read32(d, off + 4);
         pci_cfg_write32(d, off + 4, 0xffffffffu);
         hi_probe = pci_cfg_read32(d, off + 4);
         pci_cfg_write32(d, off + 4, hi_orig);
+    }
+    if (cmd & 3) pci_cfg_write32(d, 4, cmd);
+    PCI_IRQ_BACK(f);
+    if (!probe || probe == 0xffffffffu) {
+        if (size) *size = 0;
+        return 0;
     }
     if (io) {
         base = orig & ~3u;
@@ -91,16 +150,36 @@ uint64_t pci_bar(const pci_dev_t *d, unsigned idx, uint64_t *size, int *is_io)
     return base;
 }
 
-void pci_enable(const pci_dev_t *d, int io, int mem, int bus_master)
+static void command_set(const pci_dev_t *d, uint32_t bits)
 {
-    uint32_t cmd = pci_cfg_read32(d, 4);
-    cmd &= 0xffffu;
-    if (io) cmd |= 1;
-    if (mem) cmd |= 2;
-    if (bus_master) cmd |= 4;
-    pci_cfg_write32(d, 4, cmd);
+    const uint32_t cmd = pci_cfg_read32(d, 4) & 0xffffu;           /* the status half is write-1-to-clear: write 0 */
+    pci_cfg_write32(d, 4, cmd | bits);
 }
 
+/* The PCI-to-PCI bridge whose secondary bus is `bus`. 0 = found. */
+static int upstream_bridge(unsigned bus, pci_dev_t *out)
+{
+    unsigned cursor = 0;
+    while (!pci_next(&cursor, out))
+        if (((pci_cfg_read32(out, 0x0c) >> 16) & 0x7f) == 1 && ((pci_cfg_read32(out, 0x18) >> 8) & 0xff) == bus)
+            return 0;
+    return -1;
+}
+
+void pci_enable(const pci_dev_t *d, int io, int mem, int bus_master)
+{
+    pci_dev_t bridge;
+    unsigned bus = d->bus;
+    command_set(d, (io ? 1u : 0) | (mem ? 2u : 0) | (bus_master ? 4u : 0));
+    /* Behind bridges the function is reachable only if every bridge above forwards its window, and its DMA and MSI
+     * writes go out only if they are bus masters. Firmware need not have enabled a port it did not boot from. */
+    while (bus && !upstream_bridge(bus, &bridge) && bridge.bus < bus) {
+        command_set(&bridge, (io ? 1u : 0) | 2u | 4u);
+        bus = bridge.bus;
+    }
+}
+
+#ifndef PCI_HOST_TEST
 void *mmio_map(uint64_t pa, uint64_t size)
 {
     const uint64_t first = pa & ~0xfffull, last = (pa + size + 0xfff) & ~0xfffull, off = pa - first;
@@ -110,6 +189,8 @@ void *mmio_map(uint64_t pa, uint64_t size)
             return 0;
     return (void *)(DIRECT_MAP + first + off);
 }
+
+#endif
 
 static struct { uint8_t bus, dev, fn; const char *driver; } g_claims[32];
 static unsigned g_nclaims;
@@ -139,14 +220,14 @@ const char *pci_claimed_by(const pci_dev_t *d)
     return 0;
 }
 
+#ifndef PCI_HOST_TEST
 void pci_log_devices(void)
 {
-    pci_dev_t all[32];
-    const unsigned n = pci_enumerate(all, 32);
-    unsigned i;
-    for (i = 0; i < n; ++i)
-        kprintf("K64 pci: %x:%x.%x %x:%x class %x%x%x irq %u\n", all[i].bus, all[i].dev, all[i].fn, all[i].vendor,
-                all[i].device, all[i].class_code, all[i].subclass, all[i].prog_if, all[i].irq_line);
+    pci_dev_t d;
+    unsigned cursor = 0;
+    while (!pci_next(&cursor, &d))
+        kprintf("K64 pci: %x:%x.%x %x:%x class %x%x%x irq %u\n", d.bus, d.dev, d.fn, d.vendor, d.device, d.class_code,
+                d.subclass, d.prog_if, d.irq_line);
 }
 
 /* ---------------------------------------------------------------- capabilities, MSI-X, shared INTx (see pci.h) */
@@ -346,3 +427,4 @@ int pci_intx_ready(void) { return 0; }
 int pci_intx_attach(const pci_dev_t *d, pci_irq_fn fn, void *ctx) { (void)d; (void)fn; (void)ctx; return -1; }
 void pci_intx_detach(const pci_dev_t *d, pci_irq_fn fn, void *ctx) { (void)d; (void)fn; (void)ctx; }
 #endif
+#endif /* PCI_HOST_TEST */

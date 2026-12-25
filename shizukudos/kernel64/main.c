@@ -358,6 +358,13 @@ __attribute__((no_stack_protector)) void kmain(uint64_t bootinfo_pa)
 #endif
     sti();
     shz_cpu_bringup_verify();
+#ifdef SHZ_STANDALONE
+    {   /* claims the sound function before any driver load */
+        extern const char *audio_boot_probe(void);
+        const char *sound = audio_boot_probe();
+        if (sound) kprintf("%s: audio: %s ready\n", KVER, sound);
+    }
+#endif
     { extern void k64_auth_store_bind(void); k64_auth_store_bind(); }  /* account realm persistence (auth_store_sfs.c) before any user process */
     if (foundation_mode) {
         hcreg_t state = SHZ_DS_UNUSED;

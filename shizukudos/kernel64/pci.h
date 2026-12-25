@@ -22,11 +22,17 @@ typedef struct {
 
 uint32_t pci_cfg_read32(const pci_dev_t *d, unsigned off);
 void pci_cfg_write32(const pci_dev_t *d, unsigned off, uint32_t v);
-/* All present functions on buses 0..7 (bus 0 plus bridged buses are not walked: QEMU pc/q35 endpoints are on bus 0). */
+/* Present functions of PCI segment 0 on every populated bus (devices behind bridges included), in bus/device/function
+ * order. pci_next() walks all of them: start with *cursor = 0, returns 0 while it fills *out. pci_enumerate() stops at
+ * `max`, which a real machine can exceed: a driver looking for its device iterates with pci_next() instead.
+ * The set of populated buses is probed once; pci_rescan() forgets it. */
+int pci_next(unsigned *cursor, pci_dev_t *out);
 unsigned pci_enumerate(pci_dev_t *out, unsigned max);
 int pci_find(uint16_t vendor, uint16_t device, pci_dev_t *out);
+void pci_rescan(void);
 /* BAR `idx` (0..5): returns the base address (memory BARs may be 64-bit), *size by the write-ones probe, *is_io. 0 when unimplemented. */
 uint64_t pci_bar(const pci_dev_t *d, unsigned idx, uint64_t *size, int *is_io);
+/* Sets the decode/bus-master bits of the function, and memory + bus-master (io too if asked) on every bridge above it. */
 void pci_enable(const pci_dev_t *d, int io, int mem, int bus_master);
 /* Maps [pa, pa+size) uncached at DIRECT_MAP + pa (kernel only) and returns the virtual address; NULL on failure. */
 void *mmio_map(uint64_t pa, uint64_t size);
