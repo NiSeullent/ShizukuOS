@@ -370,6 +370,11 @@ static int STDCALL mock_WideCharToMultiByte(uint32_t page, uint32_t flags, const
     fail("unexpected WideCharToMultiByte", __LINE__);
 }
 
+/* VWIN32 identifies the caller in every DIOC: VM handle, per-open device handle and a per-process tag. */
+#define VM_HANDLE 0xc0a00000u
+#define DEVICE_HANDLE 0xc0b00000u
+static uint32_t process_tag = 0xc0c00000u;
+#define REVOKE_DEVICE_CLOSE 1u                        /* SHZ_W64_REVOKE_DEVICE_CLOSE_ID in native.c */
 static uint32_t dioc(uint32_t code, uint32_t in, uint32_t in_bytes, uint32_t out, uint32_t out_bytes, uint32_t returned)
 {
     struct ntwv_dioc request;
@@ -378,6 +383,7 @@ static uint32_t dioc(uint32_t code, uint32_t in, uint32_t in_bytes, uint32_t out
     request.input = in; request.input_bytes = in_bytes;
     request.output = out; request.output_bytes = out_bytes;
     request.returned = returned;
+    request.vm = VM_HANDLE; request.device = DEVICE_HANDLE; request.process = process_tag;
     return ntwv_dioc_ex(&request, &pages, &hv);
 }
 
@@ -499,6 +505,9 @@ static void process_end(void)
     CHECK(call3(PE_ENTRY, PE_BASE, 0, 0) == 1);
     if (device_open) {
         CHECK(dioc(UINT32_MAX, 0, 0, 0, 0, 0) == 1);
+        /* native.c: DIOC_CLOSEHANDLE also revokes the owner bound to this VM/hDevice/tagProcess context. */
+        ntwv_w64_owner_departed(&hv, VM_HANDLE, DEVICE_HANDLE, process_tag, REVOKE_DEVICE_CLOSE);
+        ++process_tag;
         device_open = 0;
         ntwv_w64_reset();
         CHECK(ntwv_shutdown());
@@ -811,7 +820,7 @@ static void exe_scenarios(void)
 
     note("NTW64RUN: no Supervisor");
     hv_present = 0;
-    CHECK(run_exe("NTW64RUN.EXE \\SHZ\\TESTS\\T_HELLO.EXE", 0) == 255);
+    CHECK(run_exe("NTW64RUN.EXE \\SHZ\\TESTS\\T_HELLO.EXE", 0) == 254);       /* RUN_BRIDGE_UNAVAILABLE */
     CHECK(starts_with(exe_err, "NTW64RUN: NtwCreateProcess64W failed, Win32 error 50 (no ShizukuDOS Supervisor"));
     hv_present = 1;
 }
