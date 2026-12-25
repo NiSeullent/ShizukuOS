@@ -50,6 +50,8 @@ int shz_subject_path(const shz_subject *s,const char *path,int write) {
  if(!strncmp(path,"\\??\\",4))path+=4;
  while(path[n]&&n<sizeof p-1){p[n]=(char)lower((unsigned char)path[n]);n++;}if(path[n]||n<3)return 0;p[n]=0;
  if(p[0]<'a'||p[0]>'z'||p[1]!=':'||p[2]!='\\')return 0;
+ /* "X:\dir\" names the directory itself; it is what FindFirstFile opens for "X:\dir\*". */
+ if(n>3&&p[n-1]=='\\')p[--n]=0;
  /* "X:\" itself has no component to check: refusing it hid every drive from signed-in users
   * (GetLogicalDrives opens each root), so nothing could be saved. */
  for(i=3,begin=3;n>3&&i<=n;i++) {if(p[i]==':'||p[i]=='/'||((unsigned char)p[i]<32&&p[i]))return 0;if(p[i]=='\\'||!p[i]){if(i==begin||(i>begin&&(p[i-1]=='.'||p[i-1]==' ')))return 0;begin=i+1;}}

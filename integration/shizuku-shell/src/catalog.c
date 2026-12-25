@@ -17,6 +17,7 @@ static const SHZ_COMMAND_INFO commands[] = {
     {SHZ_CMD_SETTINGS, L"설정", L"settings personalization theme 테마 개인 설정",L"settings", NULL, SHZ_ICON_SETTINGS},
     {SHZ_CMD_SEARCH, L"검색", L"search find 검색 파일 창 앱",L"search", NULL, SHZ_ICON_SEARCH},
     {SHZ_CMD_RUN, L"실행", L"run command 실행 명령",L"run", NULL, SHZ_ICON_RUN},
+    {SHZ_CMD_BROWSER, L"Terrasphere 인터넷", L"terrasphere browser web internet 브라우저 웹 인터넷",L"browser", SYS64 L"TERRASPHERE.EXE", SHZ_ICON_BROWSER},
     {SHZ_CMD_SAPPHIRE, L"Sapphire 사진", L"sapphire image photo 그림 사진",L"sapphire", SYS64 L"SAPPHIRE.EXE", SHZ_ICON_IMAGE},
     {SHZ_CMD_MUZIK, L"Muzik 음악", L"muzik music wav 음악 소리",L"muzik", SYS64 L"MUZIK.EXE", SHZ_ICON_MUSIC},
     {SHZ_CMD_GAMES, L"지뢰 찾기", L"games mines 게임 지뢰 찾기",L"games", SYS64 L"GAMES.EXE", SHZ_ICON_GAME},
@@ -149,7 +150,7 @@ BOOL ShzCommandInvoke(SHZ_COMMAND id)
     case SHZ_CMD_MUZIK:return LaunchFile(L"C:\\SHZ\\SYS64\\MUZIK.EXE",L"play --max-ms 8000 ",L"C:\\SHZ\\MEDIA\\ShizukuStartup.wav");
     case SHZ_CMD_GAMES:return ShzLaunch(L"\"C:\\SHZ\\SYS64\\GAMES.EXE\"",L"C:\\SHZ\\SYS64");
     case SHZ_CMD_CALC: case SHZ_CMD_PAINT: case SHZ_CMD_ARCHIVE: case SHZ_CMD_CLOCK: case SHZ_CMD_CHARMAP:
-    case SHZ_CMD_TASKMGR: case SHZ_CMD_SYSINFO: case SHZ_CMD_SNAKE: case SHZ_CMD_REVERSI: case SHZ_CMD_SUDOKU: {
+    case SHZ_CMD_TASKMGR: case SHZ_CMD_SYSINFO: case SHZ_CMD_SNAKE: case SHZ_CMD_REVERSI: case SHZ_CMD_SUDOKU: case SHZ_CMD_BROWSER: {
         const SHZ_COMMAND_INFO *c = ShzCommandFind(id);
         return c && LaunchFile(c->exe, NULL, L"");
     }

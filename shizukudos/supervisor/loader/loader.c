@@ -549,7 +549,8 @@ static const char g_private_native_profile[] __attribute__((used)) =
 _Static_assert(K64_KERNEL_PA + K64_KERNEL_WINDOW == SHZ_K64_HEAP_GPA && K64_KERNEL_MAX <= K64_KERNEL_WINDOW &&
                !(K64_KERNEL_WINDOW & 0xfffull), "Kernel64 direct boot uses the memholes.h kernel window");
 #define K64_INITRD_PA 0x2000000ull
-#define K64_INITRD_MAX SHZ_NATIVE_ARCHIVE_DEFAULT_BYTES
+/* The installed system's WIN64.IMG; with the compressed browser it is just under 64 MiB, so leave room to grow. */
+#define K64_INITRD_MAX (128ull << 20)
 #define K64_LOW_PA 0x1000ull
 #define K64_LOW_PAGES 7                         /* [0x1000, 0x8000) */
 #define K64_TRAMP_PA 0x5000ull
@@ -835,7 +836,7 @@ static EFI_STATUS k64_prepare(EFI_HANDLE image, EFI_BOOT_SERVICES *bs)
         return k64_refuse(installer ? (EFI_ERROR(status) ? "cannot open \\SHZ\\SETUP\\INSTALL.IMG; this boot volume has no usable installer"
                                                        : "\\SHZ\\SETUP\\INSTALL.IMG is empty or exceeds the compiled installer load limit")
                                    : (EFI_ERROR(status) ? "cannot open \\SHZDOS\\WIN64.IMG"
-                                                       : "\\SHZDOS\\WIN64.IMG is empty or larger than 64 MiB"),
+                                                       : "\\SHZDOS\\WIN64.IMG is empty or larger than 128 MiB"),
                           EFI_ERROR(status) ? status : EFI_SUCCESS);
     }
     /* The installer has a fixed interactive command line. A broken installed

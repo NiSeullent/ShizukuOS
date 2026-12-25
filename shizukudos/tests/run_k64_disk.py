@@ -420,7 +420,8 @@ def main():
     started = time.time()
     cmd, qemu_rc, timed_out, qemu_out, serial = run_qemu(args, accel, image, serial_path, args.memory, False, args.topology)
     ev, exit_code = base.parse(serial)
-    checks = base.evaluate(serial, ev, exit_code, qemu_rc, memory=args.memory)
+    checks = base.evaluate(serial, ev, exit_code, qemu_rc, memory=args.memory,
+                           initrd_bytes=(WIN64 / "WIN64.IMG").stat().st_size)
     e = lambda s: ev.get(s, 0)  # noqa: E731
     checks.append(base.check("AHCI: guest read sector 0 (crc32 and sector count match the host image)",
                              e(13) == (expect_sectors << 32) | expect_crc0,

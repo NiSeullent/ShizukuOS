@@ -40,7 +40,7 @@ static HWND g_app;                              /* the window the menu bar speak
 static WCHAR g_tip_text[96];
 
 static const struct { SHZ_COMMAND cmd; int icon; } pins[] = {
-    { SHZ_CMD_FILES, SHZ_ICON_FOLDER }, { SHZ_CMD_TEXT, SHZ_ICON_EDITOR }, { SHZ_CMD_SAPPHIRE, SHZ_ICON_IMAGE },
+    { SHZ_CMD_FILES, SHZ_ICON_FOLDER }, { SHZ_CMD_BROWSER, SHZ_ICON_BROWSER }, { SHZ_CMD_TEXT, SHZ_ICON_EDITOR }, { SHZ_CMD_SAPPHIRE, SHZ_ICON_IMAGE },
     { SHZ_CMD_MUZIK, SHZ_ICON_MUSIC }, { SHZ_CMD_GAMES, SHZ_ICON_GAME }, { SHZ_CMD_SETTINGS, SHZ_ICON_SETTINGS },
 };
 

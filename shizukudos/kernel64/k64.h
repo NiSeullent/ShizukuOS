@@ -87,6 +87,8 @@ uint64_t mem_ram_top(void);                     /* bytes of guest-physical RAM m
 uint64_t pmm_alloc(void);                       /* zeroed physical page, 0 on exhaustion */
 void pmm_free(uint64_t pa);
 uint64_t pmm_alloc_contig(unsigned n);          /* n contiguous zeroed physical pages (top of the map), 0 on exhaustion */
+void *kmalloc_large(uint64_t bytes);             /* zeroed contiguous pages, for sizes the heap cannot hold */
+void kfree_large(void *p);
 void pmm_free_contig(uint64_t pa, unsigned n);
 uint64_t pmm_free_count(void);
 uint64_t pmm_total_count(void);                 /* pages the page allocator manages */

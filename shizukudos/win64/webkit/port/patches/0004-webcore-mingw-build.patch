@@ -1,0 +1,32 @@
+diff --git a/Source/WebCore/WebCorePrefix.h b/Source/WebCore/WebCorePrefix.h
+index 7da4d89d..7a0b3c3f 100644
+--- a/Source/WebCore/WebCorePrefix.h
++++ b/Source/WebCore/WebCorePrefix.h
+@@ -35,6 +35,13 @@
+ 
+ #include <wtf/Platform.h>
+ 
++#if USE(SHIZUKU) && defined(__cplusplus)
++/* Clang precompiles this prefix before any config.h: the export macros its headers use must already exist. */
++#include "PlatformExportMacros.h"
++#include <JavaScriptCore/JSExportMacros.h>
++#include <pal/ExportMacros.h>
++#endif
++
+ #if defined(__APPLE__)
+ #ifdef __cplusplus
+ #include <cstddef>
+diff --git a/Source/WebCore/accessibility/AXObjectCache.h b/Source/WebCore/accessibility/AXObjectCache.h
+index a58bea28..c75f66c3 100644
+--- a/Source/WebCore/accessibility/AXObjectCache.h
++++ b/Source/WebCore/accessibility/AXObjectCache.h
+@@ -35,6 +35,9 @@
+ #include <WebCore/StyleChange.h>
+ #include <WebCore/Timer.h>
+ #include <WebCore/VisibleUnits.h>
++#if OS(WINDOWS)
++#include <process.h> // getpid() in the accessibility tree dump below
++#endif
+ #include <wtf/CheckedRef.h>
+ #include <wtf/Deque.h>
+ #include <wtf/HashMap.h>

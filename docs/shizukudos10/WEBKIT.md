@@ -162,10 +162,63 @@ Media Foundation, full-screen and resource-usage files. Everything is linked sta
 WebKit/WebKitLegacy are off. The port layer (`port/shizuku/`) builds a WebCore `Page` in the same process, as WebCore's own
 `SVGImage` does. It paints through `GraphicsContextSkia` into a 32-bit top-down DIB (Skia CPU raster). Window messages
 drive the input. Fonts are FreeType through Skia's directory font manager, reading `%WEBKIT_TESTFONTS%` or
-`<windir>\fonts` (`port/webcore/FontManagerShizuku.cpp`). Skia's Ganesh/GL code compiles against ANGLE's headers and a
-stub EGL (`port/egl/shzegl.c`) whose `eglInitialize` fails, and accelerated buffers are disabled at start. Networking
-(R3) uses a `ResourceHandle` on curl.
+`<windir>\fonts` (`port/webcore/FontManagerShizuku.cpp`, which also maps common family names such as Arial,
+sans-serif and Malgun Gothic to the installed Noto fonts and falls back to another installed font for a missing
+character, e.g. Hangul). Skia's Ganesh/GL code compiles against ANGLE's headers and a
+stub EGL (`port/egl/shzegl.c`, plus link-only GL/EGL symbols in `port/egl/shzgl.c`) whose `eglInitialize` fails, and
+accelerated buffers are disabled at start. Loading is a `LoaderStrategy` on the system's WinHTTP (TLS by the runtime's
+Schannel), with `file:` and `data:` (`port/shizuku/ShizukuLoader.cpp`); curl is still built because WebCore links it.
 
 Upstream changes are kept as patches (`port/patches/`, listed in the manifest as `shizuku_port_patches`) and new files
 as an overlay (`port/overlay/`, `shizuku_port_overlay`). `port/build_port.py` restores the patched files, applies
 the patches after W1's patches, and refuses an overlay file that exists upstream.
+
+### 6.3 Terrasphere
+
+`port/programs/Terrasphere.cpp` is the browser: tabs, back/forward/reload/stop/home, address and search bar, bookmarks,
+link status, keyboard shortcuts, a Korean start page (`about:home`) and an offline rendering test page (`about:test`).
+The page itself is WebCore (`port/shizuku/ShizukuBrowser.cpp`). The program's own pages load as `shizuku-page:` documents
+because WebCore cancels every `about:` URL except `about:blank` and `about:srcdoc`.
+
+Build (about 25 minutes on four cores after the toolchain and dependencies; WebCore is not part of `win64/build.py`):
+
+```
+python3 shizukudos/kbuild.py && python3 shizukudos/win64/build.py
+python3 shizukudos/win64/webkit/deps/toolchain.py && python3 shizukudos/win64/webkit/deps/build_deps.py
+python3 shizukudos/win64/webkit/port/build_port.py --target T_WK_RENDER,Terrasphere
+python3 shizukudos/win64/webkit/port/tests/run_wk_render.py
+python3 shizukudos/win64/webkit/port/tests/run_terrasphere.py
+python3 shizukudos/win64/build.py   # again: packs the built browser into WIN64.IMG
+python3 tools/build_ci_iso.py --boot-test
+```
+
+**Packaging.** `win64/build.py` packs the browser whenever it is built (and needs `llvm-strip` and the `brotli` tool):
+`\SHZ\SYS64\TERRASPHERE.EXE` is a small launcher (`port/programs/TerrasphereLauncher.c`) and
+`\SHZ\SYS64\TERRASPHERE.PAK` holds the stripped program, libc++ and libunwind as one Brotli stream (about 30 MB instead
+of 112 MB). The first start unpacks into `%TEMP%\Terrasphere` behind a "preparing" window. On an installed system that is
+on the disk, so later starts skip the unpacking until the package changes. Without a WebKit build the image has neither
+file and the shell hides the entry, so CI images have no browser.
+
+**Where it is.** It is in `WIN64.IMG` (about 64 MB with the browser) on the ISO and on the installed system's ESP.
+`install/mkpayload.py` leaves it out of the installer's own runtime and of `SYSTEM.ARC`, which keeps `INSTALL.IMG` under
+its 128 MiB bound (121 MB measured). The UEFI loader's Kernel64 archive limit is 128 MiB (was 64 MiB).
+
+Three kernel changes were needed for it:
+
+- the RAM volume takes files larger than the kernel heap (contiguous pages, up to 256 MiB);
+- the Windows cryptographic providers are in the registry from boot: a signed-in user cannot write HKLM, so the
+  first-use registration failed and the browser closed at start;
+- a signed-in user can list a folder other than a drive root: `FindFirstFile` opens `dir\`, which the account path rule
+  refused, so no fonts were found and pages had no text.
+
+The last two also apply to every other program run by a signed-in user.
+
+### 6.4 Open items
+
+- A `main` that returns ends in `abort()` (exit code 3) during CRT teardown; the programs leave with `ExitProcess`.
+  The failing static destructor has not been identified.
+- The stripped program is about 112 MB (61 MB code, 31 MB mostly ICU data). Unpacked, it takes that much of the RAM
+  volume on a live boot, or of the disk on an installed system.
+- No JIT (C loop), no GPU, no audio/video, no downloads, no persistent cookies or cache, no certificate error page.
+- Evidence is `GUEST_RUN` under QEMU TCG only; no KVM or hardware run.
+

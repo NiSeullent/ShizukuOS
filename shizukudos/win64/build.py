@@ -10,6 +10,7 @@ Export lists are generated from the sources: every function defined with NTAPI i
 every K32API function in kernel32 is exported, so an API exists exactly when it has a body.
 """
 import argparse
+import hashlib
 import importlib.util
 import json
 import re
@@ -516,6 +517,47 @@ def build_wineport():
                    for n, m in res["modules"].items()}
 
 
+def webkit_browser_files(packed):
+    """The Terrasphere browser, when webkit/port/build_port.py --target Terrasphere,TerrasphereLauncher has built it.
+    WebKit is not part of this build (it takes about an hour on four cores): without it the image has no browser and the
+    shell hides the entry. The program is over 100 MiB, more than the boot loader and the installer media hold, so it
+    travels as a Brotli stream (TERRASPHERE.PAK, about a quarter of that) with a small launcher, TERRASPHERE.EXE, that
+    unpacks it at first start (webkit/port/programs/TerrasphereLauncher.c). `packed` is the upper-case set of paths
+    already in the archive."""
+    exe = BUILD / "win64/webkit/shizuku/bin/Terrasphere.exe"
+    launcher = exe.with_name("TerrasphereLauncher.exe")
+    runtime = BUILD / "webkit/toolchain/x86_64-w64-mingw32/bin"
+    sources = [exe, runtime / "libc++.dll", runtime / "libunwind.dll"]
+    if not all(f.is_file() for f in [launcher, *sources]):
+        return []
+    strip = shutil.which("llvm-strip-18") or shutil.which("llvm-strip") or shutil.which("x86_64-w64-mingw32-strip")
+    brotli = shutil.which("brotli")
+    if not strip or not brotli:
+        raise SystemExit("the browser is built, but packing it needs llvm-strip and brotli (apt-get install llvm brotli)")
+    stage = OUT / "webkit-image"
+    stage.mkdir(parents=True, exist_ok=True)
+    contents = []
+    for f in [*sources, launcher]:
+        run([strip, "--strip-all", "-o", str(stage / f.name), str(f)])
+    for f in sources:
+        contents.append((f.name, (stage / f.name).read_bytes()))
+    raw = struct.pack("<8sII", b"SHZPAK1", len(contents), 0)
+    raw += b"".join(struct.pack("<48sQ", name.encode("ascii"), len(data)) for name, data in contents)
+    raw += b"".join(data for _, data in contents)
+    # Compressing takes minutes: keep the result for the same input.
+    pak, key = stage / "TERRASPHERE.PAK", stage / "TERRASPHERE.PAK.sha256"
+    digest = hashlib.sha256(raw).hexdigest()
+    if not pak.is_file() or not key.is_file() or key.read_text() != digest:
+        (stage / "TERRASPHERE.RAW").write_bytes(raw)
+        key.unlink(missing_ok=True)
+        run([brotli, "--force", "--quality=10", "--lgwin=24", "-o", str(pak), str(stage / "TERRASPHERE.RAW")])
+        (stage / "TERRASPHERE.RAW").unlink()
+        key.write_text(digest)
+    out = [("\\SHZ\\SYS64\\TERRASPHERE.EXE", (stage / launcher.name).read_bytes()),
+           ("\\SHZ\\SYS64\\TERRASPHERE.PAK", pak.read_bytes())]
+    return [(path, data) for path, data in out if path.upper() not in packed]
+
+
 def runtime_source_paths():
     """Local build inputs, including patches, specs, resources and shipped fixtures."""
     suffixes = {".c", ".cpp", ".cc", ".cxx", ".h", ".s", ".asm", ".rc", ".json", ".py", ".patch",
@@ -605,6 +647,7 @@ def main():
             raise RuntimeError("SHZDESK.EXE has unresolved imports: " + ", ".join(bad))
         files += desktop_files if native_desktop else desktop_files[1:]
     desktop_info["default"] = "native shell" if native_desktop else "development desktop (apps/shzdesk)"
+    files += webkit_browser_files({path.upper() for path, _ in files})
     data_dir = W64 / "tests" / "data"
     if data_dir.exists():
         for f in sorted(data_dir.iterdir()):
