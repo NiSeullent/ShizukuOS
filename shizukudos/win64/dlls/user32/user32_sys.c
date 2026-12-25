@@ -1144,3 +1144,24 @@ void u32_private_message(const shz_msg_t *m)
         break;
     }
 }
+
+/* ---------------------------------------------------------------- desktop appearance (ShizukuOS extension) */
+/* SHZ_LOOK_* (shzdesign.h): the window manager keeps the value and accepts changes from the shell's process only. */
+DLLAPI BOOL WINAPI ShzSetDesktopAppearance(DWORD flags)
+{
+    shz_winop_t o;
+    if (!u32_display(0)) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+    memset(&o, 0, sizeof o);
+    o.op = SHZ_WOP_SET_APPEARANCE;
+    o.flags = flags;
+    return winop(&o) >= 0;
+}
+
+DLLAPI DWORD WINAPI ShzGetDesktopAppearance(void)
+{
+    shz_winop_t o;
+    if (!u32_display(0)) return 0;
+    memset(&o, 0, sizeof o);
+    o.op = SHZ_WOP_GET_APPEARANCE;
+    return winop(&o) >= 0 ? o.flags : 0;
+}

@@ -67,6 +67,10 @@
 #include "../dead_screen/native.h"
 #include "gfx_present_layout.h"
 #include "gfx_written_coverage.h"
+#include "../win64/include/shzdesign.h"
+
+#define WS_EX_LAYERED_ 0x00080000u
+#define CS_DROPSHADOW_ 0x00020000u
 
 kmutex_t gfx_lock;
 gwin_t *g_win;
@@ -74,6 +78,7 @@ static gclass_t *g_cls;
 gqueue_t *g_fg_q;
 static uint32_t win_gen;
 static uint64_t shell_window;            /* gfx_lock: cleared when this window (or its owning thread) dies */
+static uint32_t g_look;                  /* gfx_lock: SHZ_LOOK_* chosen by the desktop shell */
 static int wm_ready;
 static kmutex_t wm_init_lock;
 #define DESKTOP (&g_win[0])
@@ -184,6 +189,17 @@ void wm_client_origin(gwin_t *w, int32_t *sx, int32_t *sy)
     *sy += w->nct;
 }
 
+/* Which windows cast a drop shadow: captioned top-level windows and CS_DROPSHADOW pop-ups, when the shell asks. */
+static int casts_shadow(const gwin_t *w)
+{
+    if (!(g_look & SHZ_LOOK_SHADOWS) || w->parent != DESKTOP || (w->style & (SHZ_WS_MAXIMIZE | SHZ_WS_CHILD)) || w->msgonly ||
+        (w->exstyle & WS_EX_LAYERED_))
+        return 0;
+    if ((w->style & SHZ_WS_CAPTION) == SHZ_WS_CAPTION) return 1;
+    return w->cls && (w->cls->style & CS_DROPSHADOW_);
+}
+
+/* The screen area a window paints, shadow included: what has to be recomposed when it changes. */
 int wm_screen_rect(gwin_t *w, shz_rect_t *r)
 {
     int32_t ox, oy;
@@ -191,6 +207,10 @@ int wm_screen_rect(gwin_t *w, shz_rect_t *r)
     shz_rect_t scr = { 0, 0, (int32_t)g_fb.width, (int32_t)g_fb.height };
     abs_origin(w, &ox, &oy);
     r->left = ox; r->top = oy; r->right = ox + w->w; r->bottom = oy + w->h;
+    if (casts_shadow(w)) {
+        r->left -= SHZ_SHADOW_SIZE; r->right += SHZ_SHADOW_SIZE;
+        r->top -= SHZ_SHADOW_SIZE; r->bottom += SHZ_SHADOW_SIZE + SHZ_SHADOW_DROP;
+    }
     for (p = w->parent; p && p != DESKTOP; p = p->parent) {
         int32_t cx, cy;
         shz_rect_t cr, o;
@@ -247,6 +267,7 @@ static void ring(int l, int t, int r, int b, uint32_t tl, uint32_t br, const shz
 #define NC_TEXT_ACTIVE 0x001d1d1fu
 #define NC_TEXT_INACTIVE 0x0099999eu
 #define NC_DOT_OFF 0x00d1d1d6u
+#define NC_DARK (g_look & SHZ_LOOK_DARK)
 
 /* rounded corners: captioned, not maximised, top level */
 static int corner_radius(const gwin_t *w)
@@ -324,6 +345,48 @@ static void fill_nc(int l, int t, int r, int b, uint32_t c, const shz_rect_t *wr
     }
 }
 
+static int isqrt_small(int v)
+{
+    int r = 0;
+    while ((r + 1) * (r + 1) <= v) ++r;
+    return r;
+}
+
+/* Darken what is already composed around (and, at the rounded corners, under) a window: a soft shadow that falls off
+ * with the square of the distance from the window's rounded outline, shifted down a little. The window is composed on
+ * top afterwards, so pixels its body covers for certain are skipped. */
+static void draw_shadow(const gwin_t *w, const shz_rect_t *clip)
+{
+    const int captioned = (w->style & SHZ_WS_CAPTION) == SHZ_WS_CAPTION;
+    const int rad = captioned ? SHZ_CORNER_R : SHZ_POPUP_RADIUS;
+    const unsigned peak = !captioned || is_active_root(w) ? SHZ_SHADOW_ALPHA_ACTIVE : SHZ_SHADOW_ALPHA_INACTIVE;
+    const int S = SHZ_SHADOW_SIZE;
+    const int l = w->x, t = w->y, r = w->x + w->w, b = w->y + w->h;
+    const int st = t + SHZ_SHADOW_DROP, sb = b + SHZ_SHADOW_DROP;
+    shz_rect_t outer = { l - S, st - S, r + S, sb + S }, o;
+    int x, y;
+    if (!rc_isect(&outer, clip, &o)) return;
+    for (y = o.top; y < o.bottom; ++y) {
+        const int dy = y < st + rad ? st + rad - y : y >= sb - rad ? y - (sb - rad - 1) : 0;
+        const int body_row = y >= t && y < b;
+        const int inset = body_row && y >= t + rad && y < b - rad ? 0 : rad;   /* how far the body reaches in this row */
+        for (x = o.left; x < o.right; ++x) {
+            int dx, d;
+            uint32_t *p;
+            unsigned k, a;
+            if (body_row && x >= l + inset && x < r - inset) { x = r - inset - 1; continue; }
+            dx = x < l + rad ? l + rad - x : x >= r - rad ? x - (r - rad - 1) : 0;
+            d = (dx && dy ? isqrt_small(dx * dx + dy * dy) : dx + dy) - rad;
+            if (d < 0) d = 0;
+            if (d >= S) continue;
+            k = (unsigned)(S - d);
+            a = 256u - peak * k * k / (unsigned)(S * S);
+            p = tgt_at(x, y);
+            *p = ((((*p & 0x00ff00ffu) * a) >> 8) & 0x00ff00ffu) | ((((*p & 0x0000ff00u) * a) >> 8) & 0x0000ff00u);
+        }
+    }
+}
+
 static void draw_nc(gwin_t *w, int ox, int oy, const shz_rect_t *clip)
 {
     const int cw = client_w(w), ch = client_h(w);
@@ -331,8 +394,9 @@ static void draw_nc(gwin_t *w, int ox, int oy, const shz_rect_t *clip)
     const shz_rect_t wr = { ox, oy, ox + w->w, oy + w->h };
     const int captioned = (w->style & SHZ_WS_CAPTION) == SHZ_WS_CAPTION;
     const int active = is_active_root(w) || !captioned;
-    const uint32_t face = active ? NC_FACE_ACTIVE : NC_FACE_INACTIVE;
-    const uint32_t border = active ? NC_BORDER_ACTIVE : NC_BORDER_INACTIVE;
+    const uint32_t face = NC_DARK ? (active ? SHZ_DARK_CAPTION : SHZ_DARK_CAPTION_OFF) : (active ? NC_FACE_ACTIVE : NC_FACE_INACTIVE);
+    const uint32_t border = NC_DARK ? SHZ_DARK_BORDER : (active ? NC_BORDER_ACTIVE : NC_BORDER_INACTIVE);
+    const uint32_t line = NC_DARK ? SHZ_DARK_LINE : NC_LINE;
     const int rad = corner_radius(w);
     int frame;
     if (!(w->ncl | w->nct | w->ncr | w->ncb)) return;
@@ -357,13 +421,13 @@ static void draw_nc(gwin_t *w, int ox, int oy, const shz_rect_t *clip)
         static const uint32_t dot[3] = { 0x00ff5f57u, 0x00febc2eu, 0x0028c840u };
         const int cl = wr.left + frame, ct = wr.top + frame, cr = wr.right - frame, cb = ct + SHZ_CAPTION_H - 1;
         int n, left = cl + 8;
-        fillc(cl, cb, cr, cb + 1, NC_LINE, clip);
+        fillc(cl, cb, cr, cb + 1, line, clip);
         if (w->style & SHZ_WS_SYSMENU) {
             for (n = SHZ_CAPBTN_CLOSE; n <= SHZ_CAPBTN_ZOOM; ++n) {
                 const int on = shz_capbtn_enabled(w->style, w->exstyle, n);
                 if ((w->exstyle & SHZ_WS_EX_TOOLWINDOW) && n != SHZ_CAPBTN_CLOSE) continue;
                 draw_dot(cl + SHZ_CAPBTN_FIRST + (n - 1) * SHZ_CAPBTN_STEP, ct + SHZ_CAPTION_H / 2,
-                         on && active ? dot[n - 1] : NC_DOT_OFF, on ? n : 0, clip);
+                         on && active ? dot[n - 1] : NC_DARK ? SHZ_DARK_DOT_OFF : NC_DOT_OFF, on ? n : 0, clip);
                 left = cl + SHZ_CAPBTN_FIRST + (n - 1) * SHZ_CAPBTN_STEP + SHZ_CAPBTN_STEP / 2 + 6;
             }
         }
@@ -376,12 +440,13 @@ static void draw_nc(gwin_t *w, int ox, int oy, const shz_rect_t *clip)
             if (tx + tw < cap.right) cap.right = tx + tw;
             if (rc_isect(&cap, clip, &o))
                 gfx_text(tgt_px, (int)tgt_w, (int)tgt_w, (int)tgt_h, tx, ty, w->title, w->title_len,
-                         active ? NC_TEXT_ACTIVE : NC_TEXT_INACTIVE, o.left, o.top, o.right, o.bottom);
+                         NC_DARK ? (active ? SHZ_DARK_TEXT : SHZ_DARK_TEXT_OFF) : (active ? NC_TEXT_ACTIVE : NC_TEXT_INACTIVE),
+                         o.left, o.top, o.right, o.bottom);
         }
     }
     if (w->exstyle & SHZ_WS_EX_CLIENTEDGE) {
         ring(cx - 2, cy - 2, cx + cw + 2, cy + ch + 2, face, face, clip);
-        ring(cx - 1, cy - 1, cx + cw + 1, cy + ch + 1, NC_LINE, NC_LINE, clip);
+        ring(cx - 1, cy - 1, cx + cw + 1, cy + ch + 1, line, line, clip);
     }
 }
 
@@ -414,7 +479,6 @@ static void blit_written_surface(const gwin_t *w,int ox,int oy,const shz_rect_t 
     }
 }
 
-#define WS_EX_LAYERED_ 0x00080000u
 #define WS_EX_TRANSPARENT_ 0x00000020u
 #define LWA_COLORKEY_ 1u
 #define LWA_ALPHA_ 2u
@@ -555,8 +619,11 @@ void wm_damage(const shz_rect_t *r0)
     } else {
         w = top;
     }
-    for (; w; w = w->prev)
+    for (; w; w = w->prev) {
+        if (casts_shadow(w) && (w->style & SHZ_WS_VISIBLE) && !(w->style & SHZ_WS_MINIMIZE) && render_authorized(w))
+            draw_shadow(w, &r);
         compose_win(w, w->x, w->y, &r);
+    }
     gin_draw_pointer(&r);
     gfx_fb_present(r.left, r.top, r.right - r.left, r.bottom - r.top);
 }
@@ -1869,6 +1936,34 @@ static int32_t winop_print(process_t *cur, gwin_t *w, shz_winop_t *o)
     return STATUS_SUCCESS;
 }
 
+/* The desktop's appearance. Once a shell window exists only its process may change it. */
+static int32_t winop_appearance(process_t *cur, shz_winop_t *o)
+{
+    int32_t st = STATUS_SUCCESS;
+    gwin_t *shell;
+    uint32_t i;
+    mutex_lock(&gfx_lock);
+    if (o->op == SHZ_WOP_GET_APPEARANCE) o->flags = g_look;
+    else {
+        shell = shell_window ? wm_lookup(shell_window) : 0;
+        if (shell && !wm_owner_ok(cur, shell)) st = STATUS_ACCESS_DENIED;
+        else if ((o->flags & SHZ_LOOK_MASK) != g_look) {
+            shz_rect_t all = { 0, 0, (int32_t)g_fb.width, (int32_t)g_fb.height };
+            g_look = o->flags & SHZ_LOOK_MASK;
+            for (i = 1; i < GFX_MAX_WINDOWS; ++i) {
+                gwin_t *w = &g_win[i];
+                shz_rect_t full;
+                if (!w->used || w == DESKTOP || client_w(w) <= 0 || client_h(w) <= 0) continue;
+                full.left = 0; full.top = 0; full.right = client_w(w); full.bottom = client_h(w);
+                gq_invalidate(w, &full, 1, SHZ_INV_ERASE);
+            }
+            wm_damage(&all);
+        }
+    }
+    mutex_unlock(&gfx_lock);
+    return st;
+}
+
 static int32_t sys_winop(process_t *cur, uint64_t arg)
 {
     shz_winop_t o;
@@ -1876,6 +1971,11 @@ static int32_t sys_winop(process_t *cur, uint64_t arg)
     int32_t st = STATUS_SUCCESS;
     shz_rect_t *rg = 0;
     if (copy_from_user(cur, &o, arg, sizeof o)) return STATUS_ACCESS_VIOLATION;
+    if (o.op == SHZ_WOP_SET_APPEARANCE || o.op == SHZ_WOP_GET_APPEARANCE) {
+        st = winop_appearance(cur, &o);
+        if (!st && copy_to_user(cur, arg, &o, sizeof o)) return STATUS_ACCESS_VIOLATION;
+        return st;
+    }
     if (o.op == SHZ_WOP_SET_REGION && o.bits) {                     /* read the rectangles before taking the lock */
         if (!o.count || o.count > WOP_MAX_RGN) return STATUS_INVALID_PARAMETER;
         rg = kmalloc(o.count * sizeof *rg);
