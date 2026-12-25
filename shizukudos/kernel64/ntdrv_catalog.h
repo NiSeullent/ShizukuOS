@@ -22,7 +22,7 @@
 #define SHZ_DRVCAT_ID_CHARS 64u                 /* longest: PCI\VEN_xxxx&DEV_xxxx&SUBSYS_xxxxxxxx&REV_xx (47) + NUL */
 #define SHZ_DRVCAT_MAX_HWIDS 4u
 #define SHZ_DRVCAT_MAX_COMPAT 8u
-#define SHZ_DRVCAT_MAX_ENTRY_IDS 4u
+#define SHZ_DRVCAT_MAX_ENTRY_IDS 128u            /* the Intel Ethernet entry lists ~115 ids; a rank holds 256 */
 #define SHZ_DRVCAT_NO_RANK 0xffffffffu
 
 /* One PCI function as read from configuration space (read-only fields; no BAR sizing). */

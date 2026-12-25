@@ -871,6 +871,16 @@ void net_timers(uint64_t now)
     tcp_timers(now);
 }
 
+/* Autonegotiation takes seconds on a real link and frames sent meanwhile are lost: discovery starts over when the link
+ * comes up, instead of waiting out the retransmission backoff. */
+static void net_link_update(void)
+{
+    const int up = nic_link_up();
+    if (up && !g_net.link_up && (g_net.dhcp_state == DHCP_SELECTING || g_net.dhcp_state == DHCP_REQUESTING))
+        dhcp_start();
+    g_net.link_up = up;
+}
+
 static void net_thread(void *arg)
 {
     uint64_t last_timer = 0;
@@ -879,7 +889,7 @@ static void net_thread(void *arg)
         sem_wait_timeout(&g_nic_kick, 10);
         net_lock();
         if (g_net.nic_present) {
-            g_net.link_up = nic_link_up();
+            net_link_update();
             nic_rx_drain(net_rx_frame);
         }
         tcp_flush_acks();
@@ -934,7 +944,7 @@ int net_ensure_init(void)
             g_net.link_up = nic_link_up();
         } else {
 #ifdef SHZ_STANDALONE
-            kprintf("K64 net: no rtl8139 NIC; loopback only\n");
+            kprintf("K64 net: no supported NIC; loopback only\n");
 #else
             kprintf("K64 net: Supervisor profile has no NIC; loopback only\n");
 #endif
@@ -945,13 +955,17 @@ int net_ensure_init(void)
         }
         g_net.stack_up = 1;
         if (g_net.nic_present) {
-            const uint64_t start = net_now();
+            uint64_t start = net_now();
+            while (!nic_link_up() && net_now() - start < 4000)      /* no link after 4 s: go on, net_link_update retries */
+                thread_sleep_ms(20);
+            start = net_now();
             net_lock();
+            g_net.link_up = nic_link_up();
             dhcp_start();
-            while (g_net.dhcp_state != DHCP_BOUND && net_now() - start < 8000)
+            while (g_net.dhcp_state != DHCP_BOUND && nic_link_up() && net_now() - start < 8000)
                 net_sleep(20);
             if (g_net.dhcp_state != DHCP_BOUND)
-                kprintf("K64 net: DHCP did not complete within 8 s; retrying in the background\n");
+                kprintf("K64 net: no DHCP lease yet (link %s); retrying in the background\n", nic_link_up() ? "up" : "down");
             net_unlock();
         }
     }
