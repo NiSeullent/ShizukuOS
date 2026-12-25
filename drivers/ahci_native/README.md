@@ -74,8 +74,12 @@ interrupts and stops **every implemented port**: clear ST, wait up to 500 ms for
 CR; clear FRE, wait up to 500 ms for FR. Nonselected ports remain stopped.
 There is no restoration of firmware state on close.
 
-The selected port must already have an active link; `AHCI_AUTO_PORT` chooses the
-first candidate without a known unsupported signature. A cold controller may
+Before selecting a port the core brings links up: it sets PxCMD.SUD/POD (staggered
+spin-up), asks a port left in partial or slumber to become active, forbids further
+link power management (PxSCTL.IPM = 3), waits up to 200 ms, and issues one COMRESET
+to a port that reports a device but no usable link. `AHCI_AUTO_PORT` then chooses the
+first candidate without a known unsupported signature. A signature FIS that has not
+arrived after 1 s (or a device still busy after 10 s) also gets one COMRESET. A cold controller may
 report SIG `0xffffffff` and TFD `0x7f` until FIS reception is enabled. The adapter
 therefore confirms the ATA signature and ready task file only after installing
 its own receive buffer and enabling FRE, while ST is still clear. Unknown
@@ -87,9 +91,9 @@ Outstanding CI/SACT entries are
 rejected before replacing any DMA address. The adapter programs the DMA bases,
 acknowledges existing port error/status bits, enables FIS reception, then starts
 the command engine. Port multipliers and inherited enabled FIS-based switching
-(which requires a larger receive area) are rejected. Cold-link bring-up, power-up
-in standby, COMRESET, command-list override recovery and global HBA reset are
-deliberately absent. A port requiring them returns an error.
+(which requires a larger receive area) are rejected. Power-up in standby, command-list override
+recovery and global HBA reset are deliberately absent. A port requiring them
+returns an error.
 
 Four ATA opcodes can be submitted: `0xec` IDENTIFY DEVICE, `0x25` READ DMA EXT,
 and, only after an `allow_write = 1` open, `0x35` WRITE DMA EXT and `0xea` FLUSH
