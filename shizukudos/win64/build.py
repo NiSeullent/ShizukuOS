@@ -10,6 +10,7 @@ Export lists are generated from the sources: every function defined with NTAPI i
 every K32API function in kernel32 is exported, so an API exists exactly when it has a body.
 """
 import argparse
+import importlib.util
 import json
 import re
 import shutil
@@ -259,7 +260,6 @@ def build_crt():
 
 def load_gfxlibs():
     """gfxlibs/build.py (pinned graphics and data libraries), loaded by path: this file is also called build.py."""
-    import importlib.util
     spec = importlib.util.spec_from_file_location("gfxlibs_build", W64 / "gfxlibs" / "build.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -321,6 +321,43 @@ def build_sys_apps(module_libs=(), crt_obj=None):
         run(cmd)
         apps[d.name] = (exe, cmd)
     return apps
+
+
+def build_desktop(crt_obj):
+    """The native ShizukuShell desktop (integration/shizuku-shell) as SHZDESK.EXE, the image Kernel64 starts for the
+    desktop and for first-boot account creation (kernel64/autorun.c). Its own build.py owns the source list; here it
+    is linked against this build's DLLs and draws text through gdi32 (src/text_gdi.c), so it carries no second font
+    library. Returns (archive files, receipt); a tree without that backend is reported as skipped."""
+    root = REPO / "integration" / "shizuku-shell"
+    if not (root / "src" / "text_gdi.c").is_file():
+        return [], {"skipped": "integration/shizuku-shell/src/text_gdi.c is absent (the gdi32 text backend)"}
+
+    def load(name, path):
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    shell = load("shizuku_shell_build", root / "build.py")
+    themes = load("shizuku_theme_extension", root / "tools" / "build_theme_extension.py")
+    work = OUT / "desktop"
+    work.mkdir(parents=True, exist_ok=True)
+    rc, res = work / "shell_ko.rc", work / "shell_ko.res.o"
+    run([sys.executable, root / "tools" / "gen_rc.py", rc])
+    run([WINDRES, "-c", "65001", "-O", "coff", rc, res])
+    includes = [root / "src", REPO / "integration" / "shizuku-font", root / "font23-native", W64 / "include",
+                W64 / "crt", W64 / "apps" / "elevate", SHZ / "abi"]
+    sources = [root / "src" / n for n in [*shell.SOURCES, "text_gdi.c"]] + [W64 / "apps" / "elevate" / "secret.c"]
+    exe = OUT / "SHZDESK.EXE"
+    run([CC, *COMMON, "-DSHZ_THEME_NATIVE", *[x for i in includes for x in ("-I", i)],
+         "-nostdlib", "-Wl,--entry,ShzStart", "-Wl,--subsystem,windows", "-Wl,--kill-at", "-Wl,--dynamicbase",
+         "-Wl,--nxcompat", *sources, crt_obj, res, "-L", OUT, *[f"-l{d}" for d in shell.DLLS], "-lgcc", "-o", exe])
+    data = {r["media_target"]: (REPO / r["source"]).read_bytes() for r in themes.theme_map()}
+    data |= {themes.TARGET_ROOT + n: (root / "themes" / n).read_bytes() for n in themes.THEME_LICENSE_FILES}
+    files = [("\\SHZ\\SYS64\\SHZDESK.EXE", exe.read_bytes())]
+    files += [(target.removeprefix("C:"), content) for target, content in sorted(data.items())]
+    return files, {"SHZDESK.EXE": sha256_file(exe), "sources": [p.name for p in sources],
+                   "themes": sorted(data)}
 
 
 CLANGXX = "clang++"
@@ -458,7 +495,6 @@ def pack_archive(files):
 
 def build_wineport():
     """DLLs ported from the pinned Wine tree (wineport/build.py): list of (archive path, bytes) plus the result."""
-    import importlib.util
     spec = importlib.util.spec_from_file_location("wineport_build", W64 / "wineport" / "build.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -478,6 +514,9 @@ def runtime_source_paths():
     return sorted({p for directory in (W64, SHZ / "install", SHZ / "abi")
                    for p in directory.rglob("*") if p.is_file() and p.suffix.lower() in suffixes}
                   | {p for p in (REPO / "integration" / "shizuku-font").glob("*.[ch]")}
+                  | {p for sub in ("src", "res", "tools", "themes", "font23-native")
+                     for p in (REPO / "integration" / "shizuku-shell" / sub).rglob("*")
+                     if p.is_file() and p.suffix.lower() in suffixes | {".in", ".txt"}}
                   | {SHZ / "accounts/account.h", SHZ / "accounts/sha256.c", SHZ / "accounts/sha256.h", SHZ / "kernel64/setup_native_abi.h", NTSYS, SHZ / "tools/shzlib.py", SHZ / "upstream/manifest.json",
                      SHZ / "kcommon/nt_process_priority.h", SHZ / "kcommon/nt_sched_policy.h",
                      SHZ / "boot_profile/storage/provenance.h",
@@ -487,6 +526,8 @@ def runtime_source_paths():
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--no-wineport", action="store_true", help="do not build/pack the DLLs ported from Wine")
+    ap.add_argument("--dev-desktop", action="store_true",
+                    help="keep the development desktop (apps/shzdesk) as SHZDESK.EXE, as tests/run_k64_desktop.py drives it")
     args = ap.parse_args()
     for tool in (CC, DLLTOOL, WINDRES, "openssl"):
         if not shutil.which(tool):
@@ -513,6 +554,7 @@ def main():
     sys_apps = build_sys_apps(runtime_libs, crt_obj)
     apps.update(build_cxx_apps(runtime_libs))
     test_dlls = build_test_dlls()
+    desktop_files, desktop_info = build_desktop(crt_obj)
     files = [("\\SHZ\\SYS64\\ntdll.dll", ntdll.read_bytes()), ("\\SHZ\\SYS64\\kernel32.dll", k32.read_bytes())]
     for name, m in sorted(modules.items()):
         if name not in overrides:
@@ -529,8 +571,12 @@ def main():
     for name, (dll, _) in sorted(test_dlls.items()):
         files.append((f"\\SHZ\\TESTS\\{dll.name}", dll.read_bytes()))
     files.append(("\\SHZ\\SETUP\\SHZSETUP.EXE", setup_exe.read_bytes()))
+    # Kernel64 starts \SHZ\SYS64\SHZDESK.EXE as the desktop: that is the native shell whenever it can be built, and the
+    # older development desktop of the same name moves aside (--dev-desktop swaps them back for its own test).
+    native_desktop = bool(desktop_files) and not args.dev_desktop
     for name, (exe, _) in sorted(sys_apps.items()):
-        files.append((f"\\SHZ\\SYS64\\{exe.name.upper()}", exe.read_bytes()))
+        packed_name = "SHZDEVDESK.EXE" if name == "shzdesk" and native_desktop else exe.name.upper()
+        files.append((f"\\SHZ\\SYS64\\{packed_name}", exe.read_bytes()))
     # Default native shell (apps/shizuku_shell): every import must resolve against the DLLs that are really packed into
     # the same archive; unresolved imports fail the build.
     shell_import_audit = None
@@ -541,6 +587,14 @@ def main():
         if bad:
             raise RuntimeError("shizuku_shell has unresolved imports: " + ", ".join(bad))
         shell_import_audit = {"unresolved": 0, "dlls_checked": sorted(import_audit.imports(sys_apps["shizuku_shell"][0].read_bytes()))}
+    if desktop_files:
+        packed_dlls = {p.rsplit("\\", 1)[-1].lower(): d for p, d in files
+                       if p.upper().startswith("\\SHZ\\SYS64\\") and p.upper().endswith(".DLL")}
+        bad = import_audit.audit(desktop_files[0][1], packed_dlls)
+        if bad:
+            raise RuntimeError("SHZDESK.EXE has unresolved imports: " + ", ".join(bad))
+        files += desktop_files if native_desktop else desktop_files[1:]
+    desktop_info["default"] = "native shell" if native_desktop else "development desktop (apps/shzdesk)"
     data_dir = W64 / "tests" / "data"
     if data_dir.exists():
         for f in sorted(data_dir.iterdir()):
@@ -593,6 +647,7 @@ def main():
                       for n, (d, cmd) in test_dlls.items()},
         "wineport": wine_info,
         "gfxlibs": gfx_info,
+        "desktop": desktop_info,
         "shell": {"default_image": "\\SHZ\\SYS64\\SHIZUKU_SHELL.EXE", "built": "shizuku_shell" in sys_apps,
                   "import_audit": shell_import_audit, "legacy_selectable": "shz.shell=shzdesk"},
         "public_trust_fixtures": trust_info,
