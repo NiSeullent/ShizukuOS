@@ -22,7 +22,7 @@
  * from the "nvme" worker thread, never from the interrupt handler. BLK_CTL_IRQ_MODE switches MSI-X/INTx/poll live.
  *
  * Errors and recovery: a non-zero CQE status fails the request (logged with SCT/SC). A command outstanding longer
- * than the timeout (default 5 s) triggers a controller reset: CC.EN=0, wait RDY=0, rebuild admin + I/O queues,
+ * than the timeout (default 30 s) triggers a controller reset: CC.EN=0, wait RDY=0, rebuild admin + I/O queues,
  * re-enable interrupts, resubmit every outstanding command from its saved SQE (up to NVME_RETRIES times, then it
  * fails). A controller that does not come back is marked dead and every request fails fast. BLK_CTL_TIMEOUT_TEST puts
  * a READ into the SQ without ringing the doorbell to exercise exactly that path. FLUSH is sent when VWC reports a
@@ -36,7 +36,7 @@
 int nvme_blk_init(void) { return 0; }                   /* Supervisor profile: no passed-through controller */
 #else
 
-#define NVME_MAX_CTRL 2
+#define NVME_MAX_CTRL 8                                 /* "nvme0".."nvme7" */
 #define NVME_MAX_NS 4
 #define NVME_QD 64u                                     /* SQ/CQ entries of the admin and the I/O queue (1 page each) */
 #define NVME_SLOTS 32u                                  /* I/O commands in flight */
@@ -937,7 +937,7 @@ static int ctrl_init(nvme_ctrl_t *c, const pci_dev_t *pd)
     const uint8_t *id;
     c->pci = *pd;
     c->intx_line = -1;
-    c->timeout_ms = 5000;
+    c->timeout_ms = 30000;                              /* a drive in a deep power state or busy with internal work */
     mutex_init(&c->admin_lock);
     sem_init(&c->slot_sem, 0);
     sem_init(&c->worker_sem, 0);
