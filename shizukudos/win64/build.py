@@ -301,6 +301,10 @@ def build_setup(module_libs=(), crt_obj=None):
     return exe, cmd
 
 
+# windowed programs: no console is created for them
+GUI_APPS = {"calc", "paint", "taskmgr", "clock", "archive", "sysinfo", "charmap", "snake", "reversi", "sudoku"}
+
+
 def build_sys_apps(module_libs=(), crt_obj=None):
     """System programs: every win64/apps/<name>/ containing *.c builds <name>.exe, packed as \\SHZ\\SYS64\\<NAME>.EXE
     (not a T_*.EXE self-check: the kernel's test run does not start it)."""
@@ -312,8 +316,9 @@ def build_sys_apps(module_libs=(), crt_obj=None):
             continue
         exe = OUT / f"{d.name}.exe"
         crt = W64 / "crt"
-        cmd = [CC, *COMMON, "-nostdlib", "-Wl,--entry,ShzStart", "-Wl,--subsystem,console", "-Wl,--kill-at",
-               "-Wl,--image-base,0x140000000", "-I", W64 / "include", "-I", crt, "-I", d, "-isystem", OUT / "sdk" / "include",
+        subsystem = "windows" if d.name in GUI_APPS else "console"
+        cmd = [CC, *COMMON, "-nostdlib", "-Wl,--entry,ShzStart", f"-Wl,--subsystem,{subsystem}", "-Wl,--kill-at",
+               "-Wl,--image-base,0x140000000", "-I", W64 / "include", "-I", crt, "-I", d, "-isystem", OUT / "sdk" / "include", "-D_UCRT", "-D__USE_MINGW_ANSI_STDIO=0",
                "-I", W64 / "appkit", *src,
                crt_obj if crt_obj is not None else crt / "shzcrt.c",
                version_obj(f"{d.name}.exe", f"ShizukuOS development {d.name}", verres.VFT_APP),
