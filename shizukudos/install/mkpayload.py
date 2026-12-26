@@ -581,6 +581,11 @@ def main():
     runtime, t_hello, setup_exe = runtime_files(args.desktop, args.native_shell)
     boot_runtime = runtime if any(p.upper() == "\\SHZ\\TESTS\\T_HELLO.EXE" for p, _ in runtime) else [*runtime, ("\\SHZ\\TESTS\\T_HELLO.EXE", t_hello)]
     runtime_img = w64.pack_archive(boot_runtime)
+    # The browser goes to the installed disk once, in the WIN64.IMG of its ESP, which is the C: it boots from. The
+    # installer itself does not need it and INSTALL.IMG is bounded, so its own runtime and the system volume leave it out.
+    browser = {"\\SHZ\\SYS64\\TERRASPHERE.EXE", "\\SHZ\\SYS64\\TERRASPHERE.PAK"}
+    boot_runtime = [(p, d) for p, d in boot_runtime if p.upper() not in browser]
+    runtime = [(p, d) for p, d in runtime if p.upper() not in browser]
 
     # ---- ESP
     esp_members = [("EFI/BOOT/BOOTX64.EFI", INPUTS["loader"].read_bytes()),

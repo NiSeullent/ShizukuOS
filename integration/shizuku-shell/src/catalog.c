@@ -17,6 +17,7 @@ static const SHZ_COMMAND_INFO commands[] = {
     {SHZ_CMD_SETTINGS, L"설정", L"settings personalization theme 테마 개인 설정",L"settings", NULL, SHZ_ICON_SETTINGS},
     {SHZ_CMD_SEARCH, L"검색", L"search find 검색 파일 창 앱",L"search", NULL, SHZ_ICON_SEARCH},
     {SHZ_CMD_RUN, L"실행", L"run command 실행 명령",L"run", NULL, SHZ_ICON_RUN},
+    {SHZ_CMD_BROWSER, L"Terrasphere 인터넷", L"terrasphere browser web internet 브라우저 웹 인터넷",L"browser", SYS64 L"TERRASPHERE.EXE", SHZ_ICON_BROWSER},
     {SHZ_CMD_SAPPHIRE, L"Sapphire 사진", L"sapphire image photo 그림 사진",L"sapphire", SYS64 L"SAPPHIRE.EXE", SHZ_ICON_IMAGE},
     {SHZ_CMD_MUZIK, L"Muzik 음악", L"muzik music wav 음악 소리",L"muzik", SYS64 L"MUZIK.EXE", SHZ_ICON_MUSIC},
     {SHZ_CMD_GAMES, L"지뢰 찾기", L"games mines 게임 지뢰 찾기",L"games", SYS64 L"GAMES.EXE", SHZ_ICON_GAME},
@@ -30,7 +31,9 @@ static const SHZ_COMMAND_INFO commands[] = {
     {SHZ_CMD_SNAKE, L"뱀 게임", L"snake game 게임 뱀",L"snake", SYS64 L"SNAKE.EXE", SHZ_ICON_SNAKE},
     {SHZ_CMD_REVERSI, L"리버시", L"reversi othello game 게임 오셀로",L"reversi", SYS64 L"REVERSI.EXE", SHZ_ICON_REVERSI},
     {SHZ_CMD_SUDOKU, L"스도쿠", L"sudoku game 게임 퍼즐",L"sudoku", SYS64 L"SUDOKU.EXE", SHZ_ICON_SUDOKU},
-    {SHZ_CMD_EXIT, L"세션 종료", L"exit logout 종료",L"exit", NULL, SHZ_ICON_POWER}
+    {SHZ_CMD_EXIT, L"세션 종료", L"exit logout 종료",L"exit", NULL, SHZ_ICON_POWER},
+    {SHZ_CMD_RESTART, L"다시 시작", L"restart reboot 다시 시작 재부팅",L"restart", NULL, SHZ_ICON_POWER},
+    {SHZ_CMD_SHUTDOWN, L"컴퓨터 끄기", L"shutdown poweroff 컴퓨터 끄기 전원 종료",L"shutdown", NULL, SHZ_ICON_POWER}
 };
 unsigned ShzCommandCount(void) { return sizeof commands/sizeof commands[0]; }
 const SHZ_COMMAND_INFO *ShzCommandAt(unsigned i)
@@ -149,9 +152,21 @@ BOOL ShzCommandInvoke(SHZ_COMMAND id)
     case SHZ_CMD_MUZIK:return LaunchFile(L"C:\\SHZ\\SYS64\\MUZIK.EXE",L"play --max-ms 8000 ",L"C:\\SHZ\\MEDIA\\ShizukuStartup.wav");
     case SHZ_CMD_GAMES:return ShzLaunch(L"\"C:\\SHZ\\SYS64\\GAMES.EXE\"",L"C:\\SHZ\\SYS64");
     case SHZ_CMD_CALC: case SHZ_CMD_PAINT: case SHZ_CMD_ARCHIVE: case SHZ_CMD_CLOCK: case SHZ_CMD_CHARMAP:
-    case SHZ_CMD_TASKMGR: case SHZ_CMD_SYSINFO: case SHZ_CMD_SNAKE: case SHZ_CMD_REVERSI: case SHZ_CMD_SUDOKU: {
+    case SHZ_CMD_TASKMGR: case SHZ_CMD_SYSINFO: case SHZ_CMD_SNAKE: case SHZ_CMD_REVERSI: case SHZ_CMD_SUDOKU: case SHZ_CMD_BROWSER: {
         const SHZ_COMMAND_INFO *c = ShzCommandFind(id);
         return c && LaunchFile(c->exe, NULL, L"");
+    }
+    case SHZ_CMD_RESTART: case SHZ_CMD_SHUTDOWN: {
+        const int restart=id==SHZ_CMD_RESTART;
+        if(!ShzEditorCanExit() || !ShzFileOpsCanExit() || !ShzSearchCanExit())return FALSE;
+        if(MessageBoxW(NULL,restart?L"컴퓨터를 다시 시작할까요?\n저장하지 않은 작업은 사라집니다.":
+                            L"컴퓨터를 끌까요?\n저장하지 않은 작업은 사라집니다.",
+                       restart?L"다시 시작":L"컴퓨터 끄기",MB_OKCANCEL|MB_ICONWARNING|MB_DEFBUTTON2)!=IDOK)return FALSE;
+        /* The kernel writes every volume out before the power action. */
+        if(!ExitWindowsEx(restart?EWX_REBOOT:EWX_POWEROFF,0)) {
+            ShzUserMessage(restart?L"다시 시작할 수 없습니다.":L"컴퓨터를 끌 수 없습니다.",GetLastError());return FALSE;
+        }
+        return TRUE;
     }
     case SHZ_CMD_EXIT:
         if(!ShzEditorCanExit())return FALSE;

@@ -771,6 +771,14 @@ void gin_hw_pointer(int32_t x, int32_t y, int absolute, uint8_t buttons, int32_t
     mouse_input(x, y, absolute, btn, wheel * 120, 0, 0);
     mutex_unlock(&gfx_lock);
 }
+int gin_focus_pid(void)
+{
+    int pid;
+    mutex_lock(&gfx_lock);
+    pid = g_fg_q && g_fg_q->focus ? (int)g_fg_q->pid : 0;
+    mutex_unlock(&gfx_lock);
+    return pid;
+}
 uint32_t gin_lock_leds(void)
 {
     return (uint32_t)(g_async[VK_NUMLOCK] & 1) | (uint32_t)((g_async[VK_CAPITAL] & 1) << 1) |

@@ -29,7 +29,7 @@ static thread_t host_thread;
 static process_t owner;
 void *kmalloc(uint64_t n) {
     void *p;
-    if (n > host_alloc_limit) { if (n > host_alloc_refused) host_alloc_refused = n; return 0; }   /* never allocate 64MiB */
+    if (n > host_alloc_limit) { if (n > host_alloc_refused) host_alloc_refused = n; return 0; }   /* never allocate 256MiB */
     p = malloc((size_t)n); if (p) alloc_live++; return p;
 }
 void *kzalloc(uint64_t n) { void *p=kmalloc(n); if(p)memset(p,0,(size_t)n); return p; }
@@ -168,16 +168,16 @@ static void scenario_ram_limit_edge(void) {
     assert(!open_file(&owner,"C:\\TEMP\\edge.bin",RW,FILE_CREATE,0,&h,&io));
     assert(!rw(&owner,h,1,"q",1,0,&io));n=fs_lookup("C:\\TEMP\\edge.bin");f=file_of(h);
     before=ram_snap(n,f);host_alloc_refused=0;
-    off=64ull<<20;sentinel(&io);                                   /* need = 64MiB + 1 */
-    check("write ending at 64MiB+1 returns STATUS_DISK_FULL",rw(&owner,h,1,&one,1,&off,&io)==STATUS_DISK_FULL&&iosb_is(&io,STATUS_DISK_FULL,0));
-    check("64MiB+1 request is refused before any growth allocation",host_alloc_refused==0);
-    after=ram_snap(n,f);check("64MiB+1 rejection leaves state unchanged",ram_same(&before,&after));
-    off=(64ull<<20)-1;sentinel(&io);                               /* need = exactly 64MiB: admitted by the limit */
-    check("write ending at exactly 64MiB reaches the allocator (host refuses 64MiB) and maps to DISK_FULL",
-          rw(&owner,h,1,&one,1,&off,&io)==STATUS_DISK_FULL&&host_alloc_refused==(64ull<<20)&&iosb_is(&io,STATUS_DISK_FULL,0));
+    off=256ull<<20;sentinel(&io);                                   /* need = 256MiB + 1 */
+    check("write ending at 256MiB+1 returns STATUS_DISK_FULL",rw(&owner,h,1,&one,1,&off,&io)==STATUS_DISK_FULL&&iosb_is(&io,STATUS_DISK_FULL,0));
+    check("256MiB+1 request is refused before any growth allocation",host_alloc_refused==0);
+    after=ram_snap(n,f);check("256MiB+1 rejection leaves state unchanged",ram_same(&before,&after));
+    off=(256ull<<20)-1;sentinel(&io);                               /* need = exactly 256MiB: admitted by the limit */
+    check("write ending at exactly 256MiB reaches the allocator (host refuses 256MiB) and maps to DISK_FULL",
+          rw(&owner,h,1,&one,1,&off,&io)==STATUS_DISK_FULL&&host_alloc_refused==(256ull<<20)&&iosb_is(&io,STATUS_DISK_FULL,0));
     after=ram_snap(n,f);check("allocator refusal leaves state unchanged",ram_same(&before,&after));
-    host_alloc_refused=0;eof=(int64_t)(64ull<<20)+1;
-    check("EndOfFile 64MiB+1 is refused without allocation",setinfo(&owner,h,20,&eof,8)==STATUS_DISK_FULL&&host_alloc_refused==0);
+    host_alloc_refused=0;eof=(int64_t)(256ull<<20)+1;
+    check("EndOfFile 256MiB+1 is refused without allocation",setinfo(&owner,h,20,&eof,8)==STATUS_DISK_FULL&&host_alloc_refused==0);
     eof=INT64_MAX;
     check("EndOfFile INT64_MAX is refused without allocation",setinfo(&owner,h,20,&eof,8)==STATUS_DISK_FULL&&host_alloc_refused==0);
     after=ram_snap(n,f);check("EndOfFile refusals leave state unchanged",ram_same(&before,&after));

@@ -37,7 +37,10 @@ from shzlib import REPO, run  # noqa: E402
 OUT = deps.w1.OUT / "run_r1"
 EXE = deps.w1.OUT / "shizuku" / "bin" / "T_WK_RENDER.exe"
 PAGE = HERE / "data" / "r1.html"
-CHROMIUM = Path("/opt/pw-browsers/chromium_headless_shell-1194/chrome-linux/headless_shell")
+# Playwright's headless Chromium, whichever revision this build host has.
+CHROMIUM = next(iter(sorted([*Path("/opt/pw-browsers").glob("chromium_headless_shell-*/chrome-linux/headless_shell"),
+                             *Path("/opt/pw-browsers").glob("chromium_headless_shell-*/chrome-*/chrome-headless-shell")],
+                            reverse=True)), Path("headless_shell"))
 NOTO = REPO / "build" / "upstream" / "noto-fonts" / "ofl" / "notosans" / "NotoSans[wdth,wght].ttf"
 W, H = 800, 600
 # (name, x, y, expected RGB): solid areas of r1.html (box interiors, the float, the table header)

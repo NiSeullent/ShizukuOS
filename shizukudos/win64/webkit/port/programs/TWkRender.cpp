@@ -82,5 +82,7 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "T_WK_RENDER: cannot write %s\n", argv[2]);
         return 4;
     }
-    return 0;
+    // As browsers do, leave without running static destructors: a returning main() ends in abort() (exit code 3) during
+    // CRT teardown with this engine in the guest (docs/shizukudos10/WEBKIT.md, "Open items").
+    ExitProcess(0);
 }

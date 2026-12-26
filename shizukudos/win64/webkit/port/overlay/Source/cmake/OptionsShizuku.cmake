@@ -29,6 +29,10 @@ add_definitions(-DNOMINMAX)
 add_definitions(-DUNICODE -D_UNICODE)
 add_definitions(-DNOCRYPT)
 add_definitions(-D_CRT_NONSTDC_NO_DEPRECATE)
+# Skia links FreeType statically; without this SkFontHost_FreeType.cpp includes <dlfcn.h> to look for newer symbols.
+add_definitions(-DSK_FREETYPE_MINIMUM_RUNTIME_VERSION_IS_BUILD_VERSION)
+# <Windows.h> and <ShlObj.h> spellings on a case-sensitive build host.
+include_directories(SYSTEM "${SHIZUKU_PORT_DIR}/case")
 add_definitions(-D_WINSOCKAPI_=)
 
 find_package(CURL 7.87.0 REQUIRED)
@@ -109,7 +113,8 @@ set(ENABLE_WEBINSPECTORUI OFF)
 SET_AND_EXPOSE_TO_BUILD(USE_CURL ON)
 SET_AND_EXPOSE_TO_BUILD(USE_OPENSSL ON)
 SET_AND_EXPOSE_TO_BUILD(USE_HARFBUZZ ON)
-SET_AND_EXPOSE_TO_BUILD(USE_FREETYPE ON)
+# Not USE(FREETYPE): in WebCore that means fontconfig patterns (GTK/WPE). Skia itself still rasterises with FreeType
+# (port/patches/0001), and WebCore takes the same font code paths as the Windows Skia build.
 SET_AND_EXPOSE_TO_BUILD(USE_THEME_ADWAITA ON)
 SET_AND_EXPOSE_TO_BUILD(WTF_DEFAULT_EVENT_LOOP 1)          # -> USE(WINDOWS_EVENT_LOOP): WTF's RunLoopWin
 SET_AND_EXPOSE_TO_BUILD(USE_SHIZUKU 1)
@@ -141,7 +146,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
 # (port/egl/shzegl.c) whose display query fails, so WebCore and Skia never get a GL context and use the unaccelerated
 # Skia raster paths. Skia's CMake links ${EGL_LIBRARIES}.
 include_directories(SYSTEM "${CMAKE_SOURCE_DIR}/Source/ThirdParty/ANGLE/include")
-add_library(ShizukuEGL STATIC "${SHIZUKU_PORT_DIR}/egl/shzegl.c")
+add_library(ShizukuEGL STATIC "${SHIZUKU_PORT_DIR}/egl/shzegl.c" "${SHIZUKU_PORT_DIR}/egl/shzgl.c")
 set(EGL_LIBRARIES ShizukuEGL)
 add_library(OpenGL::GLES ALIAS ShizukuEGL)
 add_library(EGL::EGL ALIAS ShizukuEGL)

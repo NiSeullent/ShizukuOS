@@ -16,6 +16,7 @@
 #include "ntdrv.h"
 #include "install_identity.h"
 #include "hardening.h"
+#include "power.h"
 
 static shz_bootinfo_t bootinfo;
 int initrd_files = -1;                          /* -1: none or rejected; read by the Win64 self-test */
@@ -296,6 +297,7 @@ __attribute__((no_stack_protector)) void kmain(uint64_t bootinfo_pa)
     arch_init();
     mem_init(&bootinfo);
     arch_harden_cpu();                              /* after mem_init: the boot tables are gone */
+    k64_power_init(&bootinfo);                      /* ACPI tables, before their memory can be reused */
     kprintf("K64 harden: smep=%u smap=%u umip=%u, stack protector on\n", !!(read_cr4() & CR4_SMEP),
             !!(read_cr4() & CR4_SMAP), !!(read_cr4() & CR4_UMIP));
     shz_cpu_bringup_prepare(&bootinfo,initial_cr3);
@@ -364,6 +366,7 @@ __attribute__((no_stack_protector)) void kmain(uint64_t bootinfo_pa)
 #endif
     sti();
     shz_cpu_bringup_verify();
+    k64_writeback_start();                          /* files reach the disk within seconds */
 #ifdef SHZ_STANDALONE
     {   /* claims the sound function before any driver load */
         extern const char *audio_boot_probe(void);

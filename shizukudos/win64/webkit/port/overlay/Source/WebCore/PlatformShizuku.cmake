@@ -62,7 +62,6 @@ list(APPEND WebCore_SOURCES
     platform/graphics/win/IntPointWin.cpp
     platform/graphics/win/IntRectWin.cpp
     platform/graphics/win/IntSizeWin.cpp
-    platform/graphics/win/PlatformDisplayWin.cpp
     platform/graphics/win/SystemFontDatabaseWin.cpp
     platform/graphics/win/TransformationMatrixWin.cpp
     platform/network/win/CurlSSLHandleWin.cpp
@@ -98,6 +97,7 @@ list(APPEND WebCore_SOURCES
     platform/skia/DragImageSkia.cpp
 
     "${SHIZUKU_PORT_DIR}/webcore/FontManagerShizuku.cpp"
+    "${SHIZUKU_PORT_DIR}/webcore/PlatformDisplayShizuku.cpp"    # no GPU: no EGL display
 )
 
 list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS

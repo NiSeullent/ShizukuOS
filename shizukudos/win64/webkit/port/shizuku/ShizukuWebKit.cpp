@@ -10,8 +10,11 @@
 #include <WebCore/CommonAtomStrings.h>
 #include <WebCore/Document.h>
 #include <WebCore/DocumentLoader.h>
+#include <WebCore/LocalFrameInlines.h>
+#include <WebCore/DocumentView.h>
 #include <WebCore/DocumentWriter.h>
 #include <WebCore/EmptyClients.h>
+#include <WebCore/PageConfiguration.h>
 #include <WebCore/FrameLoader.h>
 #include <WebCore/GraphicsContextSkia.h>
 #include <WebCore/LocalFrame.h>
@@ -69,6 +72,9 @@ OffscreenPage::OffscreenPage(int width, int height, bool scriptEnabled)
     , m_height(height)
 {
     auto configuration = pageConfigurationWithEmptyClients(std::nullopt, PAL::SessionID::defaultSessionID());
+    // The empty clients sandbox the main frame completely (they serve SVG images, which never run script).
+    if (scriptEnabled)
+        std::get<PageConfiguration::LocalMainFrameCreationParameters>(configuration.mainFrameCreationParameters).effectiveSandboxFlags = { };
     m_page = Page::create(WTF::move(configuration));
     Ref settings = m_page->settings();
     settings->setScriptEnabled(scriptEnabled);

@@ -93,7 +93,7 @@ def memory_mib(arg):
     return int(a)
 
 
-def evaluate(serial, ev, exit_code, qemu_rc, memory=None):
+def evaluate(serial, ev, exit_code, qemu_rc, memory=None, initrd_bytes=0):
     e = lambda s: ev.get(s, 0)  # noqa: E731
     c = [check("Kernel64 reached the end of its self-tests and exited 0", exit_code == 0 and e(29) == 0x4b363421,
                f"exit={exit_code} marker={e(29):#x} qemu_rc={qemu_rc}")]
@@ -103,8 +103,11 @@ def evaluate(serial, ev, exit_code, qemu_rc, memory=None):
         mib = memory_mib(memory)
         want = mib if mib < 3584 else 3072
         got = e(10) & 0xffffffff                      # multiboot mem_upper excludes the first MiB, rounded down to 2 MiB
+        # What may be in use: the RAM archive as loaded (WIN64.IMG, which holds the browser package when WebKit was
+        # built) plus 28 MiB for the kernel and its own allocations; 64 MiB when the caller names no archive.
+        used = (initrd_bytes >> 20) + 28 if initrd_bytes else 64
         c.append(check(f"Kernel64 manages {want} MiB of RAM and read back the top page through its direct map",
-                       want - 2 <= got <= want and e(10) >> 32 & 1 == 1 and (e(10) >> 33) * 4096 > (want - 64) * 1048576,
+                       want - 2 <= got <= want and e(10) >> 32 & 1 == 1 and (e(10) >> 33) * 4096 > (want - used) * 1048576,
                        f"slot10={e(10):#x}: {e(10) & 0xffffffff} MiB, probe={e(10) >> 32 & 1}, free pages={e(10) >> 33}"))
     c.append(check("no Kernel64 self-test reported FAIL", "K64 test FAIL" not in serial and e(28) == 0,
                    "; ".join(re.findall(r"K64 test FAIL: (.*)", serial)) or f"failures={e(28)}"))
@@ -186,7 +189,7 @@ def main():
     qemu_out = (proc.stdout.read() if proc.stdout else b"").decode(errors="replace")
     serial = serial_path.read_text(errors="replace") if serial_path.exists() else ""
     ev, exit_code = parse(serial)
-    checks = evaluate(serial, ev, exit_code, proc.returncode, memory=args.memory)
+    checks = evaluate(serial, ev, exit_code, proc.returncode, memory=args.memory, initrd_bytes=initrd.stat().st_size)
     for name, artifact in inputs.items():
         try:
             artifact["sha256_after"] = shzlib.sha256_file(artifact["path"])

@@ -22,7 +22,7 @@ jobs:
   iso:
     name: Build and boot the development ISO
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 180
     env:
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
@@ -33,14 +33,26 @@ jobs:
           fetch-depth: 1
           submodules: false
       - name: Install build tools and QEMU
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: |
           sudo apt-get update
           sudo env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
             gcc gcc-multilib clang libclang-rt-18-dev lld llvm mingw-w64 nasm make binutils flex bison openssl \
-            python3 python3-pil python3-pefile qemu-system-x86 ovmf mtools dosfstools xorriso zstd
+            python3 python3-pil python3-pefile qemu-system-x86 ovmf mtools dosfstools xorriso zstd \
+            cmake ninja-build meson pkg-config ruby perl gperf unifdef tcl brotli
+      # win64/build.py packs the Terrasphere browser only when WebKit has been built, so build it first.
+      - name: Build the Terrasphere browser (WebKit)
+        timeout-minutes: 120
+        run: |
+          python3 -B shizukudos/kbuild.py
+          python3 -B shizukudos/win64/build.py
+          python3 -B shizukudos/win64/webkit/deps/toolchain.py
+          python3 -B shizukudos/win64/webkit/deps/build_deps.py
+          python3 -B shizukudos/win64/webkit/port/build_port.py --target Terrasphere,TerrasphereLauncher
       - name: Build and boot the ISO
-        run: python3 -B tools/build_ci_iso.py --boot-test
+        run: |
+          python3 -B tools/build_ci_iso.py --boot-test
+          grep -qa TERRASPHERE.PAK build/shizukudos/win64/WIN64.IMG || { echo "::error::the browser is not in WIN64.IMG"; exit 1; }
       - name: Keep the ISO
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

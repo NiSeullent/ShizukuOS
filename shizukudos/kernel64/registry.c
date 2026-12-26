@@ -585,6 +585,37 @@ static void seed_sz(regkey_t *k, const char *name, const char *value)
 
 static void seed_dword(regkey_t *k, const char *name, uint32_t v) { seed_value(k, name, REG_DWORD, &v, 4); }
 
+static void seed_csps(regkey_t *machine)
+{
+    static const struct { const char *name; uint32_t type; } csp[] = {
+        { "Microsoft Base Cryptographic Provider v1.0", 1 },
+        { "Microsoft Enhanced Cryptographic Provider v1.0", 1 },
+        { "Microsoft Enhanced RSA and AES Cryptographic Provider", 24 },
+        { "Microsoft Enhanced RSA and AES Cryptographic Provider (Prototype)", 24 },
+        { "Microsoft RSA SChannel Cryptographic Provider", 12 },
+        { "Microsoft Strong Cryptographic Provider", 1 },
+    };
+    static const struct { const char *key, *name, *type_name; } types[] = {
+        { "Type 001", "Microsoft Enhanced Cryptographic Provider v1.0", "RSA Full (Signature and Key Exchange)" },
+        { "Type 012", "Microsoft RSA SChannel Cryptographic Provider", "RSA SChannel" },
+        { "Type 024", "Microsoft Enhanced RSA and AES Cryptographic Provider", "RSA Full and AES" },
+    };
+    static const uint8_t signature[] = { 0xde, 0xad, 0xbe, 0xef };
+    regkey_t *defaults = seed_key(machine, "SOFTWARE\\Microsoft\\Cryptography\\Defaults");
+    regkey_t *providers = seed_key(defaults, "Provider"), *by_type = seed_key(defaults, "Provider Types");
+    for (uint32_t i = 0; i < sizeof csp / sizeof csp[0]; ++i) {
+        regkey_t *k = seed_key(providers, csp[i].name);
+        seed_sz(k, "Image Path", "C:\\SHZ\\SYS64\\rsaenh.dll");
+        seed_value(k, "Signature", REG_BINARY, signature, sizeof signature);
+        seed_dword(k, "Type", csp[i].type);
+    }
+    for (uint32_t i = 0; i < sizeof types / sizeof types[0]; ++i) {
+        regkey_t *k = seed_key(by_type, types[i].key);
+        seed_sz(k, "Name", types[i].name);
+        seed_sz(k, "TypeName", types[i].type_name);
+    }
+}
+
 static void seed_defaults(void)
 {
     static const uint16_t root_name[] = { 'R', 'E', 'G', 'I', 'S', 'T', 'R', 'Y' };
@@ -613,6 +644,11 @@ static void seed_defaults(void)
     k = seed_key(machine, "SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ComputerName");
     seed_sz(k, "ComputerName", "SHZ-K64");
     seed_key(machine, "SYSTEM\\CurrentControlSet\\Hardware Profiles\\Current");
+
+    /* The cryptographic service providers that Windows setup registers (names and types from Wine's rsaenh.rgs). They
+     * have to exist before any process runs: an ordinary user token cannot write HKLM, so the first-use registration in
+     * advapi32 fails for a signed-in user and CryptAcquireContext with it. */
+    seed_csps(machine);
 
     seed_key(user, ".DEFAULT");
     k = seed_key(user, SHZ_USER_SID);

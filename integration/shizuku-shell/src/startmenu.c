@@ -89,13 +89,16 @@ static void BuildRows(void)
         Add(K_HEADER, 0, ShzStr(IDS_PROGRAMS), -1, 0);
         for (n = 0; n < ShzCommandCount(); ++n) {
             const SHZ_COMMAND_INFO *c = ShzCommandAt(n);
-            if (c->id != SHZ_CMD_EXIT && !IsPlace(c->id) && ShzCommandAvailable(c)) AddCommand(c, 0);
+            if (c->id != SHZ_CMD_EXIT && c->id != SHZ_CMD_RESTART && c->id != SHZ_CMD_SHUTDOWN && !IsPlace(c->id) &&
+                ShzCommandAvailable(c)) AddCommand(c, 0);
         }
         Add(K_HEADER, two, ShzStr(IDS_SHORTCUTS), -1, 0);
         for (n = 0; n < sizeof places / sizeof places[0]; ++n) {
             const SHZ_COMMAND_INFO *c = ShzCommandFind(places[n]);
             if (c) AddCommand(c, two);
         }
+        AddCommand(ShzCommandFind(SHZ_CMD_RESTART), two);
+        AddCommand(ShzCommandFind(SHZ_CMD_SHUTDOWN), two);
     } else {
         for (n = 0; n < ShzCommandCount() && g_nrows < MAX_ROWS - 4; ++n) {
             const SHZ_COMMAND_INFO *c = ShzCommandAt(n);

@@ -47,6 +47,11 @@ int main(void) {
     assert(!shz_subject_path(&other,"C:\\Users\\1001\\notes.txt",0));
     assert(!shz_subject_path(&user,"C:\\Users\\1001\\..\\1002\\secret",0));
     assert(!shz_subject_path(&user,"C:\\Users\\10010\\secret",0));
+    assert(shz_subject_path(&user,"C:\\SHZ\\FONTS\\",0));
+    assert(shz_subject_path(&user,"C:\\Users\\1001\\",0));
+    assert(!shz_subject_path(&other,"C:\\Users\\1001\\",0));
+    assert(!shz_subject_path(&user,"C:\\SHZ\\",1));
+    assert(!shz_subject_path(&user,"C:\\SHZ\\FONTS\\\\",0));
     assert(!shz_subject_path(&user,"C:\\SHZ\\SYS64\\evil.dll",1));
     assert(!shz_subject_path(&user,"C:\\Users\\1001\\notes.txt:stream",1));
     assert(shz_subject_path(&user,"\\??\\C:\\SHZ\\SYS64\\ntdll.dll",0));
