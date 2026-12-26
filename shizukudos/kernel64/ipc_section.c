@@ -20,6 +20,7 @@
 #include "ipc.h"
 #include "auth_policy.h"
 #include "ipc_section_security.h"
+#include "tlb.h"
 
 #define SEC_FILE 0x800000u
 #define SEC_IMAGE 0x1000000u
@@ -345,7 +346,7 @@ int view_fault(process_t *p, vad_t *d, uint64_t addr, int write, int exec)
     }
     flags = prot_to_ptflags(prot);
     if (prot_cow(base) && pa != cow_lookup(v, idx)) flags &= ~PT_W;     /* shared page of a COW view: read-only */
-    if (cur) vm_unmap(p->pml4, page, 0);
+    if (cur) { vm_unmap(p->pml4, page, 0); tlb_shootdown(page, 1); }
     return vm_map(p->pml4, page, pa, flags) ? STATUS_NO_MEMORY : 0;
 }
 
@@ -361,6 +362,7 @@ static void view_detach(process_t *p, view_t *v)
     const vad_guard_t g = vad_lock(p);          /* a copy on another CPU must not be inside a page being freed */
     if (!p->teardown || p->pml4 != kernel_pml4())
         for (va = v->base; va < v->base + v->size; va += PAGE_SIZE) vm_unmap(p->pml4, va, 0);
+    tlb_shootdown(v->base, v->size / PAGE_SIZE);    /* before a private copy is freed */
     for (c = v->cow; c; c = n) { n = c->next; pmm_free(c->pa); kfree(c); }
     v->cow = 0;
     vad_unlock(p, g);

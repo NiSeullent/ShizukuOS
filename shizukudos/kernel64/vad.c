@@ -12,20 +12,31 @@
  * the thread faulted on its own stack. A torn-down address space (process_teardown) is never touched again.
  */
 #include "proc_internal.h"
+#include "tlb_stubs.h"
 
 #define PAGE_MASK (~(PAGE_SIZE - 1))
 static inline uint64_t up(uint64_t v) { return (v + PAGE_SIZE - 1) & PAGE_MASK; }
+
+/* pma_ticket_lock() that answers TLB requests while it waits: the holder may be waiting for this CPU. */
+static uint32_t vad_ticket(pma_ticketlock_t *lock)
+{
+    while (!pma_ticket_reserve_try(lock)) { tlb_poll(); pma_spin_pause(); }
+    const uint32_t ticket = __atomic_fetch_add(&lock->next, 1, __ATOMIC_RELAXED);
+    pma_ticket_reserve_release(lock);
+    while (__atomic_load_n(&lock->owner, __ATOMIC_ACQUIRE) != ticket) { tlb_poll(); pma_spin_pause(); }
+    return ticket;
+}
 
 vad_guard_t vad_lock(process_t *p)
 {
     vad_guard_t g;
     g.flags = irq_save();
-    g.ticket = pma_ticket_lock(&p->vm_lock);
+    g.ticket = vad_ticket(&p->vm_lock);
     return g;
 }
 
 static void vad_drop_ticket(process_t *p, const vad_guard_t *g) { KASSERT(pma_ticket_unlock(&p->vm_lock, g->ticket)); }
-static void vad_retake_ticket(process_t *p, vad_guard_t *g) { g->ticket = pma_ticket_lock(&p->vm_lock); }
+static void vad_retake_ticket(process_t *p, vad_guard_t *g) { g->ticket = vad_ticket(&p->vm_lock); }
 
 void vad_unlock(process_t *p, vad_guard_t g)
 {
@@ -150,14 +161,36 @@ static int prot_valid(uint32_t prot)
  * VirtualLock locks of the range (its pages are freed). */
 extern void k32_before_unmap(process_t *p, uint64_t start, uint64_t end, int released);
 
-/* Free the physical pages and unmap [start, end). */
+/* Unmap [start, end) and free the physical pages: each batch only after every CPU has dropped its translations. */
+#define UNMAP_BATCH 32u
+static void unmap_free(uint64_t pml4, uint64_t start, uint64_t end)
+{
+    uint64_t a, pa, batch[UNMAP_BATCH], first = 0;
+    unsigned n = 0;
+    for (a = start; a < end; a += PAGE_SIZE) {
+        if (vm_unmap(pml4, a, &pa) == 0) {
+            if (!n) first = a;
+            batch[n++] = pa;
+        }
+        if (n == UNMAP_BATCH || (n && a + PAGE_SIZE >= end)) {
+            tlb_shootdown(first, (a - first) / PAGE_SIZE + 1);
+            while (n) pmm_free(batch[--n]);
+        }
+    }
+}
+
 static void unmap_pages(process_t *p, uint64_t start, uint64_t end)
 {
-    uint64_t a, pa;
     k32_before_unmap(p, start, end, 1);
-    for (a = start; a < end; a += PAGE_SIZE)
-        if (vm_unmap(p->pml4, a, &pa) == 0)
-            pmm_free(pa);
+    unmap_free(p->pml4, start, end);
+}
+
+/* The contents of a committed range become undefined: the pages go, the commitment stays (DiscardVirtualMemory). */
+void vad_discard(process_t *p, uint64_t start, uint64_t end)
+{
+    const vad_guard_t g = vad_lock(p);
+    unmap_free(p->pml4, start, end);
+    vad_unlock(p, g);
 }
 
 static int32_t vad_alloc_locked(process_t *p, uint64_t *base, uint64_t *size, uint32_t type, uint32_t prot, uint32_t kind)
@@ -341,6 +374,7 @@ static void vad_apply_prot(process_t *p, vad_t *w, uint32_t new_prot)
     if (w->kind == VK_VIEW) {
         for (va = w->start; va < w->end; va += PAGE_SIZE)
             vm_unmap(p->pml4, va, 0);
+        tlb_shootdown(w->start, (w->end - w->start) / PAGE_SIZE);
         return;
     }
     for (va = w->start; va < w->end; va += PAGE_SIZE)
@@ -354,6 +388,7 @@ static void vad_apply_prot(process_t *p, vad_t *w, uint32_t new_prot)
                 vm_map(p->pml4, va, pa, prot_to_ptflags(new_prot));
             }
         }
+    tlb_shootdown(w->start, (w->end - w->start) / PAGE_SIZE);
 }
 
 static int32_t vad_protect_locked(process_t *p, uint64_t *base, uint64_t *size, uint32_t new_prot, uint32_t *old_prot)
