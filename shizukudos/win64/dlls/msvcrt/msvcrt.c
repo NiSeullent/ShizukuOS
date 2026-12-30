@@ -3,7 +3,7 @@
  * code imports these; the rest of the runtime is forwarded to ucrtbase.dll (module.json).
  *
  * The classic FILE is a different structure from ucrtbase's stream, so the three standard streams handed out by
- * __iob_func are placeholders that fprintf, vfprintf and fwrite translate back. No other stream is created here. */
+ * __iob_func are placeholders that fprintf, vfprintf and fwrite translate back. Any other stream is ucrtbase's. */
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -32,9 +32,14 @@ UCRT size_t __cdecl fwrite(const void *data, size_t size, size_t count, void *st
 
 static msvcrt_file g_iob[3] = { { 0, 0, 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 1, 0, 0, 0 }, { 0, 0, 0, 0, 2, 0, 0, 0 } };
 
-static void *stream_of(const msvcrt_file *f)
+/* A placeholder becomes the standard stream it stands for. Any other pointer is already a ucrtbase stream: a program can
+ * open a file through ucrtbase and, depending on its link order, write to it through msvcrt.fwrite. */
+static void *stream_of(msvcrt_file *f)
 {
-    return __acrt_iob_func(f == &g_iob[0] ? 0 : f == &g_iob[1] ? 1 : 2);
+    unsigned i;
+    for (i = 0; i < 3; ++i)
+        if (f == &g_iob[i]) return __acrt_iob_func(i);
+    return f;
 }
 
 DLLAPI msvcrt_file *__cdecl __iob_func(void) { return g_iob; }
