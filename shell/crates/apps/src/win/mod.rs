@@ -311,8 +311,11 @@ fn flush(hwnd: HWND, force: bool) {
         if IsIconic(hwnd) != 0 {
             return;
         }
+        // The window's size, not the client's: the whole window is drawn
+        // (WM_NCCALCSIZE), and present() sets the window to the size drawn, so
+        // any client inset would shrink it on every frame (seen on ShizukuOS).
         let mut r: RECT = zeroed();
-        GetClientRect(hwnd, &mut r);
+        GetWindowRect(hwnd, &mut r);
         (r.right - r.left, r.bottom - r.top, IsZoomed(hwnd) != 0)
     };
     if w <= 0 || h <= 0 {

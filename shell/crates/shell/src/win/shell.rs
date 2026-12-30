@@ -296,8 +296,9 @@ impl Shell {
         self.dock.set_screen(w, h, self.scale);
         self.spot.set_screen(w, h, self.scale);
         self.apps.set_screen(w, h, self.scale);
-        self.apps_list = self.programs.clone();
-        self.apps.set_catalogue(self.apps_list.iter().map(|p| AppItem { name: p.name.into(), target: p.id.into() }), false);
+        self.apps.set_catalogue(self.programs.iter().map(|p| AppItem { name: p.name.into(), target: p.id.into() }), false);
+        // The launcher sorts, and speaks of apps by their sorted position.
+        self.apps_list = self.apps.items().iter().filter_map(|a| self.programs.iter().find(|p| p.id == a.target).copied()).collect();
         self.refresh(true);
         self.apply_work_area();
         self.render();
