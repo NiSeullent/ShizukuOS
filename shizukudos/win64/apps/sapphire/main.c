@@ -455,7 +455,7 @@ static void paint(HWND hwnd)
     }
     draw_toolbar(c.right);
     top = c.bottom - STATUS_H;
-    ak_rect(&g_cv, 0, top, c.right, STATUS_H, 0, ak_dark ? SHZ_DARK_SURFACE : 0xF6F7FAu);
+    ak_rect(&g_cv, 0, top, c.right, STATUS_H, 0, AK_PAL->surface);
     ak_rect(&g_cv, 0, top, c.right, 1, 0, AK_LINE);
     if (g_input_mode) {
         WCHAR line[PATH_CAP + 8] = L"경로: ";

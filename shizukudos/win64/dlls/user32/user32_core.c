@@ -430,7 +430,9 @@ static LRESULT def_nchittest(HWND hwnd, LPARAM lp)
         shz_wnd_t s, e;
         const uint32_t style = u32_wq(hwnd, SHZ_WQ_STYLE, 0, &s) ? (uint32_t)s.v0 : 0;
         const uint32_t ex = u32_wq(hwnd, SHZ_WQ_EXSTYLE, 0, &e) ? (uint32_t)e.v0 : 0;
-        switch (shz_capbtn_at(style, ex, x - wr.left, y - wr.top)) {
+        shz_theme_t th;
+        u32_theme(&th);
+        switch (shz_capbtn_at(style, ex, x - wr.left, y - wr.top, wr.right - wr.left, th.button_side, th.button_style)) {
         case SHZ_CAPBTN_CLOSE: return HTCLOSE;
         case SHZ_CAPBTN_MINIMIZE: return HTMINBUTTON;
         case SHZ_CAPBTN_ZOOM: return HTMAXBUTTON;

@@ -855,7 +855,11 @@ static void snap_glass(HWND preview, int width, int height)
     memset(&g, 0, sizeof g);
     g.w = width;
     g.h = height;
-    g.radius = SHZ_RADIUS_WINDOW;
+    {
+        shz_theme_t th;
+        u32_theme(&th);
+        g.radius = th.window_radius;
+    }
     g.material = SHZ_MAT_CLEAR;
     memset(&o, 0, sizeof o);
     o.hwnd = H2U(preview);

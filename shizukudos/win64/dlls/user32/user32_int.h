@@ -47,6 +47,7 @@ int u32_metric(int index);
 int u32_text_px(LPCWSTR s, int n);                   /* pixel width of s[0..n) in the default (built-in) font */
 COLORREF u32_syscolor(int index);
 HBRUSH u32_sysbrush(int index);
+int u32_theme(shz_theme_t *t);                       /* the running theme; 1 if the shell set one */
 
 /* per-thread user32 state (TLS, allocated on first use; 0 only if the heap is exhausted) */
 typedef struct {

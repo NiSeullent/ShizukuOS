@@ -15,6 +15,7 @@
 
 /* ---- provided by gfx_wm.c ---- */
 uint32_t wm_look(void);                             /* SHZ_LOOK_* */
+const shz_theme_t *wm_theme(void);                  /* gfx_lock; the running theme (shztheme.h), always valid */
 int wm_is_active(const gwin_t *w);
 int wm_render_ok(const gwin_t *w);                  /* may be shown on this screen (authority) */
 void wm_compose(const shz_rect_t *screen);          /* recompose and present now */

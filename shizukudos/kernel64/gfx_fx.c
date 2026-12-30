@@ -93,6 +93,7 @@ static unsigned g_npend;
 static uint64_t g_last_frame;
 static uint32_t g_frame;
 static uint64_t g_hover;                    /* window whose caption buttons the pointer is on */
+static int g_hover_button;                   /* SHZ_CAPBTN_* under the pointer, 0: between them */
 static ksem_t g_kick;
 static int g_kicked, g_stats;
 static struct { uint32_t frames, builds; uint64_t ms, worst, since; } g_stat;
@@ -173,10 +174,11 @@ int fx_radius(const gwin_t *w)
     if (!fx_modern() || !is_top(w) || (w->style & (SHZ_WS_MAXIMIZE | SHZ_WS_CHILD))) return 0;
     x = fx_of(w);
     if (x && x->corner == SHZ_CORNER_PREF_SQUARE) return 0;
-    if (x && x->corner == SHZ_CORNER_PREF_ROUND) return SHZ_RADIUS_WINDOW;
-    if (x && x->corner == SHZ_CORNER_PREF_SMALL) return SHZ_RADIUS_SMALL;
+    if (x && x->corner == SHZ_CORNER_PREF_ROUND) return (int)wm_theme()->window_radius;
+    if (x && x->corner == SHZ_CORNER_PREF_SMALL)
+        return imin((int)wm_theme()->window_radius, SHZ_RADIUS_SMALL);
     if (is_layered(w)) return 0;                        /* the application draws its own shape */
-    if (is_captioned(w)) return SHZ_RADIUS_WINDOW;
+    if (is_captioned(w)) return (int)wm_theme()->window_radius;
     return is_dropshadow(w) ? SHZ_POPUP_RADIUS : 0;
 }
 
@@ -219,8 +221,11 @@ static uint32_t caption_tint(const gwin_t *w, int dark)
     const int active = wm_is_active(w);
     if (x && x->caption_color != COLOR_DEFAULT && x->caption_color != COLOR_NONE)
         return 0xf0000000u | (x->caption_color & 0x00ffffffu);
-    if (dark) return active ? 0xb4252529u : 0xe6222226u;
-    return active ? 0xbcf5f6f9u : 0xe8eef0f3u;
+    {
+        const shz_theme_t *t = wm_theme();
+        const shz_palette_t *p = dark ? &t->dark : &t->light;
+        return shz_theme_tint(t, active ? p->glass_caption : p->glass_caption_off);
+    }
 }
 
 static int fx_item(const gwin_t *w, int k, fx_item_t *it)
@@ -239,7 +244,7 @@ static int fx_item(const gwin_t *w, int k, fx_item_t *it)
         it->radius = fx_radius(w);
         box = wr;
         box.bottom = imin(wr.bottom, wr.top + w->nct);
-        gl_material(SHZ_MAT_CAPTION, dark, caption_tint(w, dark), &it->style);
+        gl_material(SHZ_MAT_CAPTION, wm_theme(), dark, caption_tint(w, dark), &it->style);
     } else {
         uint32_t material = SHZ_MAT_PANEL, tint = 0;
         const uint32_t n = x ? x->nglass : 0;
@@ -260,7 +265,7 @@ static int fx_item(const gwin_t *w, int k, fx_item_t *it)
             return 0;
         }
         dark = flags & SHZ_GLASSF_DARK ? 1 : flags & SHZ_GLASSF_LIGHT ? 0 : (wm_look() & SHZ_LOOK_DARK) != 0;
-        gl_material(material, dark, tint, &it->style);
+        gl_material(material, wm_theme(), dark, tint, &it->style);
         if (flags & SHZ_GLASSF_NO_RIM) {
             it->style.specular = it->style.glow = it->style.rim_top = it->style.rim_bottom = 0;
             it->style.refraction = 0;
@@ -912,76 +917,129 @@ static void fill(const gl_img_t *img, const shz_rect_t *clip, int l, int t, int 
     }
 }
 
-static void button(const gl_img_t *img, const shz_rect_t *clip, int cx, int cy, uint32_t rgb, int glyph)
+static void glyph_px(const gl_img_t *img, const shz_rect_t *clip, int x, int y, uint32_t colour)
 {
-    const int r = SHZ_CAPBTN_D / 2;
+    if (x >= 0 && y >= 0 && x < img->w && y < img->h && x >= clip->left && x < clip->right && y >= clip->top &&
+        y < clip->bottom)
+        img->px[(uint64_t)y * (uint32_t)img->stride + (uint32_t)x] = colour;
+}
+
+/* The close, minimize or zoom mark around (cx, cy), half pixels wide on each side. */
+static void mark(const gl_img_t *img, const shz_rect_t *clip, int cx, int cy, int half, int which, int maximized,
+                 uint32_t colour)
+{
+    int i;
+    for (i = -half; i < half; ++i) {
+        if (which == SHZ_CAPBTN_CLOSE) {
+            glyph_px(img, clip, cx + i, cy + i, colour);
+            glyph_px(img, clip, cx + i, cy - 1 - i, colour);
+        } else if (which == SHZ_CAPBTN_MINIMIZE) {
+            glyph_px(img, clip, cx + i, cy, colour);
+        } else {                                            /* an outlined square; two when the window can restore */
+            const int s = maximized ? half - 1 : half;
+            if (i < -s || i >= s) continue;
+            glyph_px(img, clip, cx + i, cy - s, colour);
+            glyph_px(img, clip, cx + i, cy + s - 1, colour);
+            glyph_px(img, clip, cx - s, cy + i, colour);
+            glyph_px(img, clip, cx + s - 1, cy + i, colour);
+            if (maximized) {
+                glyph_px(img, clip, cx + i + 2, cy - s - 2, colour);
+                glyph_px(img, clip, cx + s + 1, cy + i - 2, colour);
+            }
+        }
+    }
+}
+
+static void disc(const gl_img_t *img, const shz_rect_t *clip, int cx, int cy, int r, uint32_t rgb, int ring)
+{
     const shz_rect_t q = { cx - r, cy - r, cx + r, cy + r }, all = { 0, 0, img->w, img->h };
+    const shz_rect_t in = { q.left + 1, q.top + 1, q.right - 1, q.bottom - 1 };
     shz_rect_t o, o2;
     int x, y;
     if (!isect(&q, clip, &o) || !isect(&o, &all, &o2)) return;
     for (y = o2.top; y < o2.bottom; ++y)
         for (x = o2.left; x < o2.right; ++x) {
             const uint32_t cov = gl_coverage(&q, r, x, y);
-            const int dx = x - cx, dy = y - cy;                 /* -6..5 */
-            uint32_t *p = img->px + (uint64_t)y * (uint32_t)img->stride + (uint32_t)x;
-            uint32_t c = rgb;
-            shz_rect_t in = { q.left + 1, q.top + 1, q.right - 1, q.bottom - 1 };
-            const uint32_t core = gl_coverage(&in, r - 1, x, y);
+            uint32_t *p = img->px + (uint64_t)y * (uint32_t)img->stride + (uint32_t)x, c = rgb;
             if (!cov) continue;
-            c = gl_mix(gl_mix(c, 0, 40), c, core);              /* a slightly darker ring */
-            if (dx >= -3 && dx <= 2 && dy >= -3 && dy <= 2 &&
-                ((glyph == SHZ_CAPBTN_CLOSE && (dx == dy || dx == -1 - dy)) ||
-                 (glyph == SHZ_CAPBTN_MINIMIZE && (dy == -1 || dy == 0)) ||
-                 (glyph == SHZ_CAPBTN_ZOOM && (dy == 0 || dx == 0))))
-                c = gl_mix(rgb, 0, 140);
+            if (ring) c = gl_mix(gl_mix(rgb, 0, 40), rgb, gl_coverage(&in, r - 1, x, y));   /* a slightly darker ring */
             *p = gl_mix(*p, c, cov);
         }
 }
 
+/* One caption button in the theme's style. `top` is the caption's first row. */
+static void button(const gl_img_t *img, const shz_rect_t *clip, const gwin_t *w, int n, int cx, int top, int dark,
+                   int active, int enabled)
+{
+    const shz_theme_t *t = wm_theme();
+    const shz_palette_t *p = dark ? &t->dark : &t->light;
+    const shz_capgeom_t g = shz_capbtn_geom(t->button_style);
+    const int cy = top + SHZ_CAPTION_H / 2, hover = g_hover == w->handle, maxed = (w->style & SHZ_WS_MAXIMIZE) != 0;
+    const uint32_t ink = !enabled ? p->text_off : active || hover ? p->caption_text : p->caption_text_off;
+    if (t->button_style == SHZ_BTN_DOTS) {
+        static const uint32_t dot[3] = { SHZ_DOT_CLOSE, SHZ_DOT_MINIMIZE, SHZ_DOT_ZOOM };
+        const uint32_t rgb = enabled && (active || hover) ? dot[n - 1] : p->dot_off;
+        disc(img, clip, cx, cy, g.d / 2, rgb, 1);
+        if (enabled && hover) mark(img, clip, cx, cy, 3, n, 0, gl_mix(rgb, 0, 140));
+    } else if (t->button_style == SHZ_BTN_ROUND) {
+        disc(img, clip, cx, cy, g.d / 2, p->control_down, 0);
+        mark(img, clip, cx, cy, 4, n, maxed, ink);
+    } else {
+        const int red = hover && g_hover_button == n && n == SHZ_CAPBTN_CLOSE && enabled;
+        if (hover && g_hover_button == n && enabled)
+            fill(img, clip, cx - g.d / 2, top, cx + g.d / 2, top + SHZ_CAPTION_H,
+                 red ? p->danger : p->control_hover);
+        mark(img, clip, cx, cy, 5, n, maxed, red ? 0x00ffffffu : ink);
+    }
+}
+
 void fx_frame_chrome(gwin_t *w, int ox, int oy, const shz_rect_t *clip)
 {
-    static const uint32_t dot[3] = { SHZ_DOT_CLOSE, SHZ_DOT_MINIMIZE, SHZ_DOT_ZOOM };
     int screen;
     const gl_img_t img = wm_target(&screen);
     const int dark = frame_dark(w), active = wm_is_active(w);
     const int frame = shz_frame_w(w->style, w->exstyle);
     const fxwin_t *x = fx_of(w);
-    int left, n;
+    const shz_theme_t *t = wm_theme();
+    const shz_palette_t *p = dark ? &t->dark : &t->light;
+    const shz_capgeom_t g = shz_capbtn_geom(t->button_style);
+    int left, right, n;
     if (!(w->ncl | w->nct | w->ncr | w->ncb)) return;
     if (!is_captioned(w)) {
-        fill(&img, clip, ox, oy, ox + w->w, oy + w->nct, dark ? SHZ_DARK_SURFACE : SHZ_SURFACE);
+        fill(&img, clip, ox, oy, ox + w->w, oy + w->nct, p->surface);
         return;
     }
     if (screen) draw_item(w, 0, clip);
     else {                                                      /* a picture of the window alone: no backdrop */
         const uint32_t tint = caption_tint(w, dark);
         fill(&img, clip, ox, oy, ox + w->w, oy + w->nct,
-             gl_mix(dark ? SHZ_DARK_WINDOW : SHZ_WINDOW, tint & 0x00ffffffu, (tint >> 24) + 1));
+             gl_mix(p->window, tint & 0x00ffffffu, (tint >> 24) + 1));
     }
     {
         const int ct = oy + frame, cl = ox + frame, cr = ox + w->w - frame;
         left = cl + 10;
+        right = cr - 10;
         if (w->style & SHZ_WS_SYSMENU) {
             for (n = SHZ_CAPBTN_CLOSE; n <= SHZ_CAPBTN_ZOOM; ++n) {
-                const int on = shz_capbtn_enabled(w->style, w->exstyle, n);
-                const int bx = cl + SHZ_CAPBTN_FIRST + (n - 1) * SHZ_CAPBTN_STEP;
+                const int bx = ox + shz_capbtn_cx(n, w->style, w->exstyle, w->w, t->button_side, t->button_style);
                 if ((w->exstyle & SHZ_WS_EX_TOOLWINDOW) && n != SHZ_CAPBTN_CLOSE) continue;
-                button(&img, clip, bx, ct + SHZ_CAPTION_H / 2,
-                       on && (active || g_hover == w->handle) ? dot[n - 1] : dark ? SHZ_DARK_DOT_OFF : 0x00d1d3d9u,
-                       on && g_hover == w->handle ? n : 0);
-                left = bx + SHZ_CAPBTN_STEP / 2 + 8;
+                button(&img, clip, w, n, bx, ct, dark, active, shz_capbtn_enabled(w->style, w->exstyle, n));
+                if (t->button_side == SHZ_BTN_RIGHT) right = imin(right, bx - g.step / 2 - 8);
+                else left = imax(left, bx + g.step / 2 + 8);
             }
         }
         if (w->title_len) {
             const int art = x && x->title_art;
             const int tw = art ? x->art_w : gfx_text_width(w->title, w->title_len), th = art ? x->art_h : GFX_FONT_H;
             const int ty = ct + (SHZ_CAPTION_H - th) / 2;
-            int tx = (cl + cr - tw) / 2;                        /* centred, clear of the buttons */
+            /* centred, clear of the buttons; flat buttons put the title on the left */
+            int tx = t->button_style == SHZ_BTN_FLAT ? left : (cl + cr - tw) / 2;
             shz_rect_t cap, o;
-            uint32_t colour = dark ? (active ? SHZ_DARK_TEXT : 0x008a8a92u) : (active ? SHZ_TEXT : 0x006e727du);
+            uint32_t colour = active ? p->caption_text : p->caption_text_off;
             if (x && x->text_color != COLOR_DEFAULT && x->text_color != COLOR_NONE) colour = x->text_color & 0x00ffffffu;
+            if (tx + tw > right) tx = right - tw;
             if (tx < left) tx = left;
-            cap.left = tx; cap.top = ty; cap.right = cr - 10; cap.bottom = ty + th;
+            cap.left = tx; cap.top = ty; cap.right = right; cap.bottom = ty + th;
             if (tx + tw < cap.right) cap.right = tx + tw;
             if (!isect(&cap, clip, &o)) return;
             if (!art) {
@@ -1008,7 +1066,7 @@ void fx_frame_edges(gwin_t *w, int ox, int oy, const shz_rect_t *clip)
     const gl_img_t img = wm_target(&screen);
     const int cw = w->w - w->ncl - w->ncr, ch = w->h - w->nct - w->ncb, cx = ox + w->ncl, cy = oy + w->nct;
     const int clear = (w->exstyle & (WS_EX_TRANSPARENT_ | WS_EX_LAYERED_)) == WS_EX_TRANSPARENT_;
-    const uint32_t face = frame_dark(w) ? SHZ_DARK_SURFACE : SHZ_SURFACE;
+    const uint32_t face = frame_dark(w) ? wm_theme()->dark.surface : wm_theme()->light.surface;
     const int have = !clear && w->surf && cw > 0 && ch > 0 && w->sw >= cw && w->sh >= ch;
     const shz_rect_t bands[3] = { { ox, cy, cx, cy + (ch > 0 ? ch : 0) },
                                   { cx + (cw > 0 ? cw : 0), cy, ox + w->w, cy + (ch > 0 ? ch : 0) },
@@ -1030,32 +1088,53 @@ void fx_frame_edges(gwin_t *w, int ox, int oy, const shz_rect_t *clip)
 }
 
 /* ---------------------------------------------------------------- pointer */
+/* The part of the caption that holds the buttons, in screen coordinates. */
+static shz_rect_t button_strip(const gwin_t *w)
+{
+    const shz_theme_t *t = wm_theme();
+    const shz_capgeom_t g = shz_capbtn_geom(t->button_style);
+    const int f = shz_frame_w(w->style, w->exstyle);
+    const int a = shz_capbtn_cx(SHZ_CAPBTN_CLOSE, w->style, w->exstyle, w->w, t->button_side, t->button_style);
+    const int b = shz_capbtn_cx(t->button_side == SHZ_BTN_RIGHT ? SHZ_CAPBTN_MINIMIZE : SHZ_CAPBTN_ZOOM, w->style,
+                                w->exstyle, w->w, t->button_side, t->button_style);
+    const shz_rect_t r = { w->x + imin(a, b) - g.step / 2 - 2, w->y + f, w->x + imax(a, b) + g.step / 2 + 2,
+                           w->y + f + SHZ_CAPTION_H };
+    return r;
+}
+
 static void button_damage(uint64_t h)
 {
     gwin_t *w = h ? wm_lookup(h) : 0;
     shz_rect_t r;
     if (!w || !shown(w)) return;
-    r = win_rc(w);
-    r.right = imin(r.right, r.left + SHZ_CAPBTN_FIRST + 3 * SHZ_CAPBTN_STEP + 8);
-    r.bottom = imin(r.bottom, r.top + w->nct);
+    r = button_strip(w);
+    r.left = imax(r.left, w->x);
+    r.right = imin(r.right, w->x + w->w);
+    r.top = w->y;
+    r.bottom = imin(w->y + w->h, w->y + w->nct);
     fx_damage(&r, w);
 }
 
 void fx_pointer(int32_t px, int32_t py)
 {
     uint64_t now = 0, before = g_hover;
+    int button = 0;
+    const int button_before = g_hover_button;
     if (fx_modern()) {
         gwin_t *w = wm_input_hit(px, py);
         if (w) w = wm_toplevel(w);
         if (w && is_captioned(w)) {
-            const int f = shz_frame_w(w->style, w->exstyle);
-            if (px >= w->x + f && px < w->x + f + SHZ_CAPBTN_FIRST + 2 * SHZ_CAPBTN_STEP + 10 && py >= w->y + f &&
-                py < w->y + f + SHZ_CAPTION_H)
+            const shz_rect_t r = button_strip(w);
+            if (px >= r.left && px < r.right && py >= r.top && py < r.bottom) {
+                const shz_theme_t *t = wm_theme();
                 now = w->handle;
+                button = shz_capbtn_at(w->style, w->exstyle, px - w->x, py - w->y, w->w, t->button_side, t->button_style);
+            }
         }
     }
-    if (now == before) return;
+    if (now == before && button == button_before) return;
     g_hover = now;
+    g_hover_button = button;
     button_damage(before);
     button_damage(now);
 }

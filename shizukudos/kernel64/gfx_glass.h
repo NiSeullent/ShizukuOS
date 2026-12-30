@@ -34,7 +34,7 @@ typedef struct {
     uint32_t luma;                      /* mean luminance of the blurred backdrop, 0..255 */
 } gl_backdrop_t;
 
-void gl_material(uint32_t material, int dark, uint32_t tint, gl_style_t *st);
+void gl_material(uint32_t material, const shz_theme_t *theme, int dark, uint32_t tint, gl_style_t *st);
 /* How far outside a glass shape the backdrop is read: refraction plus blur reach. */
 int gl_margin(const gl_style_t *st);
 /* Pixels of scratch each of `small` and `tmp` needs for an area of w x h. */
