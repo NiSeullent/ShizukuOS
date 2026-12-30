@@ -10,6 +10,7 @@
 #include "../../shizukufs/v1/libsfs/sfs_subject.h"
 #include "saw.h"
 #include "setup_native_sys.h"
+#include "box.h"
 #include "../abi/shz_auth.h"
 #include "../accounts/kdf.h"
 #include "../accounts/sha256.h"
@@ -21,6 +22,11 @@ extern uint32_t shz_token_integrity(process_t *,uint32_t);
 extern int shz_token_registry_context(process_t *);
 extern void reg_lock(void);
 extern void reg_unlock(void);
+/* Sandbox walls (box.c). The weak bodies serve host tests that link this file alone. */
+__attribute__((weak)) int shz_box_process_access(process_t *a,process_t *b){(void)a;(void)b;return 1;}
+__attribute__((weak)) int shz_box_node_access(process_t *p,const fsnode_t *n,int w){(void)p;(void)n;(void)w;return -1;}
+__attribute__((weak)) int shz_box_path_access(process_t *p,const char *s,int w){(void)p;(void)s;(void)w;return -1;}
+__attribute__((weak)) int shz_box_syscall(process_t *p,uint32_t n){(void)p;(void)n;return 0;}
 /* ep_published: admitted by shz_auth_endpoint_publish; ep_revoked: the owner's
  * login generation ended (depart, relogin, channel epoch reset) before publication,
  * so the held child can never be published. */
@@ -209,6 +215,9 @@ int shz_auth_handle_allowed(process_t *p,kobject_t *o) {
     if(o->type==OB_NPIPE||o->type==0x50u)return shz_auth_special_allowed(p,o->type);
     return 1;
 }
+void shz_auth_gui_grant(process_t *p) {
+    const uint64_t f=irq_save();binding *b=find(p,1);if(b)b->gui_entry=1;irq_restore(f);
+}
 void shz_auth_process_gone(process_t *p) {
     const uint64_t f=irq_save();binding *b=find(p,0);if(b)shz_secret_clear(b,sizeof *b);irq_restore(f);
 }
@@ -223,6 +232,9 @@ int32_t shz_auth_bootstrap_prepare(process_t *p,void *unused) {
     return b?0:STATUS_NO_MEMORY;
 }
 int shz_auth_process_access(process_t *a,process_t *b) {
+    return shz_auth_process_visible(a,b)&&(a==b||shz_box_process_access(a,b));
+}
+int shz_auth_process_visible(process_t *a,process_t *b) {
     shz_subject x,y;binding *pending;uint64_t f;
     if(a==b)return 1;
     if(!a||!b)return 0;
@@ -255,6 +267,16 @@ int32_t shz_auth_object_name(process_t *p,char *name,size_t capacity) {
     char prefix[28];unsigned i,k=0;shz_subject s;size_t n;
     if(name[0]=='@')return STATUS_OBJECT_NAME_INVALID;
     s=subject(p);
+    if(p&&p->box&&name[0]) {                    /* a box has its own object namespace */
+        static const char global[]="global\\";unsigned j;
+        for(j=0;j<7&&name[j];j++){unsigned c=(unsigned char)name[j];if(c>='A'&&c<='Z')c+=32;if(c!=(unsigned char)global[j])break;}
+        if(j==7)return STATUS_NOT_SUPPORTED;
+        n=strlen(name);prefix[k++]='@';prefix[k++]='b';
+        for(i=0;i<8;i++)prefix[k++]=hex[(p->box>>((7-i)*4))&15];
+        prefix[k++]=':';
+        if(n>=capacity||k>=capacity-n)return STATUS_OBJECT_NAME_INVALID;
+        memmove(name+k,name,n+1);memcpy(name,prefix,k);return STATUS_SUCCESS;
+    }
     if((!realm_active()&&!s.flags)||!name[0])return STATUS_SUCCESS;
     {static const char global[]="global\\";unsigned j;
      for(j=0;j<7&&name[j];j++){unsigned c=(unsigned char)name[j];if(c>='A'&&c<='Z')c+=32;if(c!=(unsigned char)global[j])break;}
@@ -339,6 +361,7 @@ int shz_auth_path_access(process_t *p,const char *path,int write) {
     shz_subject s;
     /* Credential records are kernel/SFS-worker only, in every realm state. */
     if(store_reserved(path))return 0;
+    {const int box=shz_box_path_access(p,path,write);if(box>=0)return box;}
     s=subject(p);if(!realm_active()&&!s.flags&&!is_logon_broker(p))return 1;
     return shz_subject_path(&s,path,write);
 }
@@ -347,6 +370,7 @@ int shz_auth_node_access(process_t *p,const fsnode_t *n,int write) {
     /* Store wall first: handle/section/image access never bypasses it, even in
      * anonymous development mode. */
     if(store_node_reserved(n))return 0;
+    {const int box=shz_box_node_access(p,n,write);if(box>=0)return box;}
     if(!realm_active()&&!subject(p).flags&&!is_logon_broker(p))return 1;
     while(root->parent) {if(count==32)return 0;parts[count++]=root;root=root->parent;}
     for(drive='A';drive<='Z';drive++)if(fs_root_of(drive)==root)break;
@@ -359,7 +383,7 @@ int shz_auth_node_access(process_t *p,const fsnode_t *n,int write) {
 }
 int shz_auth_special_allowed(process_t *p,uint32_t type) {
     shz_subject s=subject(p);
-    if(s.flags)return 0;
+    if(s.flags||(p&&p->box))return 0;           /* named pipes and other special objects */
     if(!realm_active()&&!is_logon_broker(p))return 1;
     if(type==OB_NPIPE)return 0;
     return s.uid&&s.roles==SHZ_ROLE_ADMIN&&s.integrity>=0x3000;
@@ -374,13 +398,17 @@ int shz_auth_sound_control_allowed(process_t *p) {
     shz_subject s;binding *b;int denied;uint64_t f;
     if(!p||!p->used||p->terminated)return 0;
     s=subject(p);f=irq_save();b=find(p,0);denied=b&&(b->bootstrap||b->logon_broker);irq_restore(f);
-    if(denied||s.flags)return 0;
+    if(denied||s.flags||p->box)return 0;
     if(!realm_active())return !s.uid&&!s.session&&!s.roles&&s.auth_id==0x4e7&&s.integrity==0x2000;
     if(s.uid<1000||s.uid>=1000+authority.count||!s.session||s.auth_id!=(((uint64_t)s.uid<<32)|s.session))return 0;
     return (s.integrity==0x2000&&!s.roles)||(s.integrity>=0x3000&&s.roles==SHZ_ROLE_ADMIN);
 }
 int shz_auth_syscall_allowed(process_t *p,uint32_t n) {
     shz_subject s=subject(p);
+    if(p&&p->box) {
+        if(n==SYS_NtUserClipboard)return 1;     /* a private clipboard unless the owner shares (gfx_clip.c) */
+        if(!shz_box_syscall(p,n))return 0;
+    }
     /* A fresh sandbox has no inherited sockets. Deny all network operations,
      * including resolution and ping, before their handlers can do work. */
     if(s.flags&&n>=0x80u&&n<=0x8fu)return 0;
@@ -737,11 +765,18 @@ static uint32_t profile_env(const char *path,uint16_t env[512]) {
     }
     env[k++]=0;return k;
 }
+uint32_t shz_auth_trusted_env(process_t *p,uint16_t env[512]) {
+    char path[48]="C:\\";
+    const shz_subject s=subject(p);
+    if(s.uid&&s.uid!=0xffffffffu&&profile_path(s.uid,path))memcpy(path,"C:\\",4);
+    return profile_env(path,env);
+}
 #include "auth_firstboot.h"
 static int terminated(const void *ptr,size_t n) {const char *s=ptr;while(n--)if(!*s++)return 1;return 0;}
 int32_t shz_auth_syscall(process_t *p,uint64_t op,uint64_t input,uint64_t bytes,uint64_t output) {
     shz_auth_request req;shz_auth_reply reply;shz_subject who,s;int32_t st=0;int grant=0,broker=0,broker_lease=0;binding *broker_binding=0;const fsnode_t *origin=0;
     process_t *child=0;thread_t *t=0;ldr_create_ex_t ex;char cwd[48];uint16_t env[512];
+    if(p&&p->box&&op!=SHZ_AUTH_QUERY)return STATUS_ACCESS_DENIED;   /* no sign-in or elevation from inside a box */
     init();memset(&reply,0,sizeof reply);reply.version=1;reply.flags=store_attached?0:SHZ_AUTH_VOLATILE;
     reply.subject=subject(p);
     if(op==SHZ_FIRSTBOOT_QUERY||op==SHZ_FIRSTBOOT_COMPLETE)

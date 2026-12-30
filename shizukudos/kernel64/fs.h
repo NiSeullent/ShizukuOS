@@ -104,6 +104,7 @@ typedef struct {
 void fs_init(void);
 int fs_load_archive(const uint8_t *archive, uint64_t size);          /* returns file count or -1 */
 fsnode_t *fs_lookup(const char *path_utf8);                          /* "C:\a\b", "\??\D:\a" or "\a\b" (= C:) */
+fsnode_t *fs_lookup_parent(const char *path_utf8);                   /* the directory that would hold the last component */
 fsnode_t *fs_create(const char *path_utf8, int is_dir, int *created); /* creates parents' leaf only */
 fsnode_t *fs_new_child(fsnode_t *dir, const char *name, int is_dir); /* bare node appended to dir (no checks) */
 int fs_read(fsnode_t *n, uint64_t off, void *buf, uint64_t len, uint64_t *done);

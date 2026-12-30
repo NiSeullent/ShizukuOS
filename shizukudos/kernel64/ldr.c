@@ -60,6 +60,7 @@
  */
 #include "fs.h"
 #include "auth_policy.h"
+#include "box.h"
 #include "saw.h"
 #include "kwin.h"
 #include "apiset.h"
@@ -1483,6 +1484,15 @@ int32_t ldr_create_process(process_t *parent, const char *image_path, const char
     return ldr_create_process_ex(parent, image_path, cmdline, cwd, 0, out_proc, out_thread);
 }
 
+/* Sandbox compartments (box.c); the weak bodies serve host tests that build the loader alone. */
+__attribute__((weak)) int32_t shz_box_inherit(process_t *creator, process_t *parent, process_t *child)
+{
+    (void)creator; (void)parent; (void)child;
+    return STATUS_SUCCESS;
+}
+__attribute__((weak)) int shz_box_is_app(const fsnode_t *node) { (void)node; return 0; }
+__attribute__((weak)) uint32_t shz_auth_trusted_env(process_t *p, uint16_t env[512]) { (void)p; env[0] = env[1] = 0; return 2; }
+
 /* A process that failed to load never ran a thread: release it here (teardown + creation reference). */
 int32_t ldr_create_process_ex(process_t *parent, const char *image_path, const char *cmdline, const char *cwd,
                               const ldr_create_ex_t *ex, process_t **out_proc, thread_t **out_thread)
@@ -1518,6 +1528,23 @@ int32_t ldr_create_process_ex(process_t *parent, const char *image_path, const c
     p->console_sink = parent ? parent->console_sink : 0;       /* bridged console follows the process tree */
     p->console_sink_gen = parent ? parent->console_sink_gen : 0;
     if (!st) st = shz_auth_inherit(parent,p);
+    if (!st) st = shz_box_inherit(current_process(), parent, p);
+    /* The Sandbox program holds the password and keys: guard it before any handle to it exists, and give it a
+     * kernel-built environment and directory, so whoever started it cannot steer what it loads or where it saves. */
+    ldr_create_ex_t guarded;
+    uint16_t guard_env[512];
+    if (!st && !p->box && shz_box_is_app(node)) {
+        if (ex) guarded = *ex;
+        else memset(&guarded, 0, sizeof guarded);
+        p->box_guard = 1;
+        guarded.env = guard_env;
+        guarded.env_chars = shz_auth_trusted_env(p, guard_env);
+        guarded.cwd = 0;
+        guarded.cwd_chars = 0;
+        guarded.use_std_handles = 0;
+        cwd = "C:\\SHZ\\SYS64";
+        ex = &guarded;
+    }
     if (!st) st = ldr_create_process_body(parent, image_path, cmdline, cwd, ex, p, out_thread);
     if (st) {
         process_terminate(p, st, 0);

@@ -146,6 +146,9 @@ struct process {
     /* Kernel-owned cleanup identity and spawn fence, never reused by a slot. */
     uint64_t saw_generation, parent_generation;
     uint32_t saw_protection, saw_fenced, saw_constructing;
+    /* Sandbox compartments (box.c). box: the key of the box the process is in, 0 = none. box_guard: the trusted
+     * SANDBOX.EXE, which no other process may open, read or enumerate the windows of. Set by the loader only. */
+    uint32_t box, box_guard;
 };
 
 /* vad.c */
