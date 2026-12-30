@@ -17,10 +17,12 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 COMMON = ROOT / "drivers/common"
 PRODUCTION = [COMMON / "device.c", COMMON / "native_sessions.c"] + [
-    HERE / name for name in ("acpi.c", "firmware.c", "ec.c", "hid.c", "hidi2c.c", "sensors.c", "pointer_adapter.c", "ps2_touchpad.c")
+    HERE / name for name in ("acpi.c", "firmware.c", "ec.c", "hid.c", "hidi2c.c", "sensors.c", "pointer_adapter.c", "ps2_touchpad.c",
+                           "lpss_i2c.c", "touchpad_i2c.c")
 ] + [ROOT / "drivers/ahci_native/ahci.c", ROOT / "drivers/xhci_native/xhci.c"]
 TESTS = [COMMON / name for name in ("test_device.c", "test_ahci_session.c", "test_xhci_session.c")] + [
-    HERE / name for name in ("test_acpi.c", "test_firmware.c", "test_ec.c", "test_hid.c", "test_sensors.c", "test_pointer_adapter.c", "test_ps2_touchpad.c")
+    HERE / name for name in ("test_acpi.c", "test_firmware.c", "test_ec.c", "test_hid.c", "test_sensors.c", "test_pointer_adapter.c", "test_ps2_touchpad.c",
+                           "test_touchpad_i2c.c")
 ]
 FLAGS = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
          "-Wconversion", "-Wshadow", "-fno-builtin"]
@@ -79,12 +81,14 @@ def main():
               "compile_timeout_seconds": args.timeout, "runtime_timeout_seconds": 60,
               "scope": {"actual_production_c": True, "existing_native_core_models": True,
                         "actual_win98_bound": False, "physical_hardware": False,
-                        "aml_evaluator_supplied": False, "i2c_host_bound": False,
+                        "aml_evaluator_supplied": False, "i2c_host_bound": "host model only; QEMU has no LPSS I2C",
                         "system_suspend_implemented": False, "driver_binary_compatibility_claim": False}}
     for compiler, label, extra in (
         ("gcc", "gcc", []), ("clang", "clang", []),
         ("clang", "clang_sanitized", ["-O1", "-g", "-fsanitize=address,undefined",
-                                    "-fno-omit-frame-pointer"])
+                                    "-fno-omit-frame-pointer"]),
+        ("gcc", "gcc_sanitized", ["-O1", "-g", "-fsanitize=address,undefined",
+                                  "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"])
     ):
         suites, objects, production = [], [], []
         for index, source in enumerate(PRODUCTION):

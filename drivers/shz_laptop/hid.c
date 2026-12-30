@@ -63,7 +63,10 @@ int shz_hid_parse_report(const uint8_t *p,size_t n,struct shz_hid_layout *out) {
             case 3:case 4:case 5:case 6:break; /* Physical ranges/unit retained by client descriptor. */
             case 7: if(value>32)return SHZ_UNSUPPORTED;g.size=value;break;
             case 8: if(!value || value>255)return SHZ_MALFORMED;g.report=(uint8_t)value;l.numbered=1;break;
-            case 9: if(value>SHZ_HID_FIELDS)return SHZ_CAPACITY;g.count=value;break;
+            /* Feature/output reports may declare large arrays (Precision Touchpads
+             * carry a 256-byte vendor feature blob). Input items stay bounded by
+             * the report size and field limits below. */
+            case 9: if(value>SHZ_HID_REPORT_MAX*8u)return SHZ_CAPACITY;g.count=value;break;
             case 10: if(push==4)return SHZ_CAPACITY;stack[push++]=g;break;
             case 11: if(!push)return SHZ_MALFORMED;g=stack[--push];break;
             default:return SHZ_UNSUPPORTED;

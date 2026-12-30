@@ -8,6 +8,7 @@
 #include "../../drivers/xhci_usb/hid_host.h"
 #include "../../drivers/xhci_usb/hid_keyboard.h"
 #include "../../drivers/shz_laptop/ps2_touchpad.h"
+#include "i2c_touchpad_native.h"
 
 #define LIN_MAX_CONTROLLERS 4u
 #define LIN_POLL_MS 2
@@ -29,6 +30,7 @@ struct lin_source {
 static struct lin_controller g_controller[LIN_MAX_CONTROLLERS];
 static struct lin_source g_source[LIN_SOURCES];
 static struct k64_lin_status g_status;
+static volatile uint8_t g_i2c_buttons;            /* held on the I2C touchpad */
 
 /* ---------------------------------------------------------------- xhci_ops: MMIO, coherent contiguous DMA, clock */
 static int op_read32(void *c, uint32_t off, uint32_t *v)
@@ -97,7 +99,7 @@ static const struct hidkbd_sink g_keys = { 0, key_out };
 static uint8_t all_buttons(void)
 {
     unsigned i;
-    uint8_t b = 0;
+    uint8_t b = g_i2c_buttons;
     for (i = 0; i < LIN_SOURCES; ++i)
         if (g_source[i].id) b |= g_source[i].buttons;
     return b;
@@ -109,6 +111,11 @@ static void on_keyboard(void *c, uint32_t id, const uint8_t report[8])
     if (!s) return;
     ++g_status.reports;
     hidkbd_report(&s->kbd, report, shz_time_ns() / 1000u, &g_keys);
+}
+static void on_i2c_pointer(int32_t dx, int32_t dy, uint8_t buttons, int32_t wheel)
+{
+    g_i2c_buttons = buttons;
+    gin_hw_pointer(dx, dy, 0, all_buttons(), wheel);
 }
 /* Absolute devices (tablets, touch screens) cover the whole screen. */
 static int32_t scale(int32_t v, int32_t min, int32_t max, uint32_t pixels)
@@ -350,11 +357,16 @@ void k64_laptop_input_init(void)
 {
     g_status.ps2_touchpad = "not probed: absolute route is implemented (k64_laptop_ps2_open/feed) but gin_init does not yet call "
                             "gin_ps2_touchpad_probe (core integrator call site); Synaptics pads work as standard relative mice";
-    g_status.i2c_touchpad = "refused: no I2C controller/GPIO/IRQ grant or hidi2c transport owner exists in Kernel64";
+    k64_i2c_touchpad_start(on_i2c_pointer);                  /* before the USB thread: both walk PCI configuration space */
     g_status.state = K64_LIN_IDLE;
     if (!thread_create("usbinput", lin_main, 0)) kprintf("K64 usb-input: cannot start the input thread\n");
 }
-void k64_laptop_input_status(struct k64_lin_status *out) { if (out) *out = g_status; }
+void k64_laptop_input_status(struct k64_lin_status *out)
+{
+    if (!out) return;
+    *out = g_status;
+    out->i2c_touchpad = k64_i2c_touchpad_status();
+}
 
 #else  /* Supervisor profile: no PCI devices are passed through */
 void k64_laptop_input_init(void) {}
