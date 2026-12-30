@@ -89,7 +89,7 @@ static int32_t give_sync_handle(process_t *p,kobject_t *o,uint64_t output,uint32
 {
     uint32_t h;int32_t status=handle_insert(p,o,access,&h);uint64_t value;
     ob_deref(o);if(status)return status;
-    if(attributes & 2u){uint64_t f=irq_save();p->handles[h/4-1].inherit|=1u;irq_restore(f);}
+    if(attributes & 2u){const ob_guard_t g=ob_lock();p->handles[h/4-1].inherit|=1u;ob_unlock(g);}
     value=h;if(copy_to_user(p,output,&value,8)){handle_close(p,h);return STATUS_ACCESS_VIOLATION;}
     return STATUS_SUCCESS;
 }
@@ -127,21 +127,19 @@ int32_t sys_extended(process_t *p, struct regs *r, uint32_t num, uint64_t a1, ui
         if(!shz_sync_map_access((uint32_t)a2,&access))return STATUS_ACCESS_DENIED;
         st=sync_attributes(p,a3,&attributes);if(st)return st;
         st=object_name(p,a3,name,sizeof name);if(st)return st;
-        {
-            uint64_t f=irq_save();o=name[0]?ob_find_named(OB_EVENT,name):0;
-            if(o){
-                if(o->type!=OB_EVENT){irq_restore(f);return STATUS_OBJECT_TYPE_MISMATCH;}
-                if(o->sd){irq_restore(f);return STATUS_NOT_SUPPORTED;}
-                ob_ref(o);irq_restore(f);
-                st=give_sync_handle(p,o,a1,access,attributes);return st?st:(int32_t)0x40000000;
-            }
-            /* Kernel heap allocation is IRQ-safe; lookup, publication and
-             * initial state remain atomic against competing named creators. */
-            o=ob_create(OB_EVENT,name);
-            if(o){o->u.event.manual=a4==0;o->signaled=(int)(stack_arg(p,r,5)&0xff)!=0;}
-            irq_restore(f);if(!o)return STATUS_NO_MEMORY;
+        o=name[0]?ob_open_named(name):0;
+        if(!o){
+            const int signaled=(int)(stack_arg(p,r,5)&0xff)!=0;
+            kobject_t *fresh=ob_create(OB_EVENT,0);
+            if(!fresh)return STATUS_NO_MEMORY;
+            fresh->u.event.manual=a4==0;fresh->signaled=signaled;
+            o=ob_publish(fresh,name);               /* lookup and publication are one step */
+            if(o==fresh)return give_sync_handle(p,o,a1,access,attributes);
+            ob_deref(fresh);
         }
-        return give_sync_handle(p,o,a1,access,attributes);
+        if(o->type!=OB_EVENT){ob_deref(o);return STATUS_OBJECT_TYPE_MISMATCH;}
+        if(o->sd){ob_deref(o);return STATUS_NOT_SUPPORTED;}
+        st=give_sync_handle(p,o,a1,access,attributes);return st?st:(int32_t)0x40000000;
     }
     case SYS_NtSetEvent: case SYS_NtResetEvent: {
         kobject_t *o;uint32_t access;int32_t prev;
@@ -161,28 +159,29 @@ int32_t sys_extended(process_t *p, struct regs *r, uint32_t num, uint64_t a1, ui
     case SYS_NtCreateMutant: {                              /* (PHANDLE, ACCESS, OA, BOOLEAN initial owner) */
         char name[48];
         kobject_t *o;
-        uint64_t f;
         const int initial = (a4 & 0xff) != 0;
         st = object_name(p, a3, name, sizeof name);
         if (st) return st;
-        f = irq_save();
-        if (name[0] && (o = ob_find_named(OB_MUTANT, name))) {
-            if (o->type != OB_MUTANT) { irq_restore(f); return STATUS_OBJECT_TYPE_MISMATCH; }
-            ob_ref(o);
-            irq_restore(f);
-            st = give_handle(p, o, a1, (uint32_t)a2);
-            return st ? st : (int32_t)0x40000000;
+        o = name[0] ? ob_open_named(name) : 0;
+        if (!o) {
+            kobject_t *fresh = ob_create(OB_MUTANT, 0);
+            if (!fresh) return STATUS_NO_MEMORY;
+            fresh->signaled = 1;
+            if (initial) ob_mutant_initial_owner(fresh, thread_current());     /* owned before anyone can open it */
+            o = ob_publish(fresh, name);
+            if (o == fresh) {
+                ob_ref(o);                   /* retain through failed handle publication */
+                st = give_handle(p, o, a1, (uint32_t)a2);
+                if (st && initial) (void)ob_mutant_release(o, thread_current(), 0);
+                ob_deref(o);
+                return st;
+            }
+            if (initial) (void)ob_mutant_release(fresh, thread_current(), 0);
+            ob_deref(fresh);
         }
-        o = ob_create(OB_MUTANT, name);
-        if (!o) { irq_restore(f); return STATUS_NO_MEMORY; }
-        o->signaled = 1;
-        if (initial) ob_mutant_initial_owner(o, thread_current());
-        ob_ref(o);                           /* retain through failed handle publication */
-        irq_restore(f);
+        if (o->type != OB_MUTANT) { ob_deref(o); return STATUS_OBJECT_TYPE_MISMATCH; }
         st = give_handle(p, o, a1, (uint32_t)a2);
-        if (st && initial) (void)ob_mutant_release(o, thread_current(), 0);
-        ob_deref(o);
-        return st;
+        return st ? st : (int32_t)0x40000000;
     }
     case SYS_NtReleaseMutant: {
         kobject_t *o;
@@ -202,21 +201,18 @@ int32_t sys_extended(process_t *p, struct regs *r, uint32_t num, uint64_t a1, ui
         if(!shz_sync_map_access((uint32_t)a2,&access))return STATUS_ACCESS_DENIED;
         st=sync_attributes(p,a3,&attributes);if(st)return st;
         st=object_name(p,a3,name,sizeof name);if(st)return st;
-        {
-            uint64_t f=irq_save();o=name[0]?ob_find_named(OB_SEMAPHORE,name):0;
-            if(o){
-                if(o->type!=OB_SEMAPHORE){irq_restore(f);return STATUS_OBJECT_TYPE_MISMATCH;}
-                if(o->sd){irq_restore(f);return STATUS_NOT_SUPPORTED;}
-                ob_ref(o);irq_restore(f);
-                st=give_sync_handle(p,o,a1,access,attributes);return st?st:(int32_t)0x40000000;
-            }
-            /* Kernel heap allocation is IRQ-safe; lookup, publication and
-             * initial state remain atomic against competing named creators. */
-            o=ob_create(OB_SEMAPHORE,name);
-            if(o){o->u.sem.count=initial;o->u.sem.max=maxc;o->signaled=initial>0;}
-            irq_restore(f);if(!o)return STATUS_NO_MEMORY;
+        o=name[0]?ob_open_named(name):0;
+        if(!o){
+            kobject_t *fresh=ob_create(OB_SEMAPHORE,0);
+            if(!fresh)return STATUS_NO_MEMORY;
+            fresh->u.sem.count=initial;fresh->u.sem.max=maxc;fresh->signaled=initial>0;
+            o=ob_publish(fresh,name);
+            if(o==fresh)return give_sync_handle(p,o,a1,access,attributes);
+            ob_deref(fresh);
         }
-        return give_sync_handle(p,o,a1,access,attributes);
+        if(o->type!=OB_SEMAPHORE){ob_deref(o);return STATUS_OBJECT_TYPE_MISMATCH;}
+        if(o->sd){ob_deref(o);return STATUS_NOT_SUPPORTED;}
+        st=give_sync_handle(p,o,a1,access,attributes);return st?st:(int32_t)0x40000000;
     }
     case SYS_NtReleaseSemaphore: {                          /* (handle, LONG count, PLONG previous) */
         kobject_t *o;

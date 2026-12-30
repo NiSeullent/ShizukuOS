@@ -7,6 +7,9 @@
  * TLB shootdown: the BSP keeps moving one kernel page between frames, writing the round number first; every AP worker
  * reads through that one address, so its translation is warm. A value older than the last published round means an AP
  * still used the old frame after tlb_shootdown() returned.
+ *
+ * Objects: every caller opens or creates one of two named events, takes and closes a handle in one shared table and
+ * drops its reference, so objects are published, looked up and freed by different CPUs all the time.
  */
 #include "proc_internal.h"
 #include "gfx.h"
@@ -20,6 +23,33 @@ static uint64_t steps[SLOTS], errors;
 #define MOVE_FRAMES 4u
 static uint8_t *moving;                         /* the kernel page whose frame changes */
 static uint64_t moving_home, frame[MOVE_FRAMES], round_published, reads, stale, requests_before;
+
+static const char *const names[2] = { "smp-ob-a", "smp-ob-b" };
+static uint64_t created, joined, object_errors;
+
+static void object_step(unsigned slot, uint64_t n)
+{
+    const char *name = names[(slot + n) & 1];
+    kobject_t *o = ob_open_named(name), *got = 0;
+    uint32_t h = 0;
+    unsigned bad = 0;
+    if (!o) {
+        kobject_t *fresh = ob_create(OB_EVENT, 0);
+        if (!fresh) { __atomic_add_fetch(&object_errors, 1, __ATOMIC_RELAXED); return; }
+        o = ob_publish(fresh, name);
+        if (o != fresh) ob_deref(fresh);
+        else __atomic_add_fetch(&created, 1, __ATOMIC_RELAXED);
+    } else __atomic_add_fetch(&joined, 1, __ATOMIC_RELAXED);
+    bad += o->type != OB_EVENT || o->name[7] != name[7];              /* a freed object would not look like this */
+    if (handle_insert(space, o, 0, &h)) ++bad;
+    else {
+        if (handle_ref(space, h, OB_EVENT, &got, 0)) ++bad;
+        else { bad += got != o; ob_deref(got); }
+        bad += handle_close(space, h) != 0;
+    }
+    ob_deref(o);
+    if (bad) __atomic_add_fetch(&object_errors, bad, __ATOMIC_RELAXED);
+}
 
 static void move_step(unsigned slot)
 {
@@ -55,6 +85,10 @@ void smp_vm_test_prepare(void)
     moving_home = vm_lookup(kernel_pml4(), (uint64_t)moving, 0);
     for (unsigned i = 0; i < MOVE_FRAMES; ++i) { frame[i] = pmm_alloc(); KASSERT(frame[i]); }
     round_published = reads = stale = 0;
+    space->handle_cap = SLOTS;
+    space->handles = kzalloc(SLOTS * sizeof *space->handles);
+    KASSERT(space->handles);
+    created = joined = object_errors = 0;
     requests_before = tlb_request_count();
 }
 
@@ -66,6 +100,7 @@ void smp_vm_test_step(unsigned slot)
     uint32_t old = 0;
     unsigned bad = 0;
     move_step(slot);
+    for (unsigned i = 0; i < 64; ++i) object_step(slot, n + i);
     bad += copy_to_user(space, own, wrote, sizeof wrote) != 0;
     bad += vad_protect(space, &base, &size, PAGE_READONLY, &old) != 0 || old != PAGE_READWRITE;
     bad += copy_to_user(space, own, read, sizeof read) == 0;            /* read only: must be refused */
@@ -94,6 +129,15 @@ int smp_vm_test_finish(void)
     const unsigned left = space->vads.count;            /* the shared region, merged back into one descriptor */
     int bad = errors != 0 || total == 0 || left != 1;
     bad |= vad_free(space, &base, &size, MEM_RELEASE) != 0;
+    unsigned named = 0;                                 /* every reference was dropped, so both names must be gone */
+    for (unsigned i = 0; i < 2; ++i) {
+        kobject_t *o = ob_open_named(names[i]);
+        if (o) { ++named; ob_deref(o); }
+    }
+    bad |= object_errors != 0 || named || space->handle_count || !created;
+    kprintf("SMP-DISPATCH ob: created=%llu joined=%llu errors=%llu named=%u handles=%u\n", created, joined, object_errors,
+            named, space->handle_count);
+    kfree(space->handles);
     vm_free_space(space->pml4);
     vad_destroy(space);
     kfree(space);

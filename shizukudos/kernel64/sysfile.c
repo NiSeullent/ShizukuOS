@@ -187,9 +187,8 @@ int32_t file_object_closed_status(kobject_t *o)
     file_t *f;fsnode_t *node;int32_t status=STATUS_SUCCESS;
     const uint64_t flags=irq_save();
     if (o->refs > 1) {irq_restore(flags);return STATUS_SUCCESS;} /* live handle/I/O pins remain */
-    f = o->u.file.file;
+    f = __atomic_exchange_n(&o->u.file.file,0,__ATOMIC_ACQ_REL); /* one CPU gets the final cleanup */
     if (!f) {irq_restore(flags);return STATUS_SUCCESS;}
-    o->u.file.file=0; /* atomic, idempotent final cleanup ownership */
     node=f->node;f->node=0;
     irq_restore(flags);
     k32_locks_release(f);                               /* closing the last handle drops the byte-range locks of the file object */

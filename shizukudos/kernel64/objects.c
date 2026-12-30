@@ -4,9 +4,13 @@
  * multiples of 4, as on NT), and the wait machinery with WaitAny/WaitAll and timeouts.
  * A wait blocks the calling thread; a signal satisfies waiters in FIFO order and applies
  * the object's acquire semantics (auto-reset event, mutant ownership, semaphore count).
+ *
+ * Across CPUs: reference counts are atomic, and the object lock (ob_lock) covers the named list, the handle tables and
+ * the drop of the last reference. The wait and signal state below is still protected only by interrupts off (boot CPU).
  */
 #include "proc_internal.h"
 #include "auth_policy.h"
+#include "tlb_stubs.h"
 
 #define MAX_WAIT 64
 typedef struct waitdesc {
@@ -26,24 +30,51 @@ static kobject_t *owned_mutants;
 static kobject_t *timers_head[16];
 static unsigned timer_count;
 
+/* A leaf lock: nothing is locked, allocated or waited for while it is held. */
+static pma_ticketlock_t ob_ticket;
+
+ob_guard_t ob_lock(void)
+{
+    ob_guard_t g;
+    g.flags = irq_save();
+    /* pma_ticket_lock() that answers TLB requests while it waits (rule 5 of docs/KERNEL64_LOCKING.md). */
+    while (!pma_ticket_reserve_try(&ob_ticket)) { tlb_poll(); pma_spin_pause(); }
+    g.ticket = __atomic_fetch_add(&ob_ticket.next, 1, __ATOMIC_RELAXED);
+    pma_ticket_reserve_release(&ob_ticket);
+    while (__atomic_load_n(&ob_ticket.owner, __ATOMIC_ACQUIRE) != g.ticket) { tlb_poll(); pma_spin_pause(); }
+    return g;
+}
+
+void ob_unlock(ob_guard_t g)
+{
+    KASSERT(pma_ticket_unlock(&ob_ticket, g.ticket));
+    irq_restore(g.flags);
+}
+
+static void name_link_locked(kobject_t *o, const char *name)
+{
+    unsigned i;
+    for (i = 0; name[i] && i < sizeof o->name - 1; ++i) o->name[i] = name[i];
+    o->next_named = named_head;
+    named_head = o;
+}
+
 kobject_t *ob_create(uint32_t type, const char *name)
 {
     kobject_t *o = kzalloc(sizeof *o);
-    unsigned i;
     if (!o) return 0;
     o->type = type;
     o->refs = 1;
     if (name && name[0]) {
-        for (i = 0; name[i] && i < sizeof o->name - 1; ++i) o->name[i] = name[i];
-        o->next_named = named_head;
-        named_head = o;
+        const ob_guard_t g = ob_lock();
+        name_link_locked(o, name);
+        ob_unlock(g);
     }
     return o;
 }
 
-/* Reference counts and handle-table slots are updated with interrupts off: the kernel is preemptible, and several threads
- * of one process (or of different processes sharing an object) may race on them. */
-void ob_ref(kobject_t *o) { const uint64_t f = irq_save(); ++o->refs; irq_restore(f); }
+/* The caller holds a reference already, or holds ob_lock and found the object in the named list or a handle table. */
+void ob_ref(kobject_t *o) { __atomic_add_fetch(&o->refs, 1, __ATOMIC_RELAXED); }
 
 /* Registry key objects: drop the key node's reference (registry.c). May block on the registry lock, so it runs after the
  * interrupt-off section below and ob_deref() must not be called with irqs disabled or with the registry lock held. */
@@ -56,10 +87,16 @@ extern int32_t file_object_closed_status(kobject_t *o);
 
 static int32_t ob_deref_status(kobject_t *o)
 {
-    uint64_t f = irq_save();
-    int last;int32_t status=STATUS_SUCCESS;
-    KASSERT(o->refs > 0);
-    last = --o->refs == 0;
+    int last = 0;int32_t status=STATUS_SUCCESS;
+    /* Not the last reference: no lock. The last one is dropped under ob_lock, so a lookup by name either takes its
+     * reference first or does not find the object any more. */
+    uint32_t refs = __atomic_load_n(&o->refs, __ATOMIC_RELAXED);
+    while (refs > 1)
+        if (__atomic_compare_exchange_n(&o->refs, &refs, refs - 1, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+            return status;
+    KASSERT(refs == 1);
+    const ob_guard_t g = ob_lock();
+    last = __atomic_sub_fetch(&o->refs, 1, __ATOMIC_ACQ_REL) == 0;
     if (last) {
         kobject_t **pp;
         KASSERT(o->type != OB_MUTANT || (!o->u.mutant.owner && !o->u.mutant.next_owned));
@@ -71,7 +108,7 @@ static int32_t ob_deref_status(kobject_t *o)
                 if (timers_head[i] == o) { timers_head[i] = timers_head[--timer_count]; break; }
         }
     }
-    irq_restore(f);
+    ob_unlock(g);
     if (last) {
         extern void token_object_free(kobject_t *o);
         if(o->type==OB_FILE){
@@ -91,10 +128,10 @@ void ob_deref(kobject_t *o)
     if(st)kprintf("K64 file: final deferred deletion failed status=%x; namespace retained\n",(uint32_t)st);
 }
 
-kobject_t *ob_find_named(uint32_t type, const char *name)
+/* ob_lock held. All types share one name space. */
+static kobject_t *find_named_locked(const char *name)
 {
     kobject_t *o;
-    (void)type;
     for (o = named_head; o; o = o->next_named) {
         unsigned i = 0;
         while (o->name[i] && name[i] && o->name[i] == name[i]) ++i;
@@ -103,24 +140,52 @@ kobject_t *ob_find_named(uint32_t type, const char *name)
     return 0;
 }
 
-/* ---------------------------------------------------------------- handles */
-int32_t handle_insert(process_t *p, kobject_t *o, uint32_t access, uint32_t *h_out)
+kobject_t *ob_open_named(const char *name)
 {
-    const uint64_t f = irq_save();
+    const ob_guard_t g = ob_lock();
+    kobject_t *o = find_named_locked(name);
+    if (o) ob_ref(o);
+    ob_unlock(g);
+    return o;
+}
+
+/* Names a fully initialised object. Returns `o`, or the object that already has the name, with a reference for the caller
+ * (who still owns `o` and drops it). An empty name publishes nothing. */
+kobject_t *ob_publish(kobject_t *o, const char *name)
+{
+    kobject_t *ex;
+    if (!name || !name[0]) return o;
+    const ob_guard_t g = ob_lock();
+    ex = find_named_locked(name);
+    if (ex) ob_ref(ex);
+    else name_link_locked(o, name);
+    ob_unlock(g);
+    return ex ? ex : o;
+}
+
+/* ---------------------------------------------------------------- handles */
+int32_t handle_insert_locked(process_t *p, kobject_t *o, uint32_t access, uint32_t *h_out)
+{
     unsigned i;
     for (i = 0; i < p->handle_cap; ++i)
         if (!p->handles[i].obj) {
             p->handles[i].obj = o;
             p->handles[i].access = access;
             p->handles[i].inherit = 0;
-            ++o->refs;
+            ob_ref(o);
             ++p->handle_count;
             *h_out = (i + 1) * 4;
-            irq_restore(f);
             return STATUS_SUCCESS;
         }
-    irq_restore(f);
     return STATUS_NO_MEMORY;
+}
+
+int32_t handle_insert(process_t *p, kobject_t *o, uint32_t access, uint32_t *h_out)
+{
+    const ob_guard_t g = ob_lock();
+    const int32_t st = handle_insert_locked(p, o, access, h_out);
+    ob_unlock(g);
+    return st;
 }
 
 kobject_t *handle_lookup(process_t *p, uint64_t handle, uint32_t type)
@@ -135,16 +200,17 @@ kobject_t *handle_lookup(process_t *p, uint64_t handle, uint32_t type)
 
 int32_t handle_ref(process_t *p, uint64_t handle, uint32_t type, kobject_t **out, uint32_t *access)
 {
-    const uint64_t f = irq_save();
     kobject_t *o = 0;
+    uint32_t granted = 0;
+    const ob_guard_t g = ob_lock();
     if (!(handle & 3) && handle && handle <= (uint64_t)p->handle_cap * 4ull)
         o = p->handles[handle / 4 - 1].obj;
-    if (!o) { irq_restore(f); return STATUS_INVALID_HANDLE; }
-    if (type && o->type != type) { irq_restore(f); return STATUS_OBJECT_TYPE_MISMATCH; }
-    if(!shz_auth_handle_allowed(p,o)){irq_restore(f);return STATUS_ACCESS_DENIED;}
-    ++o->refs;
-    if (access) *access = p->handles[handle / 4 - 1].access;
-    irq_restore(f);
+    if (o) { ob_ref(o); granted = p->handles[handle / 4 - 1].access; }
+    ob_unlock(g);
+    if (!o) return STATUS_INVALID_HANDLE;
+    if (type && o->type != type) { ob_deref(o); return STATUS_OBJECT_TYPE_MISMATCH; }
+    if(!shz_auth_handle_allowed(p,o)){ob_deref(o);return STATUS_ACCESS_DENIED;}
+    if (access) *access = granted;
     *out = o;
     return STATUS_SUCCESS;
 }
@@ -153,14 +219,14 @@ int32_t handle_close(process_t *p, uint64_t handle)
 {
     kobject_t *o;
     int32_t status=STATUS_SUCCESS;
-    const uint64_t f = irq_save();
+    const ob_guard_t g = ob_lock();
     o = 0;
     if (!(handle & 3) && handle && handle <= (uint64_t)p->handle_cap * 4ull)
         o = p->handles[handle / 4 - 1].obj;
-    if (!o) { irq_restore(f); return STATUS_INVALID_HANDLE; }
+    if (!o) { ob_unlock(g); return STATUS_INVALID_HANDLE; }
     p->handles[handle / 4 - 1].obj = 0;                 /* the slot is free before anything else can look at it */
     --p->handle_count;
-    irq_restore(f);
+    ob_unlock(g);
     if (o->type == OB_FILE) {
         status=file_object_closed_status(o);
     } else if (o->type == OB_SOCKET) {
@@ -190,7 +256,7 @@ static void mutant_take(kobject_t *o, thread_t *t)
 {
     KASSERT(t && (!o->u.mutant.owner || o->u.mutant.owner == t));
     if (!o->u.mutant.owner) {
-        ++o->refs;
+        ob_ref(o);
         o->u.mutant.owner = t;
         o->u.mutant.next_owned = owned_mutants;
         owned_mutants = o;
