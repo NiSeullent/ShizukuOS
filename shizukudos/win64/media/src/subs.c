@@ -261,7 +261,7 @@ int shzm_subs_default(shzm_subs *s)
     if (external >= 0) return external;
     for (i = 0; i < s->count; ++i) if (s->t[i].korean) return i;
     for (i = 0; i < s->count; ++i) if (s->t[i].is_default) return i;
-    return -1;
+    return s->count ? 0 : -1;          /* a file that carries subtitles shows them; S turns them off */
 }
 
 void shzm_subs_name(shzm_subs *s, int index, wchar_t *out, int cap)

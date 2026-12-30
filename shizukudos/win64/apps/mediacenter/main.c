@@ -490,7 +490,7 @@ static void tick(void)
     if (U.overlay == OV_PHOTO && U.slideshow && (LONG)(now - U.slide_due) >= 0) photo_step(1);
     if (mc_painting_needs_frames()) { redraw(); set_timer(15); return; }
     /* idle: decode one cover, nearest to the selection first */
-    for (i = 0; i < 24 && i < U.count && !busy; ++i) {
+    for (i = 0; i < 24 && i < 2 * U.count && !busy; ++i) {     /* both sides of the selection, to the ends */
         int at = U.sel[U.tab] + ((i & 1) ? (i + 1) / 2 : -(i / 2));
         if (at >= 0 && at < U.count && mc_library_load_cover(U.view[at])) busy = 1;
     }

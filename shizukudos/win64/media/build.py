@@ -3,7 +3,7 @@
 """shzmedia.dll: the ShizukuOS media engine (media/src) over pinned, unmodified FFmpeg and dav1d.
 
 FFmpeg is configured LGPL-2.1-or-later only (no --enable-gpl, --enable-version3 or --enable-nonfree) and dav1d is
-BSD-2-Clause, so the result can be linked into this GPL-2.0-only tree. Both are fetched at the commit pinned in
+BSD-2-Clause (zlib: the zlib licence), so the result can be linked into this GPL-2.0-only tree. They are fetched at the commit pinned in
 shizukudos/upstream/manifest.json into build/upstream, compiled with mingw-w64 into static archives and linked into one
 DLL against the Shizuku ucrtbase/vcruntime140/kernel32. Programs see only the shzm_* interface (win64/include/shzmedia.h).
 
@@ -106,47 +106,67 @@ def build_dav1d(tree, out):
     return lib
 
 
-def configure_args(tree, dav1d_tree, dav1d_lib, out):
-    # FFmpeg asks pkg-config about libdav1d; a two-line stand-in answers for the archive built above
+def build_zlib(tree, out):
+    """zlib (the pinned gfxlibs upstream): FFmpeg's PNG decoder (cover pictures) and compressed headers need it."""
+    obj = out / "obj"
+    obj.mkdir(parents=True, exist_ok=True)
+    jobs, objects = [], []
+    for src in sorted(tree.glob("*.c")):
+        o = obj / (src.stem + ".o")
+        jobs.append([CC, *CODE_FLAGS, *CRT_FLAGS, "-w", "-I", tree, "-c", src, "-o", o])
+        objects.append(o)
+    compile_all(jobs)
+    lib = out / "libz.a"
+    lib.unlink(missing_ok=True)
+    run([AR, "rcsD", lib, *objects])
+    return lib
+
+
+def configure_args(tree, dav1d_tree, dav1d_lib, zlib_tree, zlib_lib, out):
+    # FFmpeg asks pkg-config about libdav1d and zlib; a stand-in answers for the archives built above
     pc = out / "pkg-config"
-    pc.write_text("#!/bin/sh\ncase \"$*\" in *--cflags*) echo '-I%s';; *--libs*) echo '-L%s -ldav1d';; "
-                  "*--exists*|*--version*) exit 0;; esac\nexit 0\n" % (dav1d_tree / "include", dav1d_lib.parent))
+    pc.write_text("#!/bin/sh\n"
+                  "case \"$*\" in *dav1d*) i='%s'; l='%s -ldav1d';; *zlib*) i='%s'; l='%s -lz';; "
+                  "*--version*) exit 0;; *) exit 1;; esac\n"
+                  "case \"$*\" in *--cflags*) echo \"-I$i\";; *--libs*) echo \"-L$l\";; esac\nexit 0\n"
+                  % (dav1d_tree / "include", dav1d_lib.parent, zlib_tree, zlib_lib.parent))
     pc.chmod(pc.stat().st_mode | stat.S_IXUSR)
     args = [tree / "configure", "--arch=x86_64", "--target-os=mingw32", "--enable-cross-compile",
             f"--cross-prefix={PREFIX}", f"--pkg-config={pc}", f"--x86asmexe={NASM}",
             "--enable-static", "--disable-shared", "--disable-autodetect", "--disable-programs", "--disable-doc",
             "--disable-network", "--disable-avdevice", "--disable-avfilter", "--disable-encoders", "--disable-muxers",
             "--disable-protocols", "--disable-devices", "--disable-filters", "--disable-hwaccels", "--disable-debug",
-            "--disable-pthreads", "--enable-w32threads", "--enable-libdav1d",
+            "--disable-pthreads", "--enable-w32threads", "--enable-libdav1d", "--enable-zlib",
             f"--extra-cflags={' '.join(CRT_FLAGS + CODE_FLAGS[1:])}"]
     if os.environ.get("SHZ_MEDIA_NO_PATENTED") == "1":
         args.append("--disable-decoder=" + ",".join(PATENTED_DECODERS))
     return args
 
 
-def build_ffmpeg(tree, dav1d_tree, dav1d_lib, out):
+def build_ffmpeg(tree, dav1d_tree, dav1d_lib, zlib_tree, zlib_lib, out):
     out.mkdir(parents=True, exist_ok=True)
-    args = configure_args(tree, dav1d_tree, dav1d_lib, out)
+    args = configure_args(tree, dav1d_tree, dav1d_lib, zlib_tree, zlib_lib, out)
     run([str(a) for a in args], cwd=out, timeout=1800)
     run(["make", f"-j{JOBS}"], cwd=out, timeout=3600)
     return [out / lib / f"{lib}.a" for lib in ("libavformat", "libavcodec", "libswscale", "libswresample", "libavutil")]
 
 
 def third_party(out):
-    """The two upstream libraries as static archives, rebuilt only when their pins or this recipe change."""
-    ff, dv = fetch("ffmpeg"), fetch("dav1d")
+    """The upstream libraries as static archives, rebuilt only when their pins or this recipe change."""
+    ff, dv, z = fetch("ffmpeg"), fetch("dav1d"), fetch("zlib")
     manifest = load_manifest()["upstreams"]
     key = hashlib.sha256(json.dumps([manifest["ffmpeg"]["commit"], manifest["dav1d"]["commit"],
-                                     os.environ.get("SHZ_MEDIA_NO_PATENTED", ""), CRT_FLAGS, CODE_FLAGS,
+                                     manifest["zlib"].get("commit", manifest["zlib"].get("sha256", "")), os.environ.get("SHZ_MEDIA_NO_PATENTED", ""), CRT_FLAGS, CODE_FLAGS,
                                      sha256_file(Path(__file__))]).encode()).hexdigest()[:16]
     root = out / "media" / key
     stamp = root / "done.json"
     libs = [root / "ffmpeg" / lib / f"{lib}.a" for lib in
-            ("libavformat", "libavcodec", "libswscale", "libswresample", "libavutil")] + [root / "dav1d" / "libdav1d.a"]
+            ("libavformat", "libavcodec", "libswscale", "libswresample", "libavutil")] + [root / "dav1d" / "libdav1d.a",
+                                                                                 root / "zlib" / "libz.a"]
     if not (stamp.is_file() and all(p.is_file() for p in libs)):
         shutil.rmtree(root, ignore_errors=True)
         dav1d_lib = build_dav1d(dv, root / "dav1d")
-        build_ffmpeg(ff, dv, dav1d_lib, root / "ffmpeg")
+        build_ffmpeg(ff, dv, dav1d_lib, z, build_zlib(z, root / "zlib"), root / "ffmpeg")
         stamp.write_text(json.dumps({"ffmpeg": manifest["ffmpeg"]["commit"], "dav1d": manifest["dav1d"]["commit"]}))
     return root, ff, dv, libs
 

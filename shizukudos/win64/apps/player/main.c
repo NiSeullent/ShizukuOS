@@ -238,6 +238,13 @@ static void outlined(int x, int y, int w, int h, const WCHAR *s, int px, UINT fl
     ak_text(&cv, x, y, w, h, s, px, AK_SEMIBOLD, 0xFFFFFFu, flags);
 }
 
+/* a flat button on the dark control bar: ak_tool would ink it with the light theme's text colour */
+static void bar_button(int x, int y, int w, int id, int sym)
+{
+    ak_face(&cv, &bs, x, y, w, 36, id, AK_FLAT, SHZ_RADIUS_CONTROL);
+    ak_symbol(&cv, sym, x + w / 2.0f, y + 18.0f, 19, 0xE8E8EEu);
+}
+
 static void paint(void)
 {
     const uint32_t *px;
@@ -304,12 +311,13 @@ static void paint(void)
 
     y += 30;
     bx = cv.w / 2;
-    ak_tool(&cv, &bs, bx - 74, y + 2, 38, 36, ID_PREV, AK_SYM_PREV, NULL, AK_FLAT);
+    bar_button(bx - 74, y + 2, 38, ID_PREV, AK_SYM_PREV);
     ak_face(&cv, &bs, bx - 24, y - 2, 46, 44, ID_PLAY, AK_PRIMARY, 22);
     ak_symbol(&cv, state == SHZM_PLAYING ? AK_SYM_PAUSE : AK_SYM_PLAY, bx - 1.0f, y + 20.0f, 20, 0xFFFFFFu);
-    ak_tool(&cv, &bs, bx + 34, y + 2, 38, 36, ID_NEXT, AK_SYM_NEXT, NULL, AK_FLAT);
-    ak_tool(&cv, &bs, 10, y + 2, 38, 36, ID_OPEN, AK_SYM_OPEN, NULL, AK_FLAT);
-    ak_tool(&cv, &bs, 52, y + 2, 34, 36, ID_MUTE, AK_SYM_VOLUME, NULL, muted ? AK_PRIMARY : AK_FLAT);
+    bar_button(bx + 34, y + 2, 38, ID_NEXT, AK_SYM_NEXT);
+    bar_button(10, y + 2, 38, ID_OPEN, AK_SYM_OPEN);
+    if (muted) ak_tool(&cv, &bs, 52, y + 2, 34, 36, ID_MUTE, AK_SYM_VOLUME, NULL, AK_PRIMARY);
+    else bar_button(52, y + 2, 34, ID_MUTE, AK_SYM_VOLUME);
     vol_x = 96;
     vol_w = cv.w > 640 ? 110 : 60;
     ak_rect(&cv, vol_x, y + 18, vol_w, 4, 2, 0x48484Fu);
@@ -319,7 +327,7 @@ static void paint(void)
     ak_text(&cv, cv.w - 186, y + 4, 52, 32, L"자막", 13, AK_SEMIBOLD, 0xE8E8EEu, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     ak_face(&cv, &bs, cv.w - 130, y + 4, 52, 32, ID_AUDIO, AK_FLAT, SHZ_RADIUS_CONTROL);
     ak_text(&cv, cv.w - 130, y + 4, 52, 32, L"음성", 13, AK_SEMIBOLD, 0xE8E8EEu, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    ak_tool(&cv, &bs, cv.w - 48, y + 2, 38, 36, ID_FULL, AK_SYM_FIT, NULL, AK_FLAT);
+    bar_button(cv.w - 48, y + 2, 38, ID_FULL, AK_SYM_FIT);
 }
 
 static void command(int id)

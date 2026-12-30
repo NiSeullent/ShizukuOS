@@ -27,10 +27,10 @@ def ffmpeg_libs():
     libs = [obj / lib / f"{lib}.a" for lib in ("libavformat", "libavcodec", "libswscale", "libswresample", "libavutil")]
     if not all(p.is_file() for p in libs):
         obj.mkdir(parents=True, exist_ok=True)
-        cross = media.configure_args(tree, tree, obj / "none", obj)
+        cross = media.configure_args(tree, tree, obj / "none", tree, obj / "none", obj)
         keep = [str(a) for a in cross[1:] if str(a).startswith(("--disable-", "--enable-static", "--x86asmexe"))
-                and str(a) not in ("--disable-pthreads", "--disable-debug", "--disable-autodetect")]
-        subprocess.run([str(tree / "configure"), *keep, "--disable-autodetect", "--cc=clang", "--cxx=clang++",
+                and str(a) not in ("--disable-pthreads", "--disable-debug", "--disable-autodetect")]  # host zlib
+        subprocess.run([str(tree / "configure"), *keep, "--disable-autodetect", "--enable-zlib", "--cc=clang", "--cxx=clang++",
                         f"--extra-cflags={SAN} -fsanitize=fuzzer-no-link", f"--extra-ldflags={SAN}"], cwd=obj, check=True)
         subprocess.run(["make", f"-j{os.cpu_count()}"], cwd=obj, check=True)
     return tree, obj, libs
