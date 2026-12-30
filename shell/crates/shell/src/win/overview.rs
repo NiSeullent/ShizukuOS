@@ -94,9 +94,6 @@ impl Overview {
         self.motion.is_open()
     }
 
-    pub fn visible(&self) -> bool {
-        self.s.shown
-    }
 
     pub fn animating(&self) -> bool {
         self.s.shown && self.motion.animating()

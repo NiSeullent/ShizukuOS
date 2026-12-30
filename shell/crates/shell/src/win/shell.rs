@@ -18,7 +18,6 @@ use macrust_ui::tiny_skia::{Color, Pixmap};
 use macrust_ui::wallpaper::Vibrancy;
 use macrust_ui::{Ctx, Key, Mods, WinRect};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Media::Audio::{waveOutGetVolume, waveOutSetVolume};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, VK_A,
@@ -26,8 +25,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, KillTimer, MA_NOACTIVATE, RegisterWindowMessageW, SM_CXSCREEN, SM_CYSCREEN, SPI_SETWORKAREA,
-    SPIF_SENDCHANGE, SetForegroundWindow, SetTimer, SystemParametersInfoW, WINDOW_EX_STYLE, WM_CHAR, WM_HOTKEY, WM_KEYDOWN,
+    GetCursorPos, GetSystemMetrics, KillTimer, MA_NOACTIVATE, RegisterWindowMessageW, SM_CXSCREEN, SM_CYSCREEN, SetForegroundWindow, SetTimer, WINDOW_EX_STYLE, WM_CHAR, WM_HOTKEY, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SYSKEYDOWN,
     WM_TIMER, WS_EX_NOACTIVATE,
 };
@@ -120,12 +118,16 @@ pub struct Shell {
     screen: (i32, i32),
     scale: f32,
     desktop: Desktop,
+    wallpaper_drawn: bool,
     vibrancy: Option<Vibrancy>,
 
     bar: MenuBar,
     bar_s: Surface,
     dock: Dock,
     dock_s: Surface,
+    /// Invisible strip as tall as the resting Dock: user32 keeps maximized
+    /// windows above the window of this class.
+    reserve_s: Surface,
     dock_hidden: bool,
     /// A full-screen app is in front: the bar and Dock are out of its way.
     fullscreen: bool,
@@ -156,7 +158,8 @@ pub struct Shell {
     notes: Vec<NoteView>,
     next_note: i64,
     do_not_disturb: bool,
-    muted_volume: Option<u32>,
+    /// Level (percent) and mute waiting to be written to settings.txt.
+    sound_unsaved: Option<(u32, bool)>,
 
     switcher: Option<Switcher>,
     switcher_s: Surface,
@@ -232,7 +235,8 @@ impl Shell {
             dock: Dock::new(DockConfig { icon: settings.icon_size, magnified: settings.magnified_size, magnify: settings.magnification }),
             // The bar and Dock never take the focus from the window in front.
             bar_s: Surface::new(MENUBAR_CLASS, "ShizukuOS Menu Bar", WS_EX_NOACTIVATE, true),
-            dock_s: Surface::new(DOCK_CLASS, "ShizukuOS Dock", WS_EX_NOACTIVATE, true),
+            dock_s: Surface::new(CLASS, "ShizukuOS Dock", WS_EX_NOACTIVATE, true),
+            reserve_s: Surface::new(DOCK_CLASS, "ShizukuOS Dock Space", WS_EX_NOACTIVATE, false),
             shield: Surface::new(CLASS, "ShizukuOS Shield", WS_EX_NOACTIVATE, true),
             menu_s: Surface::new(CLASS, "ShizukuOS Menu", WS_EX_NOACTIVATE, true),
             spot_s: Surface::new(CLASS, "ShizukuOS Search", none, true),
@@ -248,6 +252,7 @@ impl Shell {
             icons: Icons::default(),
             screen,
             scale,
+            wallpaper_drawn: false,
             vibrancy: None,
             bar: MenuBar::new(),
             dock_hidden: false,
@@ -267,7 +272,7 @@ impl Shell {
             notes: Vec::new(),
             next_note: 1,
             do_not_disturb: false,
-            muted_volume: None,
+            sound_unsaved: None,
             switcher: None,
             switch_list: Vec::new(),
             switch_index: 0,
@@ -283,6 +288,7 @@ impl Shell {
 
     pub fn start(&mut self) {
         sys::set_appearance(self.settings.dark);
+        shz_apps::sound::restore();
         let registered = self.desktop.show();
         self.load_wallpaper();
         let (w, h) = (self.screen.0 as f32, self.screen.1 as f32);
@@ -305,7 +311,7 @@ impl Shell {
         sys::log(format!(
             "READY registered={} desktop_painted={} tray_painted={}",
             u8::from(registered),
-            u8::from(self.desktop.paint() || self.vibrancy.is_some()),
+            u8::from(self.wallpaper_drawn),
             u8::from(self.dock_s.shown && self.bar_s.shown),
         ));
         self.welcome();
@@ -359,20 +365,22 @@ impl Shell {
 
     fn load_wallpaper(&mut self) {
         let pm = wallpaper::load(&self.settings.wallpaper, self.settings.dark, self.screen.0 as u32, self.screen.1 as u32);
-        self.desktop.set_wallpaper(&pm);
+        self.wallpaper_drawn = self.desktop.set_wallpaper(&pm);
         let vibrancy = Vibrancy::new(&pm);
         self.bar.contrast_with(&vibrancy);
         self.ctx.vibrancy = Some(Vibrancy::new(&pm));
         self.vibrancy = Some(vibrancy);
     }
 
-    /// Reserves the strip under the bar and above the Dock for them.
-    fn apply_work_area(&self) {
-        let bottom = if self.settings.autohide { 0 } else { self.dock.reserved_height() };
-        let mut r = RECT { left: 0, top: self.bar.height_px(), right: self.screen.0, bottom: self.screen.1 - bottom };
-        if let Err(e) = unsafe { SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut r as *mut RECT as *mut _), SPIF_SENDCHANGE) } {
-            sys::log(format!("work area not set: {e}"));
+    /// Keeps maximized windows above the Dock.
+    fn apply_work_area(&mut self) {
+        let h = self.dock.reserved_height();
+        if self.settings.autohide || h <= 0 {
+            self.reserve_s.hide();
+            return;
         }
+        self.reserve_s.prepare(WinRect { x: 0, y: self.screen.1 - h, w: self.screen.0, h });
+        self.reserve_s.present();
     }
 
     // --- windows --------------------------------------------------------
@@ -909,26 +917,23 @@ impl Shell {
         }
     }
 
-    fn volume(&self) -> Option<f32> {
-        let mut v = 0u32;
-        (unsafe { waveOutGetVolume(None, &mut v) } == 0).then(|| (v & 0xffff) as f32 / 65535.0)
-    }
-
-    fn set_volume(&self, v: f32) {
-        let one = (v.clamp(0.0, 1.0) * 65535.0) as u32;
-        unsafe {
-            waveOutSetVolume(None, one | one << 16);
-        }
-    }
-
     fn control_state(&self) -> ControlState {
+        let sound = shz_apps::sound::get();
         ControlState {
             compact: true,
-            volume: self.volume(),
-            muted: self.muted_volume.is_some(),
+            volume: sound.map(|(level, _)| level as f32 / 100.0),
+            muted: sound.is_some_and(|(_, muted)| muted),
             dark: self.settings.dark,
             focus: self.do_not_disturb,
             ..ControlState::default()
+        }
+    }
+
+    fn set_sound(&mut self, percent: Option<u32>, muted: bool) {
+        let level = percent.or_else(|| shz_apps::sound::get().map(|(level, _)| level));
+        let Some(level) = level else { return };
+        if shz_apps::sound::set(level, muted) {
+            self.sound_unsaved = Some((level, muted));
         }
     }
 
@@ -1366,19 +1371,8 @@ impl Shell {
         let events = self.control.as_mut().map(|c| std::mem::take(&mut c.events)).unwrap_or_default();
         for e in events {
             match e {
-                ControlEvent::Volume(v) => {
-                    self.muted_volume = None;
-                    self.set_volume(v);
-                }
-                ControlEvent::Muted(m) => {
-                    let now = self.volume().unwrap_or(0.0);
-                    if m {
-                        self.muted_volume = Some((now * 65535.0) as u32);
-                        self.set_volume(0.0);
-                    } else if let Some(v) = self.muted_volume.take() {
-                        self.set_volume(v as f32 / 65535.0);
-                    }
-                }
+                ControlEvent::Volume(v) => self.set_sound(Some((v.clamp(0.0, 1.0) * 100.0).round() as u32), false),
+                ControlEvent::Muted(m) => self.set_sound(None, m),
                 ControlEvent::DarkMode(d) => self.set_dark(d),
                 ControlEvent::Focus(f) => self.do_not_disturb = f,
                 ControlEvent::Screenshot => {
@@ -1502,6 +1496,9 @@ impl Shell {
         if self.control.as_ref().is_some_and(|c| c.finished()) {
             self.control = None;
             self.control_s.hide();
+            if let Some((level, muted)) = self.sound_unsaved.take() {
+                shz_apps::sound::save(level, muted);
+            }
         }
         if self.center.as_ref().is_some_and(|c| c.finished()) {
             self.center = None;

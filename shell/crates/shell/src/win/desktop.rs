@@ -4,8 +4,7 @@
 use macrust_ui::tiny_skia::Pixmap;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, DIB_RGB_COLORS, EndPaint, InvalidateRect, PAINTSTRUCT, SetDIBitsToDevice,
-    UpdateWindow,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, DIB_RGB_COLORS, EndPaint, GetDC, HDC, PAINTSTRUCT, ReleaseDC, SetDIBitsToDevice,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -56,42 +55,53 @@ impl Desktop {
         }
     }
 
-    pub fn set_wallpaper(&mut self, pm: &Pixmap) {
+    /// Takes the new picture and draws it now; `false` if nothing was drawn.
+    /// (A WM_PAINT sent while the shell is busy could not be served.)
+    pub fn set_wallpaper(&mut self, pm: &Pixmap) -> bool {
         self.bits.clear();
         self.bits.extend(pm.data().chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]));
         self.w = pm.width() as i32;
         self.h = pm.height() as i32;
         unsafe {
-            let _ = InvalidateRect(Some(self.hwnd), None, false);
-            let _ = UpdateWindow(self.hwnd);
+            let dc = GetDC(Some(self.hwnd));
+            let drawn = self.blit(dc);
+            ReleaseDC(Some(self.hwnd), dc);
+            drawn
         }
     }
 
-    pub fn paint(&self) -> bool {
+    pub fn paint(&self) {
         let mut ps = PAINTSTRUCT::default();
         unsafe {
             let dc = BeginPaint(self.hwnd, &mut ps);
-            let mut lines = 0;
-            if self.bits.len() == (self.w * self.h * 4) as usize {
-                let bmi = BITMAPINFO {
-                    bmiHeader: BITMAPINFOHEADER {
-                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                        biWidth: self.w,
-                        biHeight: -self.h,
-                        biPlanes: 1,
-                        biBitCount: 32,
-                        biCompression: BI_RGB.0,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                };
-                lines = SetDIBitsToDevice(dc, 0, 0, self.w as u32, self.h as u32, 0, 0, 0, self.h as u32, self.bits.as_ptr().cast(), &bmi, DIB_RGB_COLORS);
-            }
+            self.blit(dc);
             let _ = EndPaint(self.hwnd, &ps);
-            if lines == 0 {
-                sys::log("desktop paint failed");
-            }
-            lines != 0
         }
+    }
+
+    fn blit(&self, dc: HDC) -> bool {
+        if self.bits.len() != (self.w * self.h * 4) as usize {
+            return false;
+        }
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: self.w,
+                biHeight: -self.h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // SAFETY: the rows are as large as the header says.
+        let lines = unsafe {
+            SetDIBitsToDevice(dc, 0, 0, self.w as u32, self.h as u32, 0, 0, 0, self.h as u32, self.bits.as_ptr().cast(), &bmi, DIB_RGB_COLORS)
+        };
+        if lines == 0 {
+            sys::log("desktop paint failed");
+        }
+        lines != 0
     }
 }

@@ -4,6 +4,16 @@ use tiny_skia::Color;
 
 use crate::gfx::rgba;
 
+/// The ShizukuOS design tokens, shared with the kernel's frames and the apps.
+#[allow(dead_code)]
+mod tokens {
+    include!("../../../../shizukudos/win64/design/shz_tokens.rs");
+}
+
+fn token(rgb: u32, alpha: u32) -> Color {
+    rgba((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, alpha as f32 / 255.0)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
     pub dark: bool,
@@ -11,13 +21,13 @@ pub struct Theme {
 
 impl Theme {
     pub fn accent(&self) -> Color {
-        if self.dark { rgba(10, 132, 255, 1.0) } else { rgba(0, 122, 255, 1.0) }
+        if self.dark { token(tokens::DARK_ACCENT, 255) } else { token(tokens::ACCENT, 255) }
     }
     pub fn label(&self) -> Color {
-        if self.dark { rgba(255, 255, 255, 0.88) } else { rgba(0, 0, 0, 0.85) }
+        if self.dark { token(tokens::DARK_TEXT, 235) } else { token(tokens::TEXT, 235) }
     }
     pub fn secondary(&self) -> Color {
-        if self.dark { rgba(235, 235, 245, 0.55) } else { rgba(60, 60, 67, 0.6) }
+        if self.dark { token(tokens::DARK_TEXT_DIM, 255) } else { token(tokens::TEXT_DIM, 255) }
     }
     pub fn tertiary(&self) -> Color {
         if self.dark { rgba(235, 235, 245, 0.3) } else { rgba(60, 60, 67, 0.3) }
@@ -27,7 +37,7 @@ impl Theme {
     }
     /// Opaque-ish material of menus and panels that float over windows.
     pub fn panel(&self) -> Color {
-        if self.dark { rgba(38, 38, 40, 1.0) } else { rgba(244, 244, 246, 1.0) }
+        if self.dark { token(tokens::DARK_GLASS_PANEL, 255) } else { token(tokens::GLASS_PANEL, 255) }
     }
     pub fn panel_border(&self) -> Color {
         if self.dark { rgba(0, 0, 0, 0.55) } else { rgba(0, 0, 0, 0.16) }
@@ -41,7 +51,7 @@ impl Theme {
     }
     /// Dock color when no wallpaper material is available.
     pub fn dock_fallback(&self) -> Color {
-        if self.dark { rgba(40, 40, 42, 0.86) } else { rgba(236, 236, 238, 0.82) }
+        if self.dark { token(tokens::DARK_GLASS_DOCK, 219) } else { token(tokens::GLASS_DOCK, 209) }
     }
     pub fn tooltip(&self) -> Color {
         if self.dark { rgba(44, 44, 46, 0.94) } else { rgba(240, 240, 242, 0.94) }

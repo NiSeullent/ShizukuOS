@@ -3,6 +3,7 @@
 will actually be packed beside it. Fails (non-zero / ValueError) on unresolved imports or missing DLLs.
 Resolution is by name or ordinal against the real export tables; forwarders count as exported."""
 import struct
+import re
 import sys
 from pathlib import Path
 
@@ -81,10 +82,24 @@ def imports(b):
     return out
 
 
+def apiset_host(dll):
+    """The DLL Kernel64's loader uses for an API-set name (kernel64/apiset_table.h), else the name itself."""
+    m = re.match(r"((?:api|ext)-.+)-(\d+)-(\d+)\.dll$", dll)
+    if not m:
+        return dll
+    table = Path(__file__).resolve().parents[2] / "kernel64" / "apiset_table.h"
+    for contract, major, minor, _, host in re.findall(r'\{"([^"]+)",\s*(\d+),\s*(\d+),\s*"([^"]*)",\s*"([^"]*)"\}',
+                                                      table.read_text(encoding="utf-8")):
+        if contract == m[1] and (int(m[2]), int(m[3])) <= (int(major), int(minor)):
+            return host.lower()
+    return dll
+
+
 def audit(exe_bytes, dlls):
     """dlls: {lowercase dll file name: bytes}. Returns list of problems (empty = all resolved)."""
     problems, cache = [], {}
-    for dll, items in imports(exe_bytes).items():
+    for name, items in imports(exe_bytes).items():
+        dll = apiset_host(name)
         if dll not in dlls:
             problems.append(f"{dll}: not packed ({len(items)} imports)")
             continue

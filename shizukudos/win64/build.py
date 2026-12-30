@@ -13,9 +13,11 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import shutil
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
@@ -383,6 +385,31 @@ def build_desktop(crt_obj):
                    "themes": sorted(data)}
 
 
+RUST_SHELL_TARGET = "x86_64-pc-windows-gnu"
+
+
+def build_rust_shell():
+    """SHZSHELL.EXE, the ShizukuOS desktop (shell/: macRust's UI crate under ShizukuOS's own Win32 host, with Files and
+    Settings). Kernel64 starts it as the desktop when it is in the image (kernel64/autorun.c). Without cargo and the
+    Rust windows-gnu target the image keeps the C desktop, and the receipt says so."""
+    root = REPO / "shell"
+    cargo = shutil.which("cargo")
+    have = cargo and subprocess.run(["rustc", "--print", "target-libdir", "--target", RUST_SHELL_TARGET],
+                                    cwd=root, capture_output=True, text=True)
+    if not have or have.returncode or not Path(have.stdout.strip()).is_dir():
+        why = f"cargo or the Rust target {RUST_SHELL_TARGET} is not installed"
+        print(f"warning: SHZSHELL.EXE not built: {why} (rustup target add {RUST_SHELL_TARGET})")
+        return None, {"skipped": why}
+    target = OUT / "rust"
+    env = dict(os.environ, CARGO_TARGET_DIR=str(target),
+               # no link time stamp and no build-machine paths: two builds give the same file
+               RUSTFLAGS=f"-C link-arg=-Wl,--no-insert-timestamp --remap-path-prefix={root}=shell")
+    subprocess.run([cargo, "build", "--release", "--locked", "--target", RUST_SHELL_TARGET, "-p", "shz-shell"],
+                   cwd=root, env=env, check=True)
+    exe = target / RUST_SHELL_TARGET / "release" / "shzshell.exe"
+    return exe, {"SHZSHELL.EXE": sha256_file(exe)}
+
+
 CLANGXX = "clang++"
 LLD_LINK = "lld-link"
 CXX_FLAGS = ["--target=x86_64-pc-windows-msvc", "-std=c++20", "-O1", "-fms-extensions", "-fexceptions", "-fcxx-exceptions",
@@ -579,6 +606,8 @@ def runtime_source_paths():
                    for p in directory.rglob("*") if p.is_file() and p.suffix.lower() in suffixes}
                   | {p for p in (REPO / "integration" / "shizuku-font").glob("*.[ch]")}
                   | {p for p in (W64 / "design").rglob("*") if p.suffix.lower() in {".png", ".jpg", ".svg", ".rs"}}
+                  | {p for sub in ("crates", ".") for p in (REPO / "shell" / sub).glob("**/*" if sub == "crates" else "*")
+                     if p.is_file() and p.suffix.lower() in {".rs", ".toml", ".lock", ".ttf", ".otf", ".png"}}
                   | {p for sub in ("src", "res", "tools", "themes", "font23-native")
                      for p in (REPO / "integration" / "shizuku-shell" / sub).rglob("*")
                      if p.is_file() and p.suffix.lower() in suffixes | {".in", ".txt"}}
@@ -620,6 +649,7 @@ def main():
     apps.update(build_cxx_apps(runtime_libs))
     test_dlls = build_test_dlls()
     desktop_files, desktop_info = build_desktop(crt_obj)
+    rust_shell, rust_shell_info = build_rust_shell()
     files = [("\\SHZ\\SYS64\\ntdll.dll", ntdll.read_bytes()), ("\\SHZ\\SYS64\\kernel32.dll", k32.read_bytes())]
     for name, m in sorted(modules.items()):
         if name not in overrides:
@@ -662,6 +692,13 @@ def main():
             raise RuntimeError("SHZDESK.EXE has unresolved imports: " + ", ".join(bad))
         files += desktop_files if native_desktop else desktop_files[1:]
     desktop_info["default"] = "native shell" if native_desktop else "development desktop (apps/shzdesk)"
+    if rust_shell is not None:
+        packed_dlls = {p.rsplit("\\", 1)[-1].lower(): d for p, d in files
+                       if p.upper().startswith("\\SHZ\\SYS64\\") and p.upper().endswith(".DLL")}
+        bad = import_audit.audit(rust_shell.read_bytes(), packed_dlls)
+        if bad:
+            raise RuntimeError("SHZSHELL.EXE has unresolved imports: " + ", ".join(bad))
+        files.append(("\\SHZ\\SYS64\\SHZSHELL.EXE", rust_shell.read_bytes()))
     files += webkit_browser_files({path.upper() for path, _ in files})
     data_dir = W64 / "tests" / "data"
     if data_dir.exists():

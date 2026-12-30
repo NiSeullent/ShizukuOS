@@ -8,7 +8,7 @@
 pub mod files;
 pub mod settings;
 mod shell;
-mod sys;
+pub(crate) mod sys;
 
 use std::cell::{Cell, RefCell};
 use std::mem::{size_of, zeroed};

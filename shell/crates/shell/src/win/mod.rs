@@ -21,7 +21,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DispatchMessageW, GetMessageW, IDC_ARROW, LoadCursorW, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
-    RegisterClassExW, TranslateMessage, WM_APP, WM_HOTKEY, WM_QUIT, WM_TIMER, WNDCLASSEXW,
+    RegisterClassExW, TranslateMessage, WM_APP, WM_HOTKEY, WM_PAINT, WM_QUIT, WM_TIMER, WNDCLASSEXW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -37,6 +37,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     let handled = SHELL.with(|cell| match cell.try_borrow_mut() {
         Ok(mut guard) => guard.as_mut().and_then(|shell| shell.handle(hwnd, msg, wp, lp)),
         Err(_) => {
+            // Left invalid, to be painted from the message loop.
+            if msg == WM_PAINT {
+                return Some(LRESULT(0));
+            }
             // Hot keys, timers and posted notices must not be lost.
             if (msg >= WM_APP || msg == WM_TIMER || msg == WM_HOTKEY) && unsafe { PostMessageW(Some(hwnd), msg, wp, lp) }.is_ok() {
                 return Some(LRESULT(0));
@@ -120,7 +124,8 @@ pub fn run() {
         Some(flag @ ("--firstboot" | "--firstboot-complete")) => {
             sys::spawn("C:\\SHZ\\SYS64\\SHZDESK.EXE", flag);
         }
-        Some("--files") | Some("--settings") => sys::log("the file manager and Settings are not in this build yet"),
+        Some("--files") => shz_apps::run_files(&args[1..]),
+        Some("--settings") => shz_apps::run_settings(&args[1..]),
         _ => desktop(),
     }
 }
