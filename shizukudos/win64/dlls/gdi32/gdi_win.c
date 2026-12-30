@@ -73,6 +73,53 @@ bitmap_t *gdi_dc_target(dc_t *dc)
     return dc->bk ? &dc->bk->bmp : 0;
 }
 
+int gdi_dc_is_screen(const dc_t *dc)
+{
+    shz_wnd_t q;
+    if (dc->memdc || !dc->hwnd) return 0;
+    memset(&q, 0, sizeof q);
+    q.what = SHZ_WQ_DESKTOP;
+    return NtUserWindowQuery(&q) >= 0 && (uint64_t)(uintptr_t)dc->hwnd == q.v0;
+}
+
+/* The pixels of the screen DC are what the compositor shows (every program's windows), not this process's backing of the
+ * desktop window, so reading them asks the kernel (kernel64/gfx_capture.c decides who may, and what stays black). */
+bitmap_t *gdi_screen_snapshot(int x, int y, int w, int h)
+{
+    shz_winop_t o;
+    bitmap_t *b;
+    if (w <= 0 || h <= 0 || w > 16384 || h > 16384 || (uint64_t)w * (uint64_t)h * 4 > (64u << 20)) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    b = gdi_alloc(sizeof *b);
+    if (!b) return 0;
+    b->w = w;
+    b->h = h;
+    b->topdown = 1;
+    b->bits = gdi_alloc_pixels((uint64_t)w * (uint64_t)h, &b->big);
+    if (!b->bits) { gdi_free(b); return 0; }
+    gdi_flush_all_locked();                                   /* what this process drew is on the screen first */
+    memset(&o, 0, sizeof o);
+    o.op = SHZ_WOP_CAPTURE;
+    o.x = x; o.y = y; o.w = w; o.h = h;
+    o.bits = (uint64_t)(uintptr_t)b->bits;
+    o.stride = (uint32_t)w * 4;
+    if (NtUserWindowOp(&o) < 0) {
+        gdi_screen_discard(b);
+        SetLastError(ERROR_ACCESS_DENIED);
+        return 0;
+    }
+    return b;
+}
+
+void gdi_screen_discard(bitmap_t *b)
+{
+    if (!b) return;
+    gdi_free_pixels(b->bits, (uint64_t)b->w * (uint64_t)b->h, b->big);
+    gdi_free(b);
+}
+
 static int64_t rc_area(const RECT *r) { return (int64_t)(r->right - r->left) * (r->bottom - r->top); }
 static void rc_merge(RECT *a, const RECT *b)
 {

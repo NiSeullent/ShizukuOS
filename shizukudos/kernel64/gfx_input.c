@@ -840,6 +840,18 @@ static void pointer_update(void)
     if (ptr_live && g_fb.ready) fx_pointer(g_ptr_x, g_ptr_y);       /* caption buttons light up under the pointer */
 }
 
+static uint32_t g_under_pointer[32 * 32];                   /* the composed pixels the sprite was last drawn over */
+
+void gin_pointer_erase(uint32_t *row, int y, int left, int right)
+{
+    int x, from, to;
+    if (!ptr_live || !sh_vis || sh_idx < 0 || y < sh_rect.top || y >= sh_rect.bottom) return;
+    from = left > sh_rect.left ? left : sh_rect.left;
+    to = right < sh_rect.right ? right : sh_rect.right;
+    for (x = from; x < to; ++x)
+        row[x - left] = g_under_pointer[(y - sh_rect.top) * g_curs[sh_idx].w + (x - sh_rect.left)];
+}
+
 void gin_draw_pointer(const shz_rect_t *clip)
 {
     shz_rect_t o;
@@ -852,6 +864,7 @@ void gin_draw_pointer(const shz_rect_t *clip)
         const uint32_t *s = c->px + (y - sh_rect.top) * c->w + (o.left - sh_rect.left);
         for (x = o.left; x < o.right; ++x, ++d, ++s) {
             const uint32_t a = *s >> 24;
+            g_under_pointer[s - c->px] = *d;
             if (a == 255) *d = *s & 0x00ffffffu;
             else if (a) {
                 const uint32_t p = *d;
