@@ -9,6 +9,8 @@
 #endif
 #include "../dead_screen/native.h"
 #include "hardening.h"
+#include "tlb_stubs.h"
+#include "smp_boot.h"
 
 extern void load_gdt(void *gdtr, uint16_t tss_sel);
 extern void load_idt(void *idtr);
@@ -161,6 +163,8 @@ void isr_dispatch(struct regs *r)
 #ifdef SHZ_STANDALONE
     /* AP task-stack vectors cannot enter shared entropy/device/user callbacks. */
     if (shz_smp_this_cpu()) { shz_cpu_arch_sched_irq(r); return; }
+    /* Another CPU removed a mapping while several CPUs run threads (bring-up diagnostics register their own handler). */
+    if (r->vector == SHZ_SMP_VEC_TLB && tlb_has_remote()) { tlb_poll(); shz_smp_apic_eoi(); return; }
 #endif
     if (r->vector < 32)
         ++exception_count[r->vector];

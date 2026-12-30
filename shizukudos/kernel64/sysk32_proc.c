@@ -476,10 +476,7 @@ static int32_t mem_op(process_t *p, uint32_t cls, uint64_t base, uint64_t size)
         if (st) return st;
         sample_peaks(p);
         vlocks_drop(p, start, end);
-        for (a = start; a < end; a += PAGE_SIZE) {
-            uint64_t pa;
-            if (vm_unmap(p->pml4, a, &pa) == 0) pmm_free(pa);
-        }
+        vad_discard(p, start, end);
         return STATUS_SUCCESS;
     case K32S_PREFETCH:                                         /* bring committed, accessible pages in; skip everything else */
         for (a = start; a < end; a += PAGE_SIZE) {

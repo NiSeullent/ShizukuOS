@@ -34,6 +34,7 @@
 #include "install_identity.h"
 #include "../../integration/shizuku-font/caption_cache.h"
 #include "../win64/dlls/gdi32/gdi_font.h"
+#include "tlb.h"
 
 gfx_fb_t g_fb;
 static shz_caption_cache caption_cache;
@@ -126,6 +127,8 @@ void gfx_pages_free(void *p, uint64_t bytes)
 {
     const uint32_t n = (uint32_t)((bytes + PAGE_SIZE - 1) / PAGE_SIZE);
     uint32_t start, k;
+    uint64_t batch[32];
+    unsigned held = 0;
     if (!p) return;
     KASSERT((uint64_t)p >= ARENA_BASE && (uint64_t)p < ARENA_BASE + (uint64_t)ARENA_PAGES * PAGE_SIZE);
     start = (uint32_t)(((uint64_t)p - ARENA_BASE) / PAGE_SIZE);
@@ -133,7 +136,11 @@ void gfx_pages_free(void *p, uint64_t bytes)
     for (k = 0; k < n; ++k) {
         uint64_t pa;
         KASSERT(arena_test(start + k));
-        if (!vm_unmap(kernel_pml4(), ARENA_BASE + (uint64_t)(start + k) * PAGE_SIZE, &pa)) pmm_free(pa);
+        if (!vm_unmap(kernel_pml4(), ARENA_BASE + (uint64_t)(start + k) * PAGE_SIZE, &pa)) batch[held++] = pa;
+        if (held == 32 || k + 1 == n) {                 /* other CPUs forget the pages before they are reused */
+            tlb_shootdown(ARENA_BASE + (uint64_t)(start + k + 1) * PAGE_SIZE - (uint64_t)held * PAGE_SIZE, held);
+            while (held) pmm_free(batch[--held]);
+        }
         arena_clr(start + k);
     }
     mutex_unlock(&arena_lock);

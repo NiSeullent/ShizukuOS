@@ -26,7 +26,7 @@
 - 프로세스마다 ticket lock 하나(`process_t.vm_lock`)가 descriptor와 페이지 테이블을 지킨다. `vad.c`의 공개 함수, `copy_from_user`·`copy_to_user`, 이미지 페이지 게시, 섹션 view 해제, 프로세스 해체가 잡는다.
 - 잡은 동안 인터럽트는 꺼져 있고, 중첩할 수 없고, 잠들 수 없다. 파일을 읽는 두 fault(이미지, 섹션 view)는 읽는 동안 lock을 놓는다. 두 fault는 아직 BSP에서만 일어난다고 가정한다. 섹션 객체에는 자체 lock이 없다.
 - 페이지 테이블의 중간 단계는 compare-and-swap으로 넣으므로 `vm_map`끼리는 서로를 덮어쓰지 않는다.
-- AP가 사용자 CR3를 올리기 전에 남은 일: TLB shootdown, 섹션 객체 lock, `vad_find`를 lock 없이 부르는 호출자 정리, `sysk32_proc.c`의 전체 commit 합산 보호.
+- AP가 사용자 CR3를 올리기 전에 남은 일: 섹션 객체 lock, `vad_find`를 lock 없이 부르는 호출자 정리, `sysk32_proc.c`의 전체 commit 합산 보호.
 - 시험: `shz.smp=dispatch`의 `SMP-DISPATCH vm` 줄(`smp_vm_test.c`). lock을 빼면 4코어 부팅이 panic·fault·정지로 실패한다.
 
 ## 규칙
@@ -45,7 +45,7 @@
    | 5 | 힙, 페이지 할당자(서로 중첩하지 않음) | 잠들 수 없음 |
 
    2·3단계 잠금은 아직 코드에 없다. 새로 만들 때 이 순서를 따른다.
-5. **페이지를 매핑 해제하거나 권한을 줄일 때는, 그 주소 공간이 다른 코어에서 돌 수 있게 된 뒤부터 TLB shootdown이 먼저 있어야 한다.** 기반 코드는 `cpu_tlb.c`에 있고 아직 일반 주소 공간에는 연결되지 않았다.
+5. **페이지를 매핑 해제하거나 권한을 줄일 때는, 그 주소 공간이 다른 코어에서 돌 수 있게 된 뒤부터 TLB shootdown이 먼저 있어야 한다.** `vm_unmap`·`vm_protect`는 부른 코어만 비우므로, 다음에 `tlb_shootdown(va, pages)`(`tlb.c`)를 부르고 그것이 돌아온 뒤에 프레임을 반납한다. 요청은 스레드를 돌리는 모든 코어에 가고, 응답이 없으면 panic이다. 인터럽트를 끈 채 lock을 기다리는 루프는 `tlb_poll()`을 불러야 한다(보낸 쪽이 그 lock을 잡고 응답을 기다릴 수 있다). `vad.c`의 주소 공간 lock이 그렇게 한다. 지금 연결된 곳은 `vad.c`(해제·보호 변경·discard), 섹션 view 해제와 COW 교체(`ipc_section.c`), 그래픽 arena 해제(`gfx_fb.c`)다. NT 드라이버 창처럼 다른 곳에 매핑 해제를 새로 넣을 때도 같이 불러야 한다. (`cpu_tlb.c`는 별개의 부팅 진단이다.)
 6. **인터럽트 차단 구간은 짧게 둔다.** 길이가 입력에 비례하는 일(복사, 탐색)은 구간을 나눈다.
 
 ## 전환 순서
@@ -53,7 +53,7 @@
 AP가 일반 스레드를 받기 전에 필요한 것부터다.
 
 1. (완료) per-CPU `current`와 idle 스레드, 그리고 `mutex`·`sem`의 SMP 구현.
-2. (잠금 완료, shootdown 남음) 주소 공간 잠금(`vad.c`, `copy_from_user`·`copy_to_user`)과 TLB shootdown 연결.
+2. (완료) 주소 공간 잠금(`vad.c`, `copy_from_user`·`copy_to_user`)과 TLB shootdown(`tlb.c`). `shz.smp=dispatch`의 `SMP-DISPATCH tlb` 줄이 옛 매핑 읽기를 센다. shootdown을 빼면 4코어 부팅이 실패한다.
 3. 객체 관리자(`objects.c`)와 IPC(`ipc_*.c`, `npfs.c`).
 4. 프로세스 생성·종료(`proc.c`, `ldr.c`).
 5. 장치와 그래픽. 그 전까지는 관련 스레드를 BSP에 고정한다.

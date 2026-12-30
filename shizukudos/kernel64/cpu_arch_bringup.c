@@ -4,6 +4,7 @@
  */
 #include "cpu_arch_bringup.h"
 #include "pci.h"
+#include "tlb_stubs.h"
 _Static_assert(TICK_US==1000u,"native cohort PIT2 calibration is one millisecond");
 static shz_cpu_arch_tables_t *tables[SHZ_SMP_MAX_CPUS];
 static unsigned allocated_count;
@@ -32,8 +33,14 @@ static void __attribute__((interrupt)) fault_error(struct cpu_iret_frame *frame,
 { (void)frame;(void)error;fault(); }
 static void __attribute__((interrupt)) wake(struct cpu_iret_frame *frame)
 { uint64_t local=0;(void)frame;shz_cpu_arch_ipi(0,(uint64_t)&local);shz_smp_apic_eoi(); }
+/* The TLB vector keeps this private IST1 gate: while CPUs run threads it serves shootdowns, before that the
+ * bring-up diagnostics. */
 static void __attribute__((interrupt)) verify(struct cpu_iret_frame *frame)
-{ uint64_t local=0;(void)frame;shz_cpu_arch_ipi(1,(uint64_t)&local);shz_smp_apic_eoi(); }
+{
+    uint64_t local=0;(void)frame;
+    if(tlb_has_remote()) tlb_poll(); else shz_cpu_arch_ipi(1,(uint64_t)&local);
+    shz_smp_apic_eoi();
+}
 /* Masking the LVT does not retract a timer already in local IRR. After stop,
  * retain a private non-scheduling drain gate rather than faulting that vector. */
 static void __attribute__((interrupt)) quiesced_timer(struct cpu_iret_frame *frame)
@@ -159,6 +166,7 @@ int shz_cpu_arch_sched_install(unsigned cpu)
     gate(&tables[cpu]->idt[SHZ_SMP_VEC_RESCHEDULE],isr_stub_table[SHZ_SMP_VEC_RESCHEDULE],0);
     gate(&tables[cpu]->idt[SHZ_SMP_VEC_TIMER],isr_stub_table[SHZ_SMP_VEC_TIMER],0);
     __atomic_fetch_or(&scheduler_gate_mask,1u<<cpu,__ATOMIC_RELEASE);
+    tlb_cpu_join(cpu);
     if(__atomic_load_n(&work_trace_mask,__ATOMIC_ACQUIRE)&(1u<<cpu)) {
         shz_ap_work_trace_t *w=&tables[cpu]->work_trace;shz_cpu_dtr_t gdtr,idtr;uint16_t tr;
         __asm__ volatile("sgdt %0":"=m"(gdtr));__asm__ volatile("sidt %0":"=m"(idtr));
@@ -178,6 +186,7 @@ int shz_cpu_arch_sched_restore(unsigned cpu)
     if(!cpu || cpu>=allocated_count || shz_smp_this_cpu()!=cpu || !tables[cpu]) return -1;
     const uint64_t flags=irq_save();
     if(flags&0x200) { irq_restore(flags);return -1; }
+    tlb_cpu_leave(cpu);
     gate(&tables[cpu]->idt[SHZ_SMP_VEC_RESCHEDULE],(uint64_t)wake,1);
     gate(&tables[cpu]->idt[SHZ_SMP_VEC_TIMER],(uint64_t)quiesced_timer,1);
     __atomic_fetch_and(&scheduler_gate_mask,~(1u<<cpu),__ATOMIC_RELEASE);

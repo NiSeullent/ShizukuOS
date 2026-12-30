@@ -153,6 +153,7 @@ struct process {
  * held, it does not nest, and nothing under it sleeps. */
 typedef struct { uint64_t flags; uint32_t ticket; } vad_guard_t;
 vad_guard_t vad_lock(process_t *p);
+void vad_discard(process_t *p, uint64_t start, uint64_t end);
 void vad_unlock(process_t *p, vad_guard_t g);
 int32_t vad_insert_fixed(process_t *p, uint64_t start, uint64_t size, uint32_t state, uint32_t prot, uint32_t kind,
                          uint64_t alloc_base);
