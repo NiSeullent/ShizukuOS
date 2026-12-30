@@ -49,7 +49,7 @@ def main():
         cmd.append(str(MEDIA / "src" / "text.c"))
     else:
         tree, obj, libs = ffmpeg_libs()
-        cmd += ["-I", str(tree), "-I", str(obj), "-Wl,--start-group", *map(str, libs), "-Wl,--end-group", "-lm"]
+        cmd += ["-I", str(tree), "-I", str(obj), "-Wl,--start-group", *map(str, libs), "-Wl,--end-group", "-lz", "-lm"]
     subprocess.run([*cmd, "-o", str(exe)], check=True)
     corpus, artifacts = OUT / f"corpus-{args.target}", OUT / "artifacts"
     corpus.mkdir(exist_ok=True)
