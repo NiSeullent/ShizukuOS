@@ -5,6 +5,9 @@
 #include "cpu_arch_bringup.h"
 #include "pci.h"
 #include "tlb_stubs.h"
+#ifdef SHZ_STANDALONE
+#include "proc_internal.h"
+#endif
 _Static_assert(TICK_US==1000u,"native cohort PIT2 calibration is one millisecond");
 static shz_cpu_arch_tables_t *tables[SHZ_SMP_MAX_CPUS];
 static unsigned allocated_count;
@@ -165,6 +168,15 @@ int shz_cpu_arch_sched_install(unsigned cpu)
     /* No suspended schedulable context ever resides on F1's private IST. */
     gate(&tables[cpu]->idt[SHZ_SMP_VEC_RESCHEDULE],isr_stub_table[SHZ_SMP_VEC_RESCHEDULE],0);
     gate(&tables[cpu]->idt[SHZ_SMP_VEC_TIMER],isr_stub_table[SHZ_SMP_VEC_TIMER],0);
+#ifdef SHZ_STANDALONE
+    if(sched_user_mode()) {
+        /* Ring 3 runs here: user segments, and exceptions enter on the thread's kernel stack like on the boot CPU. All
+         * gates are DPL 0, so INT3 and INT n are faults at the instruction. NMI, #DF and #MC keep their private stacks. */
+        tables[cpu]->gdt[3]=0x00cff3000000ffffull;tables[cpu]->gdt[4]=0x00affb000000ffffull;
+        for(unsigned v=0;v<32;v++) if(v!=2 && v!=8 && v!=18) gate(&tables[cpu]->idt[v],isr_stub_table[v],0);
+        write_cr0(read_cr0()|(1ull<<5));    /* NE: an x87 error is #MF here (and so goes home), not an external interrupt */
+    }
+#endif
     __atomic_fetch_or(&scheduler_gate_mask,1u<<cpu,__ATOMIC_RELEASE);
     tlb_cpu_join(cpu);
     if(__atomic_load_n(&work_trace_mask,__ATOMIC_ACQUIRE)&(1u<<cpu)) {
@@ -237,8 +249,45 @@ int shz_cpu_arch_sched_timer(unsigned cpu,int enable)
     irq_restore(flags);return 0;
 #endif
 }
+#ifdef SHZ_STANDALONE
+extern void arch_return_to_user_checks(void);
+/* Nonzero when the kernel wants the thread on the boot CPU: recalled, to be stopped or to die. */
+static int wants_kernel(const thread_t *t)
+{
+    const process_t *p=t->proc;
+    return t->cpu_mask==1 || t->suspend_count>0 || t->kill_pending || p->terminated || p->exit_owner;
+}
+/* shz.smp=user: an AP interrupt or exception. `t` may continue on another CPU inside this function; from then on nothing
+ * of the entry CPU is used. */
+static void user_irq(struct regs *r)
+{
+    const unsigned cpu=shz_smp_this_cpu();
+    thread_t *t=thread_current();
+    const int user=(r->cs&3)==3;
+    if(!cpu || cpu>=allocated_count || !t || t->on_cpu!=cpu || (user?!t->proc:t->proc!=0)) fault();
+    if(r->vector==SHZ_SMP_VEC_TIMER) {
+        shz_smp_apic_eoi();
+        if(scheduler_lapic) scheduler_lapic[0x380/4]=scheduler_timer_count;
+        ++shz_smp_cpus[cpu].timer_irqs;sched_tick_from(user);
+    } else if(r->vector==SHZ_SMP_VEC_RESCHEDULE) {
+        shz_smp_apic_eoi();++shz_smp_cpus[cpu].reschedule_ipis;
+        if(!user) sched_ap_reschedule();
+    } else if(user && r->vector<32) {
+        sched_to_home();                        /* a fault: the boot CPU executes the instruction again */
+    } else fault();
+    if(!user) return;
+    if(shz_smp_this_cpu()) {
+        if(!wants_kernel(t)) return;
+        sched_to_home();
+    }
+    arch_return_to_user_checks();
+}
+#endif
 void shz_cpu_arch_sched_irq(struct regs *r)
 {
+#ifdef SHZ_STANDALONE
+    if(sched_user_mode()) { user_irq(r);return; }
+#endif
     const unsigned cpu=shz_smp_this_cpu();
     thread_t *t=thread_current();
     const uint64_t at=(uint64_t)r,top=t?t->stack_base+KSTACK_BYTES:0;
