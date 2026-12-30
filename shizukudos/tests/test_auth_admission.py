@@ -59,6 +59,7 @@ static void ioctx_free(kobject_t *o){(void)o;assert(0);}
 static void iocp_free(kobject_t *o){(void)o;assert(0);}
 static void job_free(kobject_t *o){(void)o;assert(0);}
 static void timer_free(kobject_t *o){(void)o;assert(0);}
+static void port_object_free(kobject_t *o){(void)o;assert(0);}
 '''
 
 
