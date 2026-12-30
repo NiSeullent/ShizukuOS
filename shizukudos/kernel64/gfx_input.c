@@ -29,6 +29,7 @@
  */
 #include "gfx.h"
 #include "gfx_auth.h"
+#include "gfx_fx.h"
 #include "../dead_screen/native.h"
 #include "pci.h"
 #include "laptop_input_native.h"
@@ -808,7 +809,7 @@ static void mouse_byte(uint8_t b)
 #endif
 
 /* ---------------------------------------------------------------- pointer sprite */
-static void pointer_update(void)
+static void pointer_sprite(void)
 {
     int captured, idx, vis;
     gwin_t *w;
@@ -829,8 +830,14 @@ static void pointer_update(void)
     old = sh_rect;
     old_vis = sh_vis;
     sh_idx = idx; sh_vis = vis; sh_ver = c->ver; sh_rect = nr;
-    if (old_vis) wm_damage(&old);
-    if (vis) wm_damage(&nr);
+    if (old_vis) fx_damage(&old, FX_ORIGIN_POINTER);
+    if (vis) fx_damage(&nr, FX_ORIGIN_POINTER);
+}
+
+static void pointer_update(void)
+{
+    pointer_sprite();
+    if (ptr_live && g_fb.ready) fx_pointer(g_ptr_x, g_ptr_y);       /* caption buttons light up under the pointer */
 }
 
 void gin_draw_pointer(const shz_rect_t *clip)

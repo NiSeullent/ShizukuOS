@@ -75,6 +75,9 @@ int u32_icon_argb32(HICON h, uint32_t *out, int *w, int *hh, int *hx, int *hy);
 LRESULT u32_def_mouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, int *handled);   /* DefWindowProc: mouse/keyboard parts */
 void u32_sys_move_size(HWND hwnd, WPARAM cmd);      /* DefWindowProc WM_SYSCOMMAND SC_MOVE / SC_SIZE: the modal loop */
 
+/* user32_title.c */
+void u32_title_art(HWND hwnd);                       /* the caption title for the composed desktop (no-op otherwise) */
+
 /* user32_sys.c */
 void u32_private_message(const shz_msg_t *m);       /* SHZ_WM_SENDCB / SHZ_WM_ASYNCSHOW / SHZ_WM_WINEVENT, consumed by retrieval */
 int u32_muldiv(int a, int b, int c);                /* MulDiv (kernel32 does not export it) */

@@ -476,7 +476,10 @@ DLLAPI LRESULT WINAPI DefWindowProcW(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         s.buf = (uint64_t)lp;
         s.buf_len = lp ? (uint32_t)wcslen((LPCWSTR)lp) : 0;
         ok = NtUserWindowSet(&s) >= 0;
-        if (ok) u32_winevent(EVENT_OBJECT_NAMECHANGE, hwnd, OBJID_WINDOW, CHILDID_SELF);
+        if (ok) {
+            u32_title_art(hwnd);
+            u32_winevent(EVENT_OBJECT_NAMECHANGE, hwnd, OBJID_WINDOW, CHILDID_SELF);
+        }
         return ok;
     }
     case WM_GETTEXT: {
