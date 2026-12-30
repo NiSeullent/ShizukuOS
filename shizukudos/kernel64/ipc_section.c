@@ -51,6 +51,7 @@ struct view {
     kobject_t *sec;                     /* referenced section object */
     uint64_t first;                     /* section page index of `base` */
     cow_page_t *cow;                    /* private copies made by writes to a copy-on-write view */
+    uint32_t busy;                      /* faults reading a file page for this view: view_release waits for them */
 };
 
 static int prot_writable(uint32_t p) { p &= 0xff; return p == PAGE_READWRITE || p == PAGE_EXECUTE_READWRITE; }
@@ -218,15 +219,21 @@ static void file_page_release(fsnode_t *node, uint64_t index, uint64_t pa)
     file_page_unlock(f);
 }
 
+/* A section is shared between processes, so its directory and leaf entries are published with compare-and-swap: two
+ * CPUs faulting the same page agree on one physical page and the loser gives its own back. */
 static uint64_t *leaf_of(section_t *s, uint64_t idx, int create)
 {
-    uint64_t *d = &s->dir[idx >> 9];
-    if (!*d) {
+    uint64_t *d = &s->dir[idx >> 9], leaf = __atomic_load_n(d, __ATOMIC_ACQUIRE);
+    if (!leaf) {
         if (!create) return 0;
-        *d = pmm_alloc();
-        if (!*d) return 0;
+        const uint64_t fresh = pmm_alloc();
+        if (!fresh) return 0;
+        if (__atomic_compare_exchange_n(d, &leaf, fresh, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            leaf = fresh;
+        else
+            pmm_free(fresh);
     }
-    return (uint64_t *)p2v(*d);
+    return (uint64_t *)p2v(leaf);
 }
 
 /* Physical page `idx` of the section, created (zeroed, or read from the file) when `create` is set. */
@@ -236,12 +243,18 @@ static uint64_t section_page(section_t *s, uint64_t idx, int create)
     if (idx >= s->npages) return 0;
     leaf = leaf_of(s, idx, create);
     if (!leaf) return 0;
-    if (leaf[idx & 511] || !create) return leaf[idx & 511];
+    pa = __atomic_load_n(&leaf[idx & 511], __ATOMIC_ACQUIRE);
+    if (pa || !create) return pa;
     pa = s->node ? file_page_acquire(s->node, idx) : pmm_alloc();
     if (!pa) return 0;
-    leaf[idx & 511] = pa;
-    ++s->resident;
-    return pa;
+    uint64_t other = 0;
+    if (__atomic_compare_exchange_n(&leaf[idx & 511], &other, pa, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        __atomic_add_fetch(&s->resident, 1, __ATOMIC_RELAXED);
+        return pa;
+    }
+    if (s->node) file_page_release(s->node, idx, pa);
+    else pmm_free(pa);
+    return other;
 }
 
 /* Writes the resident pages of [first, first + count) back to the backing file (interrupts on). */
@@ -314,65 +327,94 @@ static uint64_t cow_lookup(view_t *v, uint64_t idx)
     return 0;
 }
 
-/* Page fault inside a view (vad.c, interrupts off): maps the section page, or makes the private copy of a copy-on-write
- * page on its first write. Returns 0 when the access may be retried, an NTSTATUS otherwise. */
-int view_fault(process_t *p, vad_t *d, uint64_t addr, int write, int exec)
+/* Page fault inside a view (vad.c, interrupts off, address space lock dropped): maps the section page, or makes the
+ * private copy of a copy-on-write page on its first write. The view list, the private copies and the page tables change
+ * under the address space lock. Reading a file page drops it again: `busy` keeps the view (and with it the section) until
+ * the read returns, then everything is looked up afresh. Returns 0 when the access may be retried, an NTSTATUS else. */
+int view_fault(process_t *p, vad_t *stale, uint64_t addr, int write, int exec)
 {
-    view_t *v = view_at(p, addr);
-    section_t *s;
-    const uint32_t prot = d->prot, base = prot & 0xff;
-    uint64_t idx, pa, flags = 0, page = addr & ~(PAGE_SIZE - 1), cur;
-    if (!v || !(s = v->sec->u.file.file)) return STATUS_ACCESS_VIOLATION;
-    if (base == PAGE_NOACCESS) return STATUS_ACCESS_VIOLATION;
-    if (prot & 0x100) { d->prot &= ~0x100u; return STATUS_GUARD_PAGE_VIOLATION; }
-    if (write && !prot_writable(base) && !prot_cow(base)) return STATUS_ACCESS_VIOLATION;
-    if (exec && !prot_exec(base)) return STATUS_ACCESS_VIOLATION;
-    idx = v->first + (page - v->base) / PAGE_SIZE;
-    cur = vm_lookup(p->pml4, page, &flags);
-    if (cur && (!write || (flags & PT_W))) return 0;                     /* already mapped well enough (racing fault) */
-    pa = cow_lookup(v, idx);
-    if (!pa) {
-        const uint64_t spa = section_page(s, idx, 1);
-        if (!spa) return idx >= s->npages ? STATUS_ACCESS_VIOLATION : STATUS_NO_MEMORY;
-        if (prot_cow(base) && write) {                                   /* first write: this view's own copy */
-            cow_page_t *c = kzalloc(sizeof *c);
-            pa = pmm_alloc();
-            if (!c || !pa) { kfree(c); if (pa) pmm_free(pa); return STATUS_NO_MEMORY; }
-            memcpy((void *)p2v(pa), (void *)p2v(spa), PAGE_SIZE);
-            c->index = idx; c->pa = pa; c->next = v->cow; v->cow = c;
-        } else {
-            pa = spa;
+    const uint64_t page = addr & ~(PAGE_SIZE - 1);
+    int st;
+    (void)stale;                                /* the descriptor set may have moved since the caller let go of it */
+    vad_guard_t g = vad_lock(p);
+    for (;;) {
+        view_t *v = view_at(p, addr);
+        vad_t *d = vad_find(p, page);
+        section_t *s;
+        uint64_t idx, pa, flags = 0, cur;
+        st = STATUS_ACCESS_VIOLATION;
+        if (p->teardown || !v || !d || d->kind != VK_VIEW || d->state != VAD_COMMITTED || !(s = v->sec->u.file.file)) break;
+        const uint32_t prot = d->prot, base = prot & 0xff;
+        if (base == PAGE_NOACCESS) break;
+        if (prot & 0x100) { d->prot &= ~0x100u; st = STATUS_GUARD_PAGE_VIOLATION; break; }
+        if (write && !prot_writable(base) && !prot_cow(base)) break;
+        if (exec && !prot_exec(base)) break;
+        idx = v->first + (page - v->base) / PAGE_SIZE;
+        cur = vm_lookup(p->pml4, page, &flags);
+        if (cur && (!write || (flags & PT_W))) { st = 0; break; }          /* already mapped well enough (racing fault) */
+        pa = cow_lookup(v, idx);
+        if (!pa) {
+            uint64_t spa = section_page(s, idx, 0);
+            if (!spa && s->node && idx < s->npages) {
+                __atomic_add_fetch(&v->busy, 1, __ATOMIC_RELAXED);
+                vad_unlock(p, g);
+                spa = section_page(s, idx, 1);                              /* reads the file */
+                g = vad_lock(p);
+                __atomic_sub_fetch(&v->busy, 1, __ATOMIC_RELEASE);          /* `v` must not be used after this */
+                if (!spa) { st = STATUS_NO_MEMORY; break; }
+                continue;
+            }
+            if (!spa) spa = section_page(s, idx, 1);
+            if (!spa) { st = idx >= s->npages ? STATUS_ACCESS_VIOLATION : STATUS_NO_MEMORY; break; }
+            if (prot_cow(base) && write) {                                   /* first write: this view's own copy */
+                cow_page_t *c = kzalloc(sizeof *c);
+                pa = pmm_alloc();
+                if (!c || !pa) { kfree(c); if (pa) pmm_free(pa); st = STATUS_NO_MEMORY; break; }
+                memcpy((void *)p2v(pa), (void *)p2v(spa), PAGE_SIZE);
+                c->index = idx; c->pa = pa; c->next = v->cow; v->cow = c;
+            } else {
+                pa = spa;
+            }
         }
+        flags = prot_to_ptflags(prot);
+        if (prot_cow(base) && pa != cow_lookup(v, idx)) flags &= ~PT_W;     /* shared page of a COW view: read-only */
+        if (cur) { vm_unmap(p->pml4, page, 0); tlb_shootdown(page, 1); }
+        st = vm_map(p->pml4, page, pa, flags) ? STATUS_NO_MEMORY : 0;
+        break;
     }
-    flags = prot_to_ptflags(prot);
-    if (prot_cow(base) && pa != cow_lookup(v, idx)) flags &= ~PT_W;     /* shared page of a COW view: read-only */
-    if (cur) { vm_unmap(p->pml4, page, 0); tlb_shootdown(page, 1); }
-    return vm_map(p->pml4, page, pa, flags) ? STATUS_NO_MEMORY : 0;
+    vad_unlock(p, g);
+    return st;
 }
 
-/* Unmaps a view's pages (none of them is freed except its private copies) and unlinks it; interrupts off. */
-static void view_detach(process_t *p, view_t *v)
+/* Unlinks the view that contains `addr` (any view when `any`) and unmaps its pages, in one critical section, so two CPUs
+ * cannot both take it. No section page is freed here, only the view's private copies. */
+static view_t *view_take(process_t *p, uint64_t addr, int any)
 {
     ipc_proc_t *ip = p->ipc;
-    view_t **pp;
+    view_t **pp, *v = 0;
     uint64_t va;
     cow_page_t *c, *n;
+    if (!ip) return 0;
+    const vad_guard_t g = vad_lock(p);
     for (pp = &ip->views; *pp; pp = &(*pp)->next)
-        if (*pp == v) { *pp = v->next; break; }
-    const vad_guard_t g = vad_lock(p);          /* a copy on another CPU must not be inside a page being freed */
-    if (!p->teardown || p->pml4 != kernel_pml4())
-        for (va = v->base; va < v->base + v->size; va += PAGE_SIZE) vm_unmap(p->pml4, va, 0);
-    tlb_shootdown(v->base, v->size / PAGE_SIZE);    /* before a private copy is freed */
-    for (c = v->cow; c; c = n) { n = c->next; pmm_free(c->pa); kfree(c); }
-    v->cow = 0;
+        if (any || (addr >= (*pp)->base && addr < (*pp)->base + (*pp)->size)) { v = *pp; *pp = v->next; break; }
+    if (v) {
+        if (!p->teardown || p->pml4 != kernel_pml4())
+            for (va = v->base; va < v->base + v->size; va += PAGE_SIZE) vm_unmap(p->pml4, va, 0);
+        tlb_shootdown(v->base, v->size / PAGE_SIZE);    /* before a private copy is freed */
+        for (c = v->cow; c; c = n) { n = c->next; pmm_free(c->pa); kfree(c); }
+        v->cow = 0;
+        __atomic_sub_fetch(&ipc_stat_views, 1, __ATOMIC_RELAXED);
+    }
     vad_unlock(p, g);
-    --ipc_stat_views;
+    return v;
 }
 
-/* After view_detach (interrupts on): the descriptor goes, dirty file pages are written back, the section reference drops. */
+/* After view_take (interrupts on): the descriptor goes, dirty file pages are written back, the section reference drops. */
 static void view_release(process_t *p, view_t *v, int remove_vad)
 {
     section_t *s = v->sec->u.file.file;
+    while (__atomic_load_n(&v->busy, __ATOMIC_ACQUIRE)) thread_yield();    /* a fault on another CPU is still reading */
     if (remove_vad) vad_remove_view(p, v->base);
     if (s && s->file_writable) section_write_back(s, v->first, v->size / PAGE_SIZE);
     ob_deref(v->sec);
@@ -383,12 +425,7 @@ static void view_release(process_t *p, view_t *v, int remove_vad)
 void views_teardown(process_t *p)
 {
     for (;;) {
-        ipc_proc_t *ip = p->ipc;
-        view_t *v;
-        const uint64_t f = irq_save();
-        v = ip ? ip->views : 0;
-        if (v) view_detach(p, v);
-        irq_restore(f);
+        view_t *v = view_take(p, 0, 1);
         if (!v) break;
         view_release(p, v, 0);                          /* the descriptor set is destroyed with the process object */
     }
@@ -558,12 +595,12 @@ static int32_t sys_map_view(process_t *p, struct regs *r, uint64_t hsec, uint64_
     v->sec = so;                                         /* the handle reference becomes the view's reference */
     v->first = offset / PAGE_SIZE;
     {
-        const uint64_t f = irq_save();
         ipc_proc_t *ip = ipc_proc(target, 1);
+        const vad_guard_t g = vad_lock(target);
         v->next = ip->views;
         ip->views = v;
-        ++ipc_stat_views;
-        irq_restore(f);
+        __atomic_add_fetch(&ipc_stat_views, 1, __ATOMIC_RELAXED);
+        vad_unlock(target, g);
     }
     ob_deref(po);
     if (copy_to_user(p, pbase, &base, 8) || copy_to_user(p, psize, &size, 8) ||
@@ -578,13 +615,9 @@ static int32_t sys_unmap_view(process_t *p, uint64_t hproc, uint64_t addr)
     process_t *target;
     kobject_t *po;
     view_t *v;
-    uint64_t f;
     int32_t st = ipc_ref_process(p, hproc, PROCESS_VM_OPERATION, &target, &po);
     if (st) return st;
-    f = irq_save();
-    v = target->teardown ? 0 : view_at(target, addr);
-    if (v) view_detach(target, v);
-    irq_restore(f);
+    v = target->teardown ? 0 : view_take(target, addr, 0);
     if (v) view_release(target, v, 1);
     ob_deref(po);
     return v ? STATUS_SUCCESS : STATUS_NOT_MAPPED_VIEW;
@@ -618,13 +651,13 @@ static int32_t sys_flush_vm(process_t *p, uint64_t hproc, uint64_t pbase, uint64
 {
     process_t *target;
     kobject_t *po, *so = 0;
-    uint64_t base, size, f, first = 0, count = 0;
+    uint64_t base, size, first = 0, count = 0;
     view_t *v;
     int32_t st;
     if (copy_from_user(p, &base, pbase, 8) || copy_from_user(p, &size, psize, 8)) return STATUS_ACCESS_VIOLATION;
     st = ipc_ref_process(p, hproc, PROCESS_VM_OPERATION, &target, &po);
     if (st) return st;
-    f = irq_save();
+    const vad_guard_t g = vad_lock(target);
     v = target->teardown ? 0 : view_at(target, base);
     if (v) {
         const uint64_t start = base & ~(PAGE_SIZE - 1);
@@ -637,7 +670,7 @@ static int32_t sys_flush_vm(process_t *p, uint64_t hproc, uint64_t pbase, uint64
         base = start;
         size = end - start;
     }
-    irq_restore(f);
+    vad_unlock(target, g);
     ob_deref(po);
     if (!so) return STATUS_NOT_MAPPED_VIEW;
     {section_t *s=so->u.file.file;if(s->node&&!shz_auth_node_access(target,s->node,1)){ob_deref(so);return STATUS_ACCESS_DENIED;}}
