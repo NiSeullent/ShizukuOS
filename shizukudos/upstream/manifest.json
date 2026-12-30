@@ -3,6 +3,127 @@
   "product": "ShizukuDOS 10.0-dev",
   "policy": "Upstream trees are fetched at the pinned commit into build/upstream (ignored by git). Local changes are only carried as patches under the consuming component's patches/ directory. Nothing listed here is an original Shizuku implementation.",
   "upstreams": {
+    "directx-headers": {
+      "repository": "https://github.com/microsoft/DirectX-Headers.git",
+      "ref": "v1.619.1",
+      "commit": "9e393d6d8a3b30dcc6f2806ef604ec16a27b0d7e",
+      "fetched_by": "shizukudos/win64/gpu3d/build.py",
+      "license": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "execution_mode": "headers only (Mesa's Windows window-system code includes them)",
+      "used_by": [
+        "shizukudos/win64/gpu3d"
+      ],
+      "build": "shizukudos/win64/gpu3d/build.py mesa",
+      "patches": []
+    },
+    "vulkan-loader": {
+      "repository": "https://github.com/KhronosGroup/Vulkan-Loader.git",
+      "ref": "v1.4.371",
+      "commit": "b5ec03ef9a427322255d56d6701298574a2050a2",
+      "fetched_by": "shizukudos/win64/gpu3d/build.py",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "execution_mode": "vulkan-1.dll, a standalone user-mode DLL",
+      "used_by": [
+        "shizukudos/win64/gpu3d"
+      ],
+      "build": "shizukudos/win64/gpu3d/build.py loader",
+      "patches": []
+    },
+    "vulkan-headers": {
+      "repository": "https://github.com/KhronosGroup/Vulkan-Headers.git",
+      "ref": "v1.4.371",
+      "commit": "27673755cc88467e5d201001df7152475275a97f",
+      "fetched_by": "shizukudos/win64/gpu3d/build.py",
+      "license": "Apache-2.0 OR MIT",
+      "license_files": [
+        "LICENSE.md"
+      ],
+      "execution_mode": "headers only (build input)",
+      "used_by": [
+        "shizukudos/win64/gpu3d"
+      ],
+      "build": "shizukudos/win64/gpu3d/build.py",
+      "patches": []
+    },
+    "llvm-project-core": {
+      "repository": "https://github.com/llvm/llvm-project.git",
+      "ref": "llvmorg-18.1.3",
+      "commit": "c13b7485b87909fcf739f62cfa382b55407433c0",
+      "sparse_paths": [
+        "/llvm/",
+        "/cmake/",
+        "/third-party/"
+      ],
+      "fetched_by": "shizukudos/win64/gpu3d/build.py",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "license_files": [
+        "llvm/LICENSE.TXT"
+      ],
+      "execution_mode": "static libraries linked into the user-mode software OpenGL and Vulkan DLLs (the JIT of llvmpipe/lavapipe); never linked into a kernel",
+      "used_by": [
+        "shizukudos/win64/gpu3d"
+      ],
+      "build": "shizukudos/win64/gpu3d/build.py llvm: X86 target only",
+      "patches": []
+    },
+    "mesa": {
+      "repository": "https://gitlab.freedesktop.org/mesa/mesa.git",
+      "ref": "mesa-26.3.3",
+      "commit": "fdf425f62482414d8de33b623f2519819b5cb6a0",
+      "fetched_by": "shizukudos/win64/gpu3d/build.py",
+      "license": "MIT (per-file exceptions in docs/license.rst)",
+      "license_files": [
+        "docs/license.rst",
+        "licenses/MIT"
+      ],
+      "execution_mode": "opengl32.dll and the software Vulkan driver (llvmpipe, lavapipe)",
+      "used_by": [
+        "shizukudos/win64/gpu3d"
+      ],
+      "build": "shizukudos/win64/gpu3d/build.py mesa",
+      "patches": []
+    },
+    "dxvk": {
+      "repository": "https://github.com/doitsujin/dxvk.git",
+      "ref": "v3.2.1",
+      "commit": "83247ae03db742faee609d31619a86dcdbfe0a3e",
+      "git_submodules": true,
+      "fetched_by": "shizukudos/win64/gpu3d/build.py",
+      "license": "Zlib",
+      "license_files": [
+        "LICENSE"
+      ],
+      "execution_mode": "dxgi.dll, d3d8.dll, d3d9.dll, d3d10core.dll, d3d11.dll: Direct3D on Vulkan",
+      "used_by": [
+        "shizukudos/win64/gpu3d"
+      ],
+      "build": "shizukudos/win64/gpu3d/build.py dxvk",
+      "patches": []
+    },
+    "vkd3d-proton": {
+      "repository": "https://github.com/HansKristian-Work/vkd3d-proton.git",
+      "ref": "v3.2",
+      "commit": "16ff748bd71a8662ac993fdf66f79370357608c4",
+      "git_submodules": true,
+      "fetched_by": "shizukudos/win64/gpu3d/build.py",
+      "license": "LGPL-2.1-or-later",
+      "license_files": [
+        "LICENSE",
+        "COPYING"
+      ],
+      "execution_mode": "d3d12.dll and d3d12core.dll: Direct3D 12 on Vulkan",
+      "used_by": [
+        "shizukudos/win64/gpu3d"
+      ],
+      "build": "shizukudos/win64/gpu3d/build.py vkd3d",
+      "patches": []
+    },
     "freedos-kernel": {
       "repository": "https://github.com/FDOS/kernel.git",
       "ref": "ke2046",
