@@ -102,40 +102,42 @@ static void paint(void)
     ULONGLONG s = (solved ? finished_after : GetTickCount64() - started) / 1000;
     ak_clear(&cv, AK_BG);
     ak_buttons_reset(&bs);
+    ak_card(&cv, BX, 12, 104, 36, SHZ_RADIUS_CARD);
+    ak_symbol(&cv, AK_SYM_CLOCK, BX + 18.0f, 30, 17, AK_MUTED);
     ak_cat_u(t, 64, s / 60, 2);
     ak_cat(t, 64, L":");
     ak_cat_u(t, 64, s % 60, 2);
-    ak_text(&cv, 16, 12, 120, 34, t, 20, 1, AK_TEXT, DT_LEFT);
-    ak_button_add(&cv, &bs, cv.w - 204, 12, 88, 34, 101, level == 0 ? L"쉬움" : level == 1 ? L"보통" : L"어려움", 0, 14);
-    ak_button_add(&cv, &bs, cv.w - 108, 12, 92, 34, 100, L"새 문제", 0, 14);
-    ak_rect(&cv, BX, BY, 9 * CELL, 9 * CELL, 0, AK_SURFACE);
+    ak_text(&cv, BX + 32, 12, 64, 36, t, 17, AK_SEMIBOLD, AK_TEXT, DT_CENTER);
+    ak_button_add(&cv, &bs, cv.w - 196, 13, 84, 34, 101, level == 0 ? L"쉬움" : level == 1 ? L"보통" : L"어려움", AK_NORMAL, 13);
+    ak_button_add(&cv, &bs, cv.w - 104, 13, 88, 34, 100, L"새 문제", AK_PRIMARY, 13);
+    ak_card(&cv, BX - 2, BY - 2, 9 * CELL + 4, 9 * CELL + 4, SHZ_RADIUS_CARD);
     for (i = 0; i < 81; ++i) {
         int x = BX + (i % 9) * CELL, y = BY + (i / 9) * CELL;
         int related = selected >= 0 && (i / 9 == selected / 9 || i % 9 == selected % 9 ||
                                         (i / 27 == selected / 27 && i % 9 / 3 == selected % 9 / 3));
         int same = selected >= 0 && grid[selected] && grid[i] == grid[selected];
-        if (i == selected) ak_rect(&cv, x, y, CELL, CELL, 0, 0xCFE0FF);
-        else if (same) ak_rect(&cv, x, y, CELL, CELL, 0, 0xDDE9FF);
-        else if (related) ak_rect(&cv, x, y, CELL, CELL, 0, 0xF0F4FC);
+        if (i == selected) ak_rect(&cv, x + 2, y + 2, CELL - 4, CELL - 4, 9, AK_ACCENT);
+        else if (same) ak_rect(&cv, x + 2, y + 2, CELL - 4, CELL - 4, 9, AK_HOVER);
+        else if (related) ak_rect(&cv, x + 1, y + 1, CELL - 2, CELL - 2, 6, ak_dark ? 0x35353Du : 0xF0F3FAu);
         if (grid[i]) {
             WCHAR d[2] = {(WCHAR)(L'0' + grid[i]), 0};
-            ak_text(&cv, x, y, CELL, CELL, d, 24, given[i] != 0,
-                    clashes(i) ? AK_DANGER : given[i] ? AK_TEXT : AK_ACCENT, DT_CENTER);
+            ak_text(&cv, x, y, CELL, CELL, d, 25, given[i] ? AK_SEMIBOLD : AK_REGULAR,
+                    i == selected ? AK_ON_ACCENT : clashes(i) ? AK_DANGER : given[i] ? AK_TEXT : AK_ACCENT, DT_CENTER);
         }
     }
-    for (i = 0; i <= 9; ++i) {
+    for (i = 1; i < 9; ++i) {
         int thick = i % 3 == 0 ? 2 : 1;
-        uint32_t c = i % 3 == 0 ? AK_TEXT : AK_LINE;
-        ak_rect(&cv, BX + i * CELL - thick / 2, BY, thick, 9 * CELL, 0, c);
-        ak_rect(&cv, BX, BY + i * CELL - thick / 2, 9 * CELL, thick, 0, c);
+        uint32_t c = i % 3 == 0 ? (ak_dark ? 0x8A8A94u : 0x8C93A6u) : AK_LINE;
+        ak_rect(&cv, BX + i * CELL - thick / 2, BY + 4, thick, 9 * CELL - 8, 0, c);
+        ak_rect(&cv, BX + 4, BY + i * CELL - thick / 2, 9 * CELL - 8, thick, 0, c);
     }
     for (n = 1; n <= 9; ++n) {
         static WCHAR label[10][2];
         label[n][0] = (WCHAR)(L'0' + n);
-        ak_button_add(&cv, &bs, BX + (n - 1) * CELL + 2, BY + 9 * CELL + 10, CELL - 4, 40, n, label[n], 0, 18);
+        ak_button_add(&cv, &bs, BX + (n - 1) * CELL + 2, BY + 9 * CELL + 14, CELL - 4, 42, n, label[n], AK_NORMAL, 19);
     }
-    ak_button_add(&cv, &bs, BX, BY + 9 * CELL + 58, 100, 32, 102, L"지우기", 0, 14);
-    if (solved) ak_text(&cv, BX + 110, BY + 9 * CELL + 58, 9 * CELL - 110, 32, L"모두 맞췄습니다!", 17, 1, AK_OK, DT_RIGHT);
+    ak_tool(&cv, &bs, BX + 2, BY + 9 * CELL + 64, 100, 32, 102, AK_SYM_ERASER, L"지우기", AK_FLAT);
+    if (solved) ak_text(&cv, BX + 110, BY + 9 * CELL + 64, 9 * CELL - 110, 32, L"모두 맞췄습니다!", 17, AK_BOLD, AK_OK, DT_RIGHT);
 }
 
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
@@ -168,7 +170,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         }
         ak_mouse(&bs, w, WM_LBUTTONDOWN, lp);
         return 0;
-    case WM_MOUSEMOVE: case WM_LBUTTONUP:
+    case WM_MOUSEMOVE: case WM_MOUSELEAVE: case WM_LBUTTONUP:
         id = ak_mouse(&bs, w, m, lp);
         if (id >= 1 && id <= 9) enter(w, id);
         if (id == 100) new_puzzle(w);
@@ -199,7 +201,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 
 int main(void)
 {
-    if (!ak_window(L"ShzSudoku", L"스도쿠", proc, 9 * CELL + 2 * BX, BY + 9 * CELL + 100,
+    if (!ak_window(L"ShzSudoku", L"스도쿠", proc, 9 * CELL + 2 * BX, BY + 9 * CELL + 108,
                    WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX)) return 1;
     return ak_run();
 }

@@ -5,9 +5,9 @@
 #include <utf8proc.h>
 
 #define COLS 16
-#define CELL 34
-#define GRID_X 170
-#define GRID_Y 16
+#define CELL 36
+#define GRID_X 196
+#define GRID_Y 20
 #define COLLECT_CAP 128
 
 typedef struct block { const WCHAR *name; unsigned first, last; } block;
@@ -25,7 +25,7 @@ static ak_buttons bs;
 static int current = 15, scroll, selected = -1, collected_n;
 static WCHAR collected[COLLECT_CAP + 1], notice[64];
 
-static int grid_rows(void) { int v = (cv.h - GRID_Y - 112) / CELL; return v < 1 ? 1 : v; }
+static int grid_rows(void) { int v = (cv.h - GRID_Y - 126) / CELL; return v < 1 ? 1 : v; }
 static int total_rows(void) { return (int)(blocks[current].last - blocks[current].first + COLS) / COLS; }
 
 static void clamp_scroll(void)
@@ -72,44 +72,50 @@ static void copy_collected(HWND w)
 
 static void paint(void)
 {
-    int i, r, c, y;
+    int i, r, c, y, step = (cv.h - 16) / BLOCKS;
     WCHAR t[96];
     ak_clear(&cv, AK_BG);
     ak_buttons_reset(&bs);
-    for (i = 0, y = 12; i < BLOCKS; ++i, y += 27)
-        ak_button_add(&cv, &bs, 10, y, 148, 25, 100 + i, blocks[i].name, i == current ? 3 : 2, 13);
-    ak_rect(&cv, GRID_X - 6, GRID_Y - 6, COLS * CELL + 12, grid_rows() * CELL + 12, 8, AK_SURFACE);
+    ak_rect(&cv, 0, 0, 172, cv.h, 0, AK_SIDEBAR);
+    ak_rect(&cv, 172, 0, 1, cv.h, 0, AK_LINE);
+    if (step > 30) step = 30;
+    for (i = 0, y = 8; i < BLOCKS; ++i, y += step)
+        ak_nav(&cv, &bs, 8, y, 156, step - 1, 100 + i, AK_SYM_NONE, blocks[i].name, i == current);
+    ak_card(&cv, GRID_X - 10, GRID_Y - 8, COLS * CELL + 20, grid_rows() * CELL + 16, SHZ_RADIUS_CARD);
     clamp_scroll();
     for (r = 0; r < grid_rows(); ++r)
         for (c = 0; c < COLS; ++c) {
             unsigned cp = blocks[current].first + (unsigned)((scroll + r) * COLS + c);
             WCHAR ch[2] = {(WCHAR)cp, 0};
+            int on = (int)cp == selected;
             if (cp > blocks[current].last) continue;
-            if ((int)cp == selected) ak_rect(&cv, GRID_X + c * CELL, GRID_Y + r * CELL, CELL, CELL, 6, AK_HOVER);
-            ak_text(&cv, GRID_X + c * CELL, GRID_Y + r * CELL, CELL, CELL, ch, 18, 0, AK_TEXT, DT_CENTER);
+            if (on) ak_rect(&cv, GRID_X + c * CELL + 1, GRID_Y + r * CELL + 1, CELL - 2, CELL - 2, SHZ_RADIUS_CONTROL, AK_ACCENT);
+            ak_text(&cv, GRID_X + c * CELL, GRID_Y + r * CELL, CELL, CELL, ch, 19, 0, on ? AK_ON_ACCENT : AK_TEXT, DT_CENTER);
         }
-    y = GRID_Y + grid_rows() * CELL + 14;
+    ak_scrollbar(&cv, GRID_X + COLS * CELL + 2, GRID_Y, grid_rows() * CELL, total_rows(), grid_rows(), scroll);
+    y = GRID_Y + grid_rows() * CELL + 22;
+    ak_card(&cv, GRID_X - 10, y, 84, 84, SHZ_RADIUS_CARD);
     if (selected >= 0) {
         WCHAR ch[2] = {(WCHAR)selected, 0};
         unsigned v = (unsigned)selected, d;
-        ak_rect(&cv, GRID_X - 6, y, 74, 74, 8, AK_SURFACE);
-        ak_text(&cv, GRID_X - 6, y, 74, 74, ch, 44, 0, AK_TEXT, DT_CENTER);
+        ak_text(&cv, GRID_X - 10, y, 84, 84, ch, 46, 0, AK_TEXT, DT_CENTER);
         ak_copy(t, 96, L"U+");
         for (i = 3; i >= 0; --i) {
             d = (v >> (i * 4)) & 15;
             ch[0] = (WCHAR)(d < 10 ? L'0' + d : L'A' + d - 10);
             ak_cat(t, 96, ch);
         }
-        ak_cat(t, 96, L"  ");
-        ak_cat(t, 96, category(v));
-        ak_text(&cv, GRID_X + 80, y, 260, 26, t, 14, 0, AK_TEXT, DT_LEFT);
-    }
-    ak_rect(&cv, GRID_X + 80, y + 36, cv.w - GRID_X - 80 - 230, 36, 6, AK_SURFACE);
-    ak_text(&cv, GRID_X + 88, y + 36, cv.w - GRID_X - 80 - 246, 36, collected_n ? collected : L"두 번 누르면 여기에 모입니다",
-            collected_n ? 18 : 13, 0, collected_n ? AK_TEXT : AK_MUTED, DT_LEFT | DT_END_ELLIPSIS);
-    ak_button_add(&cv, &bs, cv.w - 144, y + 36, 64, 36, 1, L"복사", 1, 14);
-    ak_button_add(&cv, &bs, cv.w - 74, y + 36, 64, 36, 2, L"지우기", 0, 14);
-    ak_text(&cv, GRID_X + 340, y, cv.w - GRID_X - 350, 26, notice, 13, 0, AK_OK, DT_RIGHT);
+        ak_text(&cv, GRID_X + 90, y + 4, 90, 28, t, 15, AK_BOLD, AK_TEXT, DT_LEFT);
+        ak_text(&cv, GRID_X + 180, y + 4, 160, 28, category(v), 13, 0, AK_MUTED, DT_LEFT);
+    } else
+        ak_text(&cv, GRID_X + 90, y + 4, 260, 28, L"문자를 선택하세요", 13, 0, AK_MUTED, DT_LEFT);
+    ak_rect(&cv, GRID_X + 90, y + 42, cv.w - GRID_X - 90 - 196, 38, SHZ_RADIUS_CONTROL, AK_SURFACE);
+    ak_frame(&cv, GRID_X + 90, y + 42, cv.w - GRID_X - 90 - 196, 38, SHZ_RADIUS_CONTROL, AK_BORDER);
+    ak_text(&cv, GRID_X + 102, y + 42, cv.w - GRID_X - 90 - 220, 38, collected_n ? collected : L"두 번 누르면 여기에 모입니다",
+            collected_n ? 19 : 13, 0, collected_n ? AK_TEXT : AK_FAINT, DT_LEFT | DT_END_ELLIPSIS);
+    ak_tool(&cv, &bs, cv.w - 96, y + 43, 84, 36, 1, AK_SYM_COPY, L"복사", AK_PRIMARY);
+    ak_tool(&cv, &bs, cv.w - 138, y + 43, 36, 36, 2, AK_SYM_TRASH, NULL, AK_NORMAL);
+    ak_text(&cv, GRID_X + 340, y + 4, cv.w - GRID_X - 352, 28, notice, 13, 0, AK_OK, DT_RIGHT);
 }
 
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
@@ -150,7 +156,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         }
         ak_mouse(&bs, w, WM_LBUTTONDOWN, lp);
         return 0;
-    case WM_MOUSEMOVE: case WM_LBUTTONUP:
+    case WM_MOUSEMOVE: case WM_MOUSELEAVE: case WM_LBUTTONUP:
         id = ak_mouse(&bs, w, m, lp);
         if (id >= 100) { current = id - 100; scroll = 0; selected = -1; }
         if (id == 1) copy_collected(w);
@@ -176,6 +182,6 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 
 int main(void)
 {
-    if (!ak_window(L"ShzCharMap", L"문자표", proc, GRID_X + COLS * CELL + 14, 540, WS_OVERLAPPEDWINDOW)) return 1;
+    if (!ak_window(L"ShzCharMap", L"문자표", proc, GRID_X + COLS * CELL + 22, 600, WS_OVERLAPPEDWINDOW)) return 1;
     return ak_run();
 }

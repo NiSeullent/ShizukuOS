@@ -6,9 +6,9 @@
 #include <string.h>
 #define MN_MAXW 24
 #define MN_MAXH 24
-#define MN_CELL 24
-#define MN_ORGX 8
-#define MN_ORGY 40
+#define MN_CELL 36
+#define MN_ORGX 18
+#define MN_ORGY 74
 enum { MN_PLAY, MN_WON, MN_LOST };
 enum { MN_F_MINE = 1, MN_F_OPEN = 2, MN_F_FLAG = 4 };
 typedef struct { int w, h, mines, state, placed, opened; uint64_t rng; uint8_t f[MN_MAXH][MN_MAXW], n[MN_MAXH][MN_MAXW]; } mn_game;
