@@ -235,9 +235,12 @@ void ipc_thread_exit(thread_t *t)
 /* Wakes `t` (interrupts off) if it is parked in an interruptible wait - object waits, delays, alert-by-thread-id, IPC and
  * port waits, a suspension - or never ran yet, so it reaches check_kill() and dies. Kernel-internal waits (kmutex/ksem
  * waiter lists) are left alone: waking them would leave them linked on those lists; they die when that wait ends. */
+void __attribute__((weak)) sched_recall(thread_t *t) { (void)t; }        /* sched.c */
+
 void ipc_wake_to_die(thread_t *t)
 {
     ipc_thread_t *it = t->ipc;
+    sched_recall(t);                                                /* running on another CPU: stop it there */
     if (t->state == TS_NEW) {                                         /* created suspended: exits at its first instruction */
         if (t->suspend_count > 0) thread_resume(t);                   /* (one still being built is resumed by its creator) */
         return;
