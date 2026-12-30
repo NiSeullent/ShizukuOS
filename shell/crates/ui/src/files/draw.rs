@@ -246,6 +246,19 @@ pub(super) fn ellipsize_middle(text: &Text, s: &str, size: f32, w: Weight, max_w
     out
 }
 
+/// The text under a grid icon. A search result from a subfolder gives up the
+/// second name line to say which folder it is in.
+pub(super) fn grid_label(text: &Text, name: &str, size: f32, max_w: f32) -> (Vec<String>, Option<String>) {
+    let leaf = model::leaf(name);
+    match model::parent(name) {
+        Some(dir) => (
+            vec![ellipsize_middle(text, leaf, size, Weight::Regular, max_w)],
+            Some(ellipsize_middle(text, &dir, size, Weight::Regular, max_w)),
+        ),
+        None => (label_lines(text, leaf, size, max_w), None),
+    }
+}
+
 /// Up to two lines for an icon label: a long name breaks by characters
 /// (preferring a break after a space, dash, underscore or dot) and the
 /// second line is cut in the middle.
@@ -825,7 +838,7 @@ impl Browser {
                 continue;
             }
             let max_w = g.pitch_x - 8.0 * s;
-            let lines = label_lines(&ctx.text, model::leaf(&e.name), fs, max_w);
+            let (lines, folder) = grid_label(&ctx.text, &e.name, fs, max_w);
             let mut ly = tile.bottom() + layout::LABEL_GAP * s;
             let cx = c.x + cell.x + cell.w / 2.0;
             for l in &lines {
@@ -838,6 +851,10 @@ impl Browser {
                 let fg = if selected { p.on_sel(self.active) } else { p.label };
                 ctx.text.draw(pm, l, (cx - lw / 2.0).round(), baseline(&ctx.text, ly + line / 2.0, fs), fs, Weight::Regular, fg, clip);
                 ly += line;
+            }
+            if let Some(dir) = folder {
+                let w = ctx.text.measure(&dir, fs, Weight::Regular);
+                ctx.text.draw(pm, &dir, (cx - w / 2.0).round(), baseline(&ctx.text, ly + line / 2.0, fs), fs, Weight::Regular, p.secondary, clip);
             }
         }
         self.draw_rename(pm, ctx, p, fs);
@@ -1314,6 +1331,13 @@ mod tests {
         assert!(s.starts_with("Apple"));
         assert!(t.measure(&s, 13.0, Weight::Regular) <= 150.0);
         assert_eq!(ellipsize_middle(&t, "short.txt", 13.0, Weight::Regular, 150.0), "short.txt");
+    }
+
+    #[test]
+    fn search_results_say_their_folder_in_the_grid() {
+        let t = Text::bundled();
+        assert_eq!(grid_label(&t, "readme.md", 12.0, 104.0), (vec!["readme.md".to_string()], None));
+        assert_eq!(grid_label(&t, "SAMPLE\\readme.md", 12.0, 104.0), (vec!["readme.md".to_string()], Some("SAMPLE".to_string())));
     }
 
     #[test]

@@ -1055,9 +1055,10 @@ impl Browser {
         let Some(e) = self.list.entry(pos) else { return (0.0, 0.0) };
         let s = self.scale;
         let max_w = grid.pitch_x - 8.0 * s;
-        let full = text.measure(&e.name, layout::LABEL_FONT * s, Weight::Regular);
+        let full = text.measure(model::leaf(&e.name), layout::LABEL_FONT * s, Weight::Regular);
         let w = full.min(max_w) + 8.0 * s;
-        let lines = if full > max_w { 2.0 } else { 1.0 };
+        // A subfolder result has one name line; its folder is not the label.
+        let lines = if full > max_w && model::parent(&e.name).is_none() { 2.0 } else { 1.0 };
         (w, lines * layout::LABEL_LINE * s)
     }
 
