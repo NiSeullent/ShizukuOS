@@ -271,5 +271,6 @@ licence).
 | libwebp, lcms2, OpenJPEG, utf8proc | BSD-3-Clause, MIT, BSD-2-Clause, MIT with Unicode data terms |
 | FreeType | FTL or GPL-2.0-or-later |
 | Noto Sans (google/fonts), Noto Sans KR (notofonts/noto-cjk Sans2.004) | OFL-1.1 (font data, packed under `\SHZ\FONTS` with licence texts) |
+| Pretendard 1.3.9 (orioncactus/pretendard), the desktop UI face | OFL-1.1 (font data, packed under `\SHZ\FONTS` with its licence text) |
 
 This work is based in part on the work of the Independent JPEG Group.

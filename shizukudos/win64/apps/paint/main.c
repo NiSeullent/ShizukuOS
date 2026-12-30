@@ -5,7 +5,7 @@
 #include "image.h"
 
 #define UNDO_MAX 16
-#define TOOLBAR_H 92
+#define TOOLBAR_H 100
 
 enum { T_PENCIL = 10, T_BRUSH, T_ERASER, T_LINE, T_RECT, T_ELLIPSE, T_FILL, T_PICK };
 enum { C_NEW = 1, C_OPEN, C_SAVE, C_UNDO, C_REDO, C_FILLED, C_SMALLER, C_LARGER, C_COLOR = 100 };
@@ -194,68 +194,70 @@ static void open_path(HWND w, const WCHAR *path)
     set_status(L"열었습니다");
 }
 
+static void swatch(int cx, int cy, int r, int i)
+{
+    ak_circle(&cv, (float)cx, (float)cy, (float)r, ak_dark ? 0x60606A : 0xC6CAD4);
+    ak_circle(&cv, (float)cx, (float)cy, r - 1.0f, palette[i]);
+    if (palette[i] == color) {
+        ak_color(&cv, AK_ACCENT, 1.0f);
+        plutovg_canvas_set_line_width(cv.vg, 2.0f);
+        plutovg_canvas_new_path(cv.vg);
+        plutovg_canvas_circle(cv.vg, (float)cx, (float)cy, r + 2.5f);
+        plutovg_canvas_stroke(cv.vg);
+    }
+    ak_hotspot(&bs, cx - r, cy - r, r * 2, r * 2, C_COLOR + i);
+}
+
 static void paint(void)
 {
-    static const struct { int id; const WCHAR *label; } tools[] = {
-        {T_PENCIL, L"연필"}, {T_BRUSH, L"붓"}, {T_ERASER, L"지우개"}, {T_LINE, L"선"},
-        {T_RECT, L"사각형"}, {T_ELLIPSE, L"타원"}, {T_FILL, L"채우기"}, {T_PICK, L"스포이트"}};
-    static const struct { int id; const WCHAR *label; } files[] = {
-        {C_NEW, L"새로"}, {C_OPEN, L"열기"}, {C_SAVE, L"저장"}, {C_UNDO, L"실행 취소"}, {C_REDO, L"다시 실행"}};
+    static const struct { int id, sym; } tools[] = {
+        {T_PENCIL, AK_SYM_PENCIL}, {T_BRUSH, AK_SYM_BRUSH}, {T_ERASER, AK_SYM_ERASER}, {T_LINE, AK_SYM_LINE},
+        {T_RECT, AK_SYM_RECT}, {T_ELLIPSE, AK_SYM_ELLIPSE}, {T_FILL, AK_SYM_FILL}, {T_PICK, AK_SYM_DROPPER}};
+    static const struct { int id, sym; } files[] = {
+        {C_NEW, AK_SYM_PLUS}, {C_OPEN, AK_SYM_OPEN}, {C_SAVE, AK_SYM_SAVE}, {C_UNDO, AK_SYM_UNDO}, {C_REDO, AK_SYM_REDO}};
     WCHAR info[200] = L"";
     int i, x, aw, ah;
     const ak_image *shown = dragging && preview.px ? &preview : &img;
-    ak_clear(&cv, 0xD7DAE0);
+    ak_clear(&cv, ak_dark ? 0x141417u : 0xE3E5EBu);
     ak_buttons_reset(&bs);
-    ak_rect(&cv, 0, 0, cv.w, TOOLBAR_H, 0, AK_BG);
-    for (i = 0, x = 8; i < 5; ++i) {
-        int bw = i >= 3 ? 76 : 48;
-        ak_button_add(&cv, &bs, x, 8, bw, 32, files[i].id, files[i].label, 0, 13);
-        x += bw + 4;
+    ak_toolbar(&cv, TOOLBAR_H);
+    for (i = 0, x = 12; i < 5; ++i, x += 36) {
+        if (i == 3) x += 12;
+        ak_tool(&cv, &bs, x, 10, 34, 34, files[i].id, files[i].sym, NULL, AK_FLAT);
     }
-    x += 10;
-    for (i = 0; i < 8; ++i) {
-        int bw = i == 7 ? 66 : 52;
-        ak_button_add(&cv, &bs, x, 8, bw, 32, tools[i].id, tools[i].label, tool == tools[i].id ? 3 : 2, 13);
-        x += bw + 3;
-    }
-    ak_rect(&cv, 8, 50, 34, 34, 6, color);
-    ak_frame(&cv, 8, 50, 34, 34, 6, AK_MUTED);
-    for (i = 0; i < 20; ++i) {
-        int px = 52 + (i % 10) * 19, py = 50 + (i / 10) * 18;
-        ak_rect(&cv, px, py, 16, 16, 3, palette[i]);
-        ak_frame(&cv, px, py, 16, 16, 3, palette[i] == color ? AK_ACCENT : AK_LINE);
-        if (bs.n < AK_MAX_BUTTONS) {
-            ak_button *b = &bs.b[bs.n++];
-            SetRect(&b->r, px, py, px + 17, py + 17);
-            b->id = C_COLOR + i;
-        }
-    }
-    ak_button_add(&cv, &bs, 256, 52, 30, 30, C_SMALLER, L"−", 0, 16);
-    ak_text(&cv, 288, 52, 64, 30, L"", 13, 0, AK_TEXT, DT_CENTER);
-    ak_copy(info, 200, L"");
+    x += 16;
+    ak_rect(&cv, x - 4, 9, 8 * 38 + 8, 36, 11, ak_dark ? 0x3A3A40u : 0xE4E6EDu);
+    for (i = 0; i < 8; ++i, x += 38)
+        ak_tool(&cv, &bs, x, 11, 36, 32, tools[i].id, tools[i].sym, NULL, tool == tools[i].id ? AK_SELECTED : AK_FLAT);
+    /* second row: colour, palette, width, fill style */
+    ak_shadow(&cv, 14, 56, 34, 34, 17, 5, 2, 50);
+    ak_circle(&cv, 31, 73, 17, 0xFFFFFF);
+    ak_circle(&cv, 31, 73, 14, color);
+    for (i = 0; i < 20; ++i) swatch(68 + (i % 10) * 22, 62 + (i / 10) * 23, 8, i);
+    ak_tool(&cv, &bs, 292, 57, 32, 32, C_SMALLER, AK_SYM_ZOOM_OUT, NULL, AK_NORMAL);
     ak_cat_u(info, 200, (unsigned)size_px, 1);
     ak_cat(info, 200, L" px");
-    ak_text(&cv, 288, 52, 56, 30, info, 13, 0, AK_TEXT, DT_CENTER);
-    ak_button_add(&cv, &bs, 346, 52, 30, 30, C_LARGER, L"+", 0, 16);
-    ak_button_add(&cv, &bs, 386, 52, 96, 30, C_FILLED, filled ? L"도형: 채움" : L"도형: 윤곽", 0, 13);
+    ak_text(&cv, 326, 57, 52, 32, info, 13, AK_SEMIBOLD, AK_TEXT, DT_CENTER);
+    ak_tool(&cv, &bs, 380, 57, 32, 32, C_LARGER, AK_SYM_ZOOM_IN, NULL, AK_NORMAL);
+    ak_button_add(&cv, &bs, 424, 57, 100, 32, C_FILLED, filled ? L"도형 채움" : L"도형 윤곽", AK_NORMAL, 13);
     info[0] = 0;
     ak_cat_u(info, 200, (unsigned)img.w, 1);
     ak_cat(info, 200, L" × ");
     ak_cat_u(info, 200, (unsigned)img.h, 1);
     if (status_text[0]) { ak_cat(info, 200, L"   "); ak_cat(info, 200, status_text); }
-    ak_text(&cv, 494, 52, cv.w - 502, 30, info, 13, 0, AK_MUTED, DT_LEFT | DT_END_ELLIPSIS);
+    ak_text(&cv, 536, 57, cv.w - 550, 32, info, 12, 0, AK_MUTED, DT_RIGHT | DT_END_ELLIPSIS);
 
-    aw = cv.w - 24;
-    ah = cv.h - TOOLBAR_H - 24;
+    aw = cv.w - 40;
+    ah = cv.h - TOOLBAR_H - 40;
     view_w = img.w;
     view_h = img.h;
     if (view_w > aw) { view_h = (int)((long long)view_h * aw / view_w); view_w = aw; }
     if (view_h > ah) { view_w = (int)((long long)view_w * ah / view_h); view_h = ah; }
     if (view_w < 1) view_w = 1;
     if (view_h < 1) view_h = 1;
-    view_x = 12;
-    view_y = TOOLBAR_H + 12;
-    GdiFlush();
+    view_x = 20;
+    view_y = TOOLBAR_H + 20;
+    ak_shadow(&cv, view_x, view_y, view_w, view_h, 2, 14, 5, ak_dark ? 150 : 60);
     ak_image_blit(cv.px, cv.w, cv.h, shown, view_x, view_y, view_w, view_h);
 }
 
@@ -354,6 +356,9 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         if ((short)HIWORD(lp) >= TOOLBAR_H) { mouse_down(w, lp); return 0; }
         ak_mouse(&bs, w, WM_LBUTTONDOWN, lp);
         return 0;
+    case WM_MOUSELEAVE:
+        ak_mouse(&bs, w, m, lp);
+        return 0;
     case WM_MOUSEMOVE:
         if (dragging) mouse_drag(w, lp);
         else ak_mouse(&bs, w, m, lp);
@@ -385,7 +390,7 @@ int main(void)
     HWND w;
     new_picture(800, 500);
     if (!img.px) return 1;
-    w = ak_window(L"ShzPaint", L"그림판", proc, 940, 640, WS_OVERLAPPEDWINDOW);
+    w = ak_window(L"ShzPaint", L"그림판", proc, 960, 680, WS_OVERLAPPEDWINDOW);
     if (!w) return 1;
     if (ak_argument(path, MAX_PATH)) open_path(w, path);
     set_title(w);

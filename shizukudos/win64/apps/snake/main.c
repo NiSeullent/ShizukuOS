@@ -81,26 +81,55 @@ static void step(HWND w)
     InvalidateRect(w, NULL, FALSE);
 }
 
+static void stat_pill(int x, const WCHAR *title, int value, uint32_t tint)
+{
+    WCHAR t[24] = L"";
+    ak_card(&cv, x, 9, 104, 34, SHZ_RADIUS_CARD);
+    ak_circle(&cv, x + 16.0f, 26, 5, tint);
+    ak_text(&cv, x + 28, 9, 44, 34, title, 12, AK_MEDIUM, AK_MUTED, DT_LEFT);
+    ak_cat_u(t, 24, (unsigned)value, 1);
+    ak_text(&cv, x + 40, 9, 52, 34, t, 16, AK_BOLD, AK_TEXT, DT_RIGHT);
+}
+
 static void paint(void)
 {
-    WCHAR t[64] = L"점수 ";
-    int i;
+    int i, x, y, bx = 12, by = TOPBAR, bw = GW * CELL + 8, bh = GH * CELL + 8;
     ak_clear(&cv, AK_BG);
-    ak_cat_u(t, 64, (unsigned)score, 1);
-    ak_cat(t, 64, L"    최고 ");
-    ak_cat_u(t, 64, (unsigned)best, 1);
-    ak_text(&cv, 16, 8, 300, 36, t, 17, 1, AK_TEXT, DT_LEFT);
-    ak_text(&cv, cv.w - 320, 8, 304, 36, L"방향키 · 스페이스 일시 정지", 13, 0, AK_MUTED, DT_RIGHT);
-    ak_rect(&cv, 12, TOPBAR, GW * CELL + 8, GH * CELL + 8, 10, 0x1F2933);
-    ak_circle(&cv, 16 + food_x * CELL + CELL / 2.0f, TOPBAR + 4 + food_y * CELL + CELL / 2.0f, CELL / 2.0f - 4, 0xF25F5C);
-    for (i = len - 1; i >= 0; --i)
-        ak_rect(&cv, 17 + body_x[i] * CELL, TOPBAR + 5 + body_y[i] * CELL, CELL - 2, CELL - 2, 7, i ? 0x4CC38A : 0x8EE3B5);
+    stat_pill(12, L"점수", score, 0x34C759);
+    stat_pill(124, L"최고", best, 0xF5A524);
+    ak_text(&cv, cv.w - 260, 9, 248, 34, L"방향키로 이동 · 스페이스 일시 정지", 12, 0, AK_MUTED, DT_RIGHT);
+    ak_shadow(&cv, bx, by, bw, bh, SHZ_RADIUS_CARD, 12, 4, ak_dark ? 120 : 60);
+    ak_gradient(&cv, bx, by, bw, bh, SHZ_RADIUS_CARD, 0x1E3A34, 0x0F2420);
+    for (y = 0; y < GH; ++y)
+        for (x = (y & 1); x < GW; x += 2)
+            ak_rect(&cv, 16 + x * CELL, TOPBAR + 4 + y * CELL, CELL, CELL, 0, y < GH / 2 ? 0x1C352F : 0x17302A);
+    {
+        float fx = 16 + food_x * CELL + CELL / 2.0f, fy = TOPBAR + 4 + food_y * CELL + CELL / 2.0f;
+        ak_circle(&cv, fx, fy + 1, CELL / 2.0f - 3, 0x8E1F22);
+        ak_circle(&cv, fx, fy - 0.5f, CELL / 2.0f - 4, 0xFF5A5F);
+        ak_circle(&cv, fx - 3, fy - 4, 3, 0xFFC2C4);
+        ak_line(&cv, fx + 1, fy - 8, fx + 5, fy - 12, 2.5f, 0x7EE33F);
+    }
+    for (i = len - 1; i >= 0; --i) {
+        int sx = 17 + body_x[i] * CELL, sy = TOPBAR + 5 + body_y[i] * CELL, fade = i * 70 / (len > 1 ? len : 1);
+        uint32_t top = (uint32_t)(0xD4 - fade) << 16 | (uint32_t)(0xFF - fade / 2) << 8 | 0x7A;
+        ak_gradient(&cv, sx, sy, CELL - 2, CELL - 2, i ? 8 : 10, top, (uint32_t)(0x5C - fade / 3) << 16 | (uint32_t)(0xC9 - fade) << 8 | 0x3F);
+        if (!i) {
+            float cx = sx + (CELL - 2) / 2.0f, cy = sy + (CELL - 2) / 2.0f;
+            ak_circle(&cv, cx + dx * 4 - dy * 5, cy + dy * 4 - dx * 5, 3.2f, 0xFFFFFF);
+            ak_circle(&cv, cx + dx * 4 + dy * 5, cy + dy * 4 + dx * 5, 3.2f, 0xFFFFFF);
+            ak_circle(&cv, cx + dx * 5 - dy * 5, cy + dy * 5 - dx * 5, 1.6f, 0x10240F);
+            ak_circle(&cv, cx + dx * 5 + dy * 5, cy + dy * 5 + dx * 5, 1.6f, 0x10240F);
+        }
+    }
     if (over || paused) {
-        ak_rect(&cv, cv.w / 2 - 140, TOPBAR + GH * CELL / 2 - 46, 280, 100, 12, AK_SURFACE);
-        ak_text(&cv, cv.w / 2 - 140, TOPBAR + GH * CELL / 2 - 36, 280, 40,
-                over == 2 ? L"판을 모두 채웠습니다!" : over ? L"게임 끝" : L"준비", 22, 1, AK_TEXT, DT_CENTER);
-        ak_text(&cv, cv.w / 2 - 140, TOPBAR + GH * CELL / 2 + 8, 280, 30, over ? L"Enter를 눌러 다시 시작" : L"방향키나 스페이스로 시작",
-                14, 0, AK_MUTED, DT_CENTER);
+        int ox = cv.w / 2 - 150, oy = TOPBAR + GH * CELL / 2 - 52;
+        ak_shadow(&cv, ox, oy, 300, 108, SHZ_RADIUS_PANEL, 20, 8, 150);
+        ak_rect(&cv, ox, oy, 300, 108, SHZ_RADIUS_PANEL, AK_SURFACE);
+        ak_text(&cv, ox, oy + 20, 300, 36, over == 2 ? L"판을 모두 채웠습니다!" : over ? L"게임 끝" : L"준비", 24, AK_BOLD,
+                AK_TEXT, DT_CENTER);
+        ak_text(&cv, ox, oy + 62, 300, 26, over ? L"Enter를 눌러 다시 시작" : L"방향키나 스페이스로 시작", 13, 0, AK_MUTED,
+                DT_CENTER);
     }
 }
 

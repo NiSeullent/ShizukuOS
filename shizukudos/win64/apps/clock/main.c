@@ -54,115 +54,158 @@ static int month_days(int y, int m)
 
 static const WCHAR *const DAY[7] = {L"일", L"월", L"화", L"수", L"목", L"금", L"토"};
 
-static void hand(float cx, float cy, double turn, float len, float width, uint32_t color)
+static void hand(float cx, float cy, double turn, float back, float len, float width, uint32_t color)
 {
-    ak_line(&cv, cx, cy, cx + (float)(sin(turn * TWO_PI) * len), cy - (float)(cos(turn * TWO_PI) * len), width, color);
+    float sx = (float)sin(turn * TWO_PI), cy_ = (float)cos(turn * TWO_PI);
+    ak_line(&cv, cx - sx * back, cy + cy_ * back, cx + sx * len, cy - cy_ * len, width, color);
 }
+
+#define BAR 58
 
 static void paint_clock(void)
 {
     SYSTEMTIME s;
     WCHAR t[64] = L"";
-    int area = cv.h - 200, i;
+    int area = cv.h - BAR - 150, i, size;
     float r, cx = cv.w / 2.0f, cy;
     GetLocalTime(&s);
-    r = (float)(area < cv.w - 80 ? area : cv.w - 80) / 2.0f;
-    if (r < 40) r = 40;
-    cy = 64 + r;
-    ak_circle(&cv, cx, cy, r, AK_SURFACE);
+    size = (area < cv.w - 90 ? area : cv.w - 90);
+    if (size < 80) size = 80;
+    r = size / 2.0f;
+    cy = BAR + 22 + r;
+    ak_shadow(&cv, (int)(cx - r), (int)(cy - r), size, size, size / 2, 22, 8, ak_dark ? 130 : 56);
+    ak_circle(&cv, cx, cy, r, ak_dark ? 0x3A3A42 : 0xFFFFFF);
+    ak_circle(&cv, cx, cy, r - 5, ak_dark ? 0x24242A : 0xFBFCFE);
     for (i = 0; i < 60; ++i) {
-        float inner = i % 5 ? r - 8 : r - 16;
+        float inner = i % 5 ? r - 17 : r - 24;
         double a = i / 60.0 * TWO_PI;
-        ak_line(&cv, cx + (float)sin(a) * inner, cy - (float)cos(a) * inner, cx + (float)sin(a) * (r - 4),
-                cy - (float)cos(a) * (r - 4), i % 5 ? 1.0f : 2.5f, i % 5 ? AK_LINE : AK_MUTED);
+        ak_line(&cv, cx + (float)sin(a) * inner, cy - (float)cos(a) * inner, cx + (float)sin(a) * (r - 13),
+                cy - (float)cos(a) * (r - 13), i % 5 ? 1.2f : 3.0f, i % 5 ? AK_BORDER : AK_TEXT);
     }
-    hand(cx, cy, (s.wHour % 12 + s.wMinute / 60.0) / 12.0, r * 0.55f, 6.0f, AK_TEXT);
-    hand(cx, cy, (s.wMinute + s.wSecond / 60.0) / 60.0, r * 0.78f, 4.0f, AK_TEXT);
-    hand(cx, cy, s.wSecond / 60.0, r * 0.85f, 1.5f, AK_DANGER);
-    ak_circle(&cv, cx, cy, 5, AK_DANGER);
+    for (i = 1; i <= 12; ++i) {
+        double a = i / 12.0 * TWO_PI;
+        int nx = (int)(cx + sin(a) * (r - 42)), ny = (int)(cy - cos(a) * (r - 42));
+        t[0] = 0;
+        ak_cat_u(t, 64, (unsigned)i, 1);
+        if (r > 100) ak_text(&cv, nx - 20, ny - 14, 40, 28, t, 17, AK_MEDIUM, AK_TEXT, DT_CENTER);
+    }
+    hand(cx, cy, (s.wHour % 12 + s.wMinute / 60.0) / 12.0, 12, r * 0.50f, 7.0f, AK_TEXT);
+    hand(cx, cy, (s.wMinute + s.wSecond / 60.0) / 60.0, 16, r * 0.74f, 5.0f, AK_TEXT);
+    hand(cx, cy, s.wSecond / 60.0, 22, r * 0.82f, 2.0f, 0xFF8A1F);
+    ak_circle(&cv, cx, cy, 7, 0xFF8A1F);
+    ak_circle(&cv, cx, cy, 2.5f, 0xFFFFFF);
+    t[0] = 0;
     ak_cat_u(t, 64, s.wHour, 2); ak_cat(t, 64, L":"); ak_cat_u(t, 64, s.wMinute, 2); ak_cat(t, 64, L":");
     ak_cat_u(t, 64, s.wSecond, 2);
-    ak_text(&cv, 0, (int)(cy + r) + 10, cv.w, 52, t, 40, 1, AK_TEXT, DT_CENTER);
+    ak_text(&cv, 0, (int)(cy + r) + 20, cv.w, 52, t, 42, AK_SEMIBOLD, AK_TEXT, DT_CENTER);
     t[0] = 0;
     ak_cat_u(t, 64, s.wYear, 4); ak_cat(t, 64, L"년 "); ak_cat_u(t, 64, s.wMonth, 1); ak_cat(t, 64, L"월 ");
-    ak_cat_u(t, 64, s.wDay, 1); ak_cat(t, 64, L"일 (");
-    ak_cat(t, 64, DAY[s.wDayOfWeek % 7]); ak_cat(t, 64, L")");
-    ak_text(&cv, 0, (int)(cy + r) + 62, cv.w, 30, t, 16, 0, AK_MUTED, DT_CENTER);
+    ak_cat_u(t, 64, s.wDay, 1); ak_cat(t, 64, L"일 ");
+    ak_cat(t, 64, DAY[s.wDayOfWeek % 7]); ak_cat(t, 64, L"요일");
+    ak_text(&cv, 0, (int)(cy + r) + 74, cv.w, 26, t, 15, 0, AK_MUTED, DT_CENTER);
 }
 
 static void paint_calendar(void)
 {
     SYSTEMTIME now;
     WCHAR t[48] = L"";
-    int cw = (cv.w - 32) / 7, ch = (cv.h - 160) / 6, first, days, d, i;
+    int cw = (cv.w - 44) / 7, ch = (cv.h - BAR - 150) / 6, first, days, d, i;
     GetLocalTime(&now);
     ak_cat_u(t, 48, (unsigned)cal_year, 4); ak_cat(t, 48, L"년 "); ak_cat_u(t, 48, (unsigned)cal_month, 1); ak_cat(t, 48, L"월");
-    ak_button_add(&cv, &bs, 16, 62, 40, 32, CAL_PREV, L"‹", 0, 18);
-    ak_text(&cv, 64, 62, cv.w - 128, 32, t, 20, 1, AK_TEXT, DT_CENTER);
-    ak_button_add(&cv, &bs, cv.w - 56, 62, 40, 32, CAL_NEXT, L"›", 0, 18);
-    ak_rect(&cv, 12, 102, cv.w - 24, ch * 6 + 36, 10, AK_SURFACE);
+    ak_text(&cv, 22, BAR + 12, 200, 34, t, 22, AK_BOLD, AK_TEXT, DT_LEFT);
+    ak_tool(&cv, &bs, cv.w - 168, BAR + 13, 32, 32, CAL_PREV, AK_SYM_LEFT, NULL, AK_NORMAL);
+    ak_button_add(&cv, &bs, cv.w - 130, BAR + 13, 72, 32, CAL_TODAY, L"오늘", AK_NORMAL, 13);
+    ak_tool(&cv, &bs, cv.w - 52, BAR + 13, 32, 32, CAL_NEXT, AK_SYM_RIGHT, NULL, AK_NORMAL);
+    ak_card(&cv, 16, BAR + 58, cv.w - 32, ch * 6 + 46, SHZ_RADIUS_CARD);
     for (i = 0; i < 7; ++i)
-        ak_text(&cv, 16 + i * cw, 106, cw, 26, DAY[i], 13, 1, i == 0 ? AK_DANGER : i == 6 ? AK_ACCENT : AK_MUTED, DT_CENTER);
+        ak_text(&cv, 22 + i * cw, BAR + 66, cw, 24, DAY[i], 12, AK_SEMIBOLD,
+                i == 0 ? AK_DANGER : i == 6 ? AK_ACCENT : AK_MUTED, DT_CENTER);
+    ak_rect(&cv, 30, BAR + 93, cv.w - 60, 1, 0, AK_LINE);
     first = weekday(cal_year, cal_month, 1);
     days = month_days(cal_year, cal_month);
     for (d = 1; d <= days; ++d) {
-        int col = (first + d - 1) % 7, row = (first + d - 1) / 7, x = 16 + col * cw, y = 134 + row * ch;
+        int col = (first + d - 1) % 7, row = (first + d - 1) / 7, x = 22 + col * cw, y = BAR + 98 + row * ch;
         int today = cal_year == now.wYear && cal_month == now.wMonth && d == now.wDay;
-        if (today) ak_circle(&cv, x + cw / 2.0f, y + ch / 2.0f, (ch < cw ? ch : cw) / 2.0f - 2, AK_ACCENT);
+        if (today) ak_circle(&cv, x + cw / 2.0f, y + ch / 2.0f, (ch < cw ? ch : cw) / 2.0f - 3, AK_ACCENT);
         t[0] = 0;
         ak_cat_u(t, 48, (unsigned)d, 1);
-        ak_text(&cv, x, y, cw, ch, t, 15, today, today ? AK_ON_ACCENT : col == 0 ? AK_DANGER : AK_TEXT, DT_CENTER);
+        ak_text(&cv, x, y, cw, ch, t, 15, today ? AK_BOLD : AK_REGULAR,
+                today ? AK_ON_ACCENT : col == 0 ? AK_DANGER : AK_TEXT, DT_CENTER);
     }
-    ak_button_add(&cv, &bs, cv.w / 2 - 50, cv.h - 46, 100, 34, CAL_TODAY, L"오늘", 0, 14);
 }
 
 static void paint_stopwatch(void)
 {
     WCHAR t[48], line[96];
-    int i, y = 204;
+    int i, y = BAR + 196;
     span(t, 48, sw_now(), 1);
-    ak_text(&cv, 0, 72, cv.w, 70, t, 52, 1, AK_TEXT, DT_CENTER);
-    ak_button_add(&cv, &bs, cv.w / 2 - 170, 150, 108, 38, SW_START, sw_running ? L"일시 정지" : L"시작", 1, 15);
-    ak_button_add(&cv, &bs, cv.w / 2 - 54, 150, 108, 38, SW_LAP, L"구간 기록", 0, 15);
-    ak_button_add(&cv, &bs, cv.w / 2 + 62, 150, 108, 38, SW_RESET, L"초기화", 0, 15);
-    for (i = lap_n - 1; i >= 0 && y + 28 < cv.h; --i, y += 30) {
-        line[0] = 0;
-        ak_cat(line, 96, L"구간 ");
-        ak_cat_u(line, 96, (unsigned)(i + 1), 1);
-        ak_rect(&cv, 24, y, cv.w - 48, 28, 6, AK_SURFACE);
-        ak_text(&cv, 38, y, 120, 28, line, 14, 0, AK_MUTED, DT_LEFT);
-        span(t, 48, laps[i], 1);
-        ak_text(&cv, cv.w - 190, y, 150, 28, t, 15, 0, AK_TEXT, DT_RIGHT);
+    ak_text(&cv, 0, BAR + 34, cv.w, 76, t, 62, AK_SEMIBOLD, AK_TEXT, DT_CENTER);
+    ak_button_add(&cv, &bs, cv.w / 2 - 182, BAR + 130, 116, 42, SW_START, sw_running ? L"일시 정지" : L"시작", AK_PRIMARY, 15);
+    ak_button_add(&cv, &bs, cv.w / 2 - 58, BAR + 130, 116, 42, SW_LAP, L"구간 기록", AK_NORMAL, 15);
+    ak_button_add(&cv, &bs, cv.w / 2 + 66, BAR + 130, 116, 42, SW_RESET, L"초기화", AK_NORMAL, 15);
+    if (lap_n) {
+        int rows = (cv.h - y - 20) / 34;
+        if (rows > lap_n) rows = lap_n;
+        if (rows > 0) ak_card(&cv, 22, y, cv.w - 44, rows * 34 + 8, SHZ_RADIUS_CARD);
+        for (i = lap_n - 1, y += 4; i >= 0 && rows > 0; --i, y += 34, --rows) {
+            line[0] = 0;
+            ak_cat(line, 96, L"구간 ");
+            ak_cat_u(line, 96, (unsigned)(i + 1), 1);
+            ak_text(&cv, 40, y, 120, 34, line, 14, 0, AK_MUTED, DT_LEFT);
+            span(t, 48, laps[i], 1);
+            ak_text(&cv, cv.w - 200, y, 160, 34, t, 16, AK_MEDIUM, AK_TEXT, DT_RIGHT);
+            if (rows > 1 && i) ak_rect(&cv, 40, y + 33, cv.w - 80, 1, 0, AK_LINE);
+        }
     }
+}
+
+static void ring(float cx, float cy, float r, float width, float part, uint32_t rgb)
+{
+    if (part <= 0) return;
+    ak_color(&cv, rgb, 1.0f);
+    plutovg_canvas_set_line_width(cv.vg, width);
+    plutovg_canvas_set_line_cap(cv.vg, PLUTOVG_LINE_CAP_ROUND);
+    plutovg_canvas_new_path(cv.vg);
+    if (part >= 0.999f) plutovg_canvas_circle(cv.vg, cx, cy, r);
+    else plutovg_canvas_arc(cv.vg, cx, cy, r, (float)(-TWO_PI / 4), (float)(-TWO_PI / 4 + part * TWO_PI), 0);
+    plutovg_canvas_stroke(cv.vg);
 }
 
 static void paint_timer(void)
 {
     WCHAR t[48];
     ULONGLONG left = tm_now();
-    int bw = cv.w - 64;
+    int size = cv.h - BAR - 190, y;
+    float cx = cv.w / 2.0f, cy, r;
+    if (size > cv.w - 100) size = cv.w - 100;
+    if (size < 150) size = 150;
+    r = size / 2.0f - 8;
+    cy = BAR + 24 + size / 2.0f;
+    ring(cx, cy, r, 11, 1.0f, AK_LINE);
+    ring(cx, cy, r, 11, tm_total ? (float)left / (float)tm_total : 0, tm_rang ? AK_DANGER : AK_ACCENT);
     span(t, 48, left + 999, 0);
-    ak_text(&cv, 0, 80, cv.w, 80, t, 60, 1, tm_rang ? AK_DANGER : AK_TEXT, DT_CENTER);
-    ak_rect(&cv, 32, 172, bw, 10, 5, AK_LINE);
-    if (tm_total) ak_rect(&cv, 32, 172, (int)(bw * left / tm_total), 10, 5, AK_ACCENT);
-    if (tm_rang) ak_text(&cv, 0, 190, cv.w, 30, L"시간이 다 되었습니다", 18, 1, AK_DANGER, DT_CENTER);
-    ak_button_add(&cv, &bs, cv.w / 2 - 182, 236, 68, 34, TM_SUB1, L"−1분", 0, 14);
-    ak_button_add(&cv, &bs, cv.w / 2 - 108, 236, 68, 34, TM_SEC, L"+10초", 0, 14);
-    ak_button_add(&cv, &bs, cv.w / 2 - 34, 236, 68, 34, TM_ADD1, L"+1분", 0, 14);
-    ak_button_add(&cv, &bs, cv.w / 2 + 40, 236, 68, 34, TM_ADD5, L"+5분", 0, 14);
-    ak_button_add(&cv, &bs, cv.w / 2 + 114, 236, 68, 34, TM_ADD10, L"+10분", 0, 14);
-    ak_button_add(&cv, &bs, cv.w / 2 - 120, 290, 114, 40, TM_START, tm_running ? L"일시 정지" : L"시작", 1, 15);
-    ak_button_add(&cv, &bs, cv.w / 2 + 6, 290, 114, 40, TM_RESET, L"다시 설정", 0, 15);
+    ak_text(&cv, 0, (int)cy - 40, cv.w, 64, t, 50, AK_SEMIBOLD, tm_rang ? AK_DANGER : AK_TEXT, DT_CENTER);
+    ak_text(&cv, 0, (int)cy + 28, cv.w, 24, tm_rang ? L"시간이 다 되었습니다" : tm_running ? L"남은 시간" : L"타이머", 13, 0,
+            tm_rang ? AK_DANGER : AK_MUTED, DT_CENTER);
+    y = BAR + 36 + size;
+    ak_button_add(&cv, &bs, cv.w / 2 - 186, y, 68, 32, TM_SUB1, L"−1분", AK_NORMAL, 13);
+    ak_button_add(&cv, &bs, cv.w / 2 - 110, y, 68, 32, TM_SEC, L"+10초", AK_NORMAL, 13);
+    ak_button_add(&cv, &bs, cv.w / 2 - 34, y, 68, 32, TM_ADD1, L"+1분", AK_NORMAL, 13);
+    ak_button_add(&cv, &bs, cv.w / 2 + 42, y, 68, 32, TM_ADD5, L"+5분", AK_NORMAL, 13);
+    ak_button_add(&cv, &bs, cv.w / 2 + 118, y, 68, 32, TM_ADD10, L"+10분", AK_NORMAL, 13);
+    ak_button_add(&cv, &bs, cv.w / 2 - 126, y + 46, 122, 42, TM_START, tm_running ? L"일시 정지" : L"시작", AK_PRIMARY, 15);
+    ak_button_add(&cv, &bs, cv.w / 2 + 4, y + 46, 122, 42, TM_RESET, L"다시 설정", AK_NORMAL, 15);
 }
 
 static void paint(void)
 {
     static const WCHAR *const names[4] = {L"시계", L"달력", L"스톱워치", L"타이머"};
-    int i, tw = (cv.w - 24) / 4;
+    static const int ids[4] = {TAB_CLOCK, TAB_CALENDAR, TAB_STOPWATCH, TAB_TIMER};
+    int tw = cv.w - 40 > 400 ? 400 : cv.w - 40;
     ak_clear(&cv, AK_BG);
     ak_buttons_reset(&bs);
-    for (i = 0; i < 4; ++i)
-        ak_button_add(&cv, &bs, 12 + i * tw, 10, tw - 4, 34, TAB_CLOCK + i, names[i], tab == TAB_CLOCK + i ? 3 : 2, 14);
+    ak_toolbar(&cv, BAR);
+    ak_segmented(&cv, &bs, (cv.w - tw) / 2, 11, tw, 36, 4, ids, names, tab);
     if (tab == TAB_CLOCK) paint_clock();
     else if (tab == TAB_CALENDAR) paint_calendar();
     else if (tab == TAB_STOPWATCH) paint_stopwatch();
@@ -235,7 +278,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         EndPaint(w, &ps);
         return 0;
     }
-    case WM_MOUSEMOVE: case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
+    case WM_MOUSEMOVE: case WM_MOUSELEAVE: case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
         id = ak_mouse(&bs, w, m == WM_LBUTTONDBLCLK ? WM_LBUTTONDOWN : m, lp);
         if (id) { press(id); InvalidateRect(w, NULL, FALSE); }
         return 0;
@@ -258,6 +301,6 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 int main(void)
 {
     press(CAL_TODAY);
-    if (!ak_window(L"ShzClock", L"시계", proc, 440, 500, WS_OVERLAPPEDWINDOW)) return 1;
+    if (!ak_window(L"ShzClock", L"시계", proc, 460, 560, WS_OVERLAPPEDWINDOW)) return 1;
     return ak_run();
 }

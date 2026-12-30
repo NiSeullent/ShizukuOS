@@ -13,7 +13,8 @@
 #include <cJSON.h>
 
 #define MAX_ROWS 64
-#define ROW 27
+#define ROW 30
+#define TOP 52
 
 static struct { int heading; WCHAR key[48], value[200]; } rows[MAX_ROWS];
 static int count, scroll;
@@ -185,26 +186,49 @@ static void copy_all(HWND w)
     if (h) GlobalFree(h);
 }
 
-static int visible(void) { int v = (cv.h - 68) / ROW; return v < 1 ? 1 : v; }
+/* The page scrolls by rows; its height is the header plus one card per section. */
+#define HERO 112
+static int content_height(void)
+{
+    int i, h = HERO;
+    for (i = 0; i < count; ++i) h += rows[i].heading ? 46 : ROW;
+    return h + 20;
+}
+static int visible(void) { int v = (cv.h - TOP) / ROW; return v < 1 ? 1 : v; }
+static int max_scroll(void) { int m = (content_height() - (cv.h - TOP) + ROW - 1) / ROW; return m < 0 ? 0 : m; }
 
 static void paint(void)
 {
-    int i, y = 60, w = cv.w;
+    int i, j, y, w = cv.w, x = 20, cw = w - 40;
     ak_clear(&cv, AK_BG);
     ak_buttons_reset(&bs);
-    ak_text(&cv, 16, 10, 200, 34, L"ShizukuOS 시스템 정보", 18, 1, AK_TEXT, DT_LEFT);
-    ak_button_add(&cv, &bs, w - 230, 12, 100, 32, 1, L"새로 고침", 0, 13);
-    ak_button_add(&cv, &bs, w - 122, 12, 110, 32, 2, L"모두 복사", 0, 13);
-    ak_text(&cv, 216, 10, w - 456, 34, notice, 12, 0, AK_OK, DT_RIGHT | DT_END_ELLIPSIS);
-    ak_rect(&cv, 12, 54, w - 24, cv.h - 66, 10, AK_SURFACE);
-    for (i = scroll; i < count && i < scroll + visible(); ++i, y += ROW) {
-        if (rows[i].heading) {
-            ak_text(&cv, 26, y, w - 52, ROW, rows[i].key, 14, 1, AK_ACCENT, DT_LEFT);
-        } else {
-            ak_text(&cv, 38, y, 150, ROW, rows[i].key, 13, 0, AK_MUTED, DT_LEFT);
-            ak_text(&cv, 190, y, w - 216, ROW, rows[i].value, 13, 0, AK_TEXT, DT_LEFT | DT_END_ELLIPSIS);
+    y = TOP - scroll * ROW;
+    ak_app_icon(&cv, "shizukuos", x + 4, y + 18, 76);
+    ak_text(&cv, x + 96, y + 30, cw - 96, 34, L"ShizukuOS", 27, AK_BOLD, AK_TEXT, DT_LEFT);
+    ak_text(&cv, x + 96, y + 64, cw - 96, 22, notice[0] ? notice : L"이 컴퓨터의 하드웨어와 시스템", 13, 0,
+            notice[0] ? AK_OK : AK_MUTED, DT_LEFT | DT_END_ELLIPSIS);
+    y += HERO;
+    for (i = 0; i < count; i = j) {
+        int n;
+        for (j = i + 1; j < count && !rows[j].heading; ++j) {}
+        n = j - i - 1;
+        ak_text(&cv, x + 4, y + 8, cw, 28, rows[i].key, 13, AK_BOLD, AK_MUTED, DT_LEFT);
+        y += 40;
+        if (y + n * ROW > 0 && y < cv.h) ak_card(&cv, x, y, cw, n * ROW + 6, SHZ_RADIUS_CARD);
+        for (int k = i + 1; k < j; ++k) {
+            int ry = y + 3 + (k - i - 1) * ROW;
+            if (ry + ROW < TOP || ry > cv.h) continue;
+            ak_text(&cv, x + 18, ry, 150, ROW, rows[k].key, 13, 0, AK_TEXT, DT_LEFT | DT_END_ELLIPSIS);
+            ak_text(&cv, x + 170, ry, cw - 188, ROW, rows[k].value, 13, 0, AK_MUTED, DT_RIGHT | DT_END_ELLIPSIS);
+            if (k + 1 < j) ak_rect(&cv, x + 18, ry + ROW - 1, cw - 36, 1, 0, AK_LINE);
         }
+        y += n * ROW + 6;
     }
+    ak_toolbar(&cv, TOP);
+    ak_text(&cv, 20, 0, 200, TOP, L"시스템 정보", 17, AK_BOLD, AK_TEXT, DT_LEFT);
+    ak_tool(&cv, &bs, w - 246, 10, 116, 32, 1, AK_SYM_REFRESH, L"새로 고침", AK_NORMAL);
+    ak_tool(&cv, &bs, w - 122, 10, 110, 32, 2, AK_SYM_COPY, L"모두 복사", AK_NORMAL);
+    ak_scrollbar(&cv, w - 10, TOP + 4, cv.h - TOP - 8, max_scroll() + visible(), visible(), scroll);
 }
 
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
@@ -224,11 +248,11 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
     }
     case WM_MOUSEWHEEL:
         scroll -= (short)HIWORD(wp) / 40;
-        if (scroll > count - visible()) scroll = count - visible();
+        if (scroll > max_scroll()) scroll = max_scroll();
         if (scroll < 0) scroll = 0;
         InvalidateRect(w, NULL, FALSE);
         return 0;
-    case WM_MOUSEMOVE: case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
+    case WM_MOUSEMOVE: case WM_MOUSELEAVE: case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
         id = ak_mouse(&bs, w, m == WM_LBUTTONDBLCLK ? WM_LBUTTONDOWN : m, lp);
         if (id == 1) { collect(); ak_copy(notice, 64, L""); }
         if (id == 2) copy_all(w);
@@ -245,6 +269,6 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 int main(void)
 {
     collect();
-    if (!ak_window(L"ShzSysInfo", L"시스템 정보", proc, 600, 620, WS_OVERLAPPEDWINDOW)) return 1;
+    if (!ak_window(L"ShzSysInfo", L"시스템 정보", proc, 620, 660, WS_OVERLAPPEDWINDOW)) return 1;
     return ak_run();
 }
