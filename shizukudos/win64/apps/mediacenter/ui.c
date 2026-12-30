@@ -273,8 +273,15 @@ static const WCHAR *kind_name(int kind)
 
 static void describe(const mc_item *it, WCHAR *out, int cap)
 {
+    const shzg_game *g = mc_game_of(it);
     out[0] = 0;
     ak_cat(out, cap, kind_name(it->kind));
+    if (g && g->r.seconds) {
+        WCHAR played[32];
+        shzg_play_time(g->r.seconds, played, 32, L"시간", L"분", L"1분 미만");
+        ak_cat(out, cap, L" · 플레이 ");
+        ak_cat(out, cap, played);
+    }
     if (it->size) {
         ak_cat(out, cap, L" · ");
         ak_cat_size(out, cap, it->size);
@@ -424,6 +431,137 @@ static void draw_grid(ak_canvas *cv)
             else mc_stroke_round(&d, x, y, w, h, S(10), 1, WHITE, 32);
             if (mc_lib.item[U.view[i]].favourite && row < rows) star(cv, x + w - S(28), y + S(6));
             if (row < rows) hit(x, y, w, h, ACT_CARD, i);
+        }
+}
+
+/* ---------------------------------------------------------------- games */
+
+static int button(ak_canvas *cv, int x, int y, const WCHAR *label, int primary, int action)
+{
+    int w = text_width(cv, label, S(15), 1) + S(primary ? 64 : 34), h = S(42);
+    mc_surface d = target(cv);
+    mc_fill_round(&d, x, y, w, h, S(21), primary ? 0xFFFFFF : WHITE, primary ? 255 : 34);
+    if (!primary) mc_stroke_round(&d, x, y, w, h, S(21), 1, WHITE, 60);
+    text(cv, x, y, w, h, label, S(15), 1, primary ? 0x10141F : WHITE, DT_CENTER);
+    hit(x, y, w, h, action, 0);
+    return w;
+}
+
+static void add_card(ak_canvas *cv, int x, int y, int w, int h, int selected, const WCHAR *label)
+{
+    mc_surface d = target(cv);
+    int cx = x + w / 2, cy = y + h / 2 - (label ? S(14) : 0), arm = S(22), thick = S(6);
+    if (selected) mc_glow(&d, x, y, w, h, S(12), S(14), 0x5AA8FF, 170);
+    mc_fill_round(&d, x, y, w, h, S(12), WHITE, selected ? 46 : 22);
+    if (selected) mc_stroke_round(&d, x - S(3), y - S(3), w + S(6), h + S(6), S(15), S(3), WHITE, 245);
+    else mc_stroke_round(&d, x, y, w, h, S(12), 1, WHITE, 70);
+    mc_fill_round(&d, cx - arm, cy - thick / 2, 2 * arm, thick, thick / 2, WHITE, 230);
+    mc_fill_round(&d, cx - thick / 2, cy - arm, thick, 2 * arm, thick / 2, WHITE, 230);
+    if (label) text(cv, x, cy + S(36), w, S(22), label, S(15), 1, WHITE, DT_CENTER);
+}
+
+static void draw_game_hero(ak_canvas *cv, int x, int y, int w, int h)
+{
+    int tx = x + w + S(40), tw = U.w - tx - S(53), bx, sel = U.sel[TAB_GAME];
+    const mc_item *it;
+    const shzg_game *g;
+    const mc_surface *art;
+    mc_surface d;
+    WCHAR line[SHZG_PATH + 64], played[32];
+    if (sel >= U.count) {
+        add_card(cv, x, y, w, h, 0, NULL);
+        text(cv, tx, y + S(30), tw, S(50), L"게임 추가", S(38), 1, WHITE, DT_LEFT);
+        text(cv, tx, y + S(92), tw, S(22), U.filter == GF_ALL || U.count ? L"게임 프로그램(.exe)을 직접 고릅니다."
+             : U.filter == GF_RECENT ? L"아직 플레이한 게임이 없습니다." : L"즐겨찾기한 게임이 없습니다.", S(15), 0, MUTED, DT_LEFT);
+        text(cv, tx, y + S(118), tw, S(22), L"Games 폴더에 넣은 게임은 저절로 나타납니다.", S(14), 0, FAINT, DT_LEFT);
+        return;
+    }
+    it = &mc_lib.item[U.view[sel]];
+    g = mc_game_of(it);
+    if (!g) return;
+    art = art_for(U.view[sel], S(348), S(262), 0);
+    if (art) {
+        d = target(cv);
+        mc_glow(&d, x, y, w, h, S(16), S(20), 0x000000, 190);
+        mc_blit_round(&d, art, x, y, w, h, S(16), 255);
+        mc_stroke_round(&d, x, y, w, h, S(16), 1, WHITE, 60);
+    }
+    text(cv, tx, y, tw, S(52), it->title, S(40), 1, WHITE, DT_LEFT);
+    line[0] = 0;
+    if (g->r.seconds) {
+        shzg_play_time(g->r.seconds, played, 32, L"시간", L"분", L"1분 미만");
+        ak_cat(line, 260, L"플레이 ");
+        ak_cat(line, 260, played);
+        if (g->r.launches) {
+            ak_cat(line, 260, L" · ");
+            ak_cat_u(line, 260, g->r.launches, 1);
+            ak_cat(line, 260, L"번 실행");
+        }
+    } else
+        ak_copy(line, 260, L"아직 플레이한 적 없음");
+    text(cv, tx, y + S(62), tw, S(22), line, S(16), 0, MUTED, DT_LEFT);
+    if (mc_game_running() && shzg_same(mc_game_current()->r.path, g->r.path) && shzg_same(mc_game_current()->r.args, g->r.args))
+        text(cv, tx, y + S(88), tw, S(20), L"실행 중 · Enter를 누르면 게임으로 돌아갑니다", S(13), 1, ACCENT, DT_LEFT);
+    else {
+        ak_copy(line, 300, g->builtin ? L"ShizukuOS 기본 게임" : g->r.path);
+        text(cv, tx, y + S(88), tw, S(20), line, S(13), 0, FAINT, DT_PATH_ELLIPSIS);
+    }
+    text(cv, tx, y + S(112), tw, S(20), g->r.windowed ? L"창으로 실행" : L"전체 화면으로 실행 · 게임 중 Win+G 메뉴", S(13), 0,
+         FAINT, DT_LEFT);
+
+    bx = tx;
+    bx += button(cv, bx, y + S(158), mc_game_running() ? L"▶  계속하기" : L"▶  플레이", 1, ACT_OPEN) + S(12);
+    bx += button(cv, bx, y + S(158), it->favourite ? L"★ 즐겨찾기 해제" : L"☆ 즐겨찾기", 0, ACT_FAV) + S(12);
+    bx += button(cv, bx, y + S(158), g->r.windowed ? L"전체 화면" : L"창 모드", 0, ACT_WINDOWED) + S(12);
+    bx = tx;
+    bx += button(cv, bx, y + S(212), L"표지 바꾸기", 0, ACT_COVER) + S(12);
+    if (!g->builtin)
+        button(cv, bx, y + S(212), U.remove_armed == U.view[sel] ? L"한 번 더 눌러 빼기" : L"목록에서 빼기", 0, ACT_REMOVE);
+}
+
+static void draw_games(ak_canvas *cv)
+{
+    static const WCHAR *const filters[GF_COUNT] = {L"전체  1", L"최근  2", L"즐겨찾기  3"};
+    int i, x = S(53), down = drop(), hy = S(140) + down, hw = S(348), hh = S(262);
+    int cw = S(150), ch = S(178), gap = S(18), sy = hy + hh + S(34), slots = U.count + 1, sel = U.sel[TAB_GAME];
+    int visible = (U.w - S(106) + gap) / (cw + gap), pass;
+    float k = ease();
+    mc_surface d;
+    for (i = 0; i < GF_COUNT; ++i) {
+        int w = text_width(cv, filters[i], S(13), 1) + S(28);
+        d = target(cv);
+        mc_fill_round(&d, x, S(88), w, S(30), S(15), i == U.filter ? ACCENT : WHITE, i == U.filter ? 255 : 26);
+        text(cv, x, S(88), w, S(30), filters[i], S(13), 1, WHITE, DT_CENTER);
+        hit(x, S(88), w, S(30), ACT_FILTER, i);
+        x += w + S(10);
+    }
+    draw_game_hero(cv, S(53), hy, hw, hh);
+
+    if (visible < 1) visible = 1;
+    if (sel < U.top_row) U.top_row = sel;
+    if (sel >= U.top_row + visible) U.top_row = sel - visible + 1;
+    if (U.top_row > slots - visible) U.top_row = slots > visible ? slots - visible : 0;
+    for (pass = 0; pass < 2; ++pass)
+        for (i = U.top_row; i < slots && i <= U.top_row + visible; ++i) {
+            int cx = S(53) + (i - U.top_row) * (cw + gap), y = sy, w = cw, h = ch, grow = 0;
+            const mc_surface *art;
+            if ((i == sel) != (pass == 1)) continue;
+            if (i == sel) grow = (int)((float)S(6) * k);
+            cx -= grow; y -= grow; w += 2 * grow; h += 2 * grow;
+            if (i == U.count) {
+                add_card(cv, cx, y, w, h, i == sel, L"게임 추가");
+                hit(cx, y, w, h, ACT_CARD, i);
+                continue;
+            }
+            art = art_for(U.view[i], S(150), S(178), S(14));
+            if (!art) continue;
+            d = target(cv);
+            if (i == sel) mc_glow(&d, cx, y, w, h, S(12), S(14), 0x5AA8FF, 170);
+            mc_blit_round(&d, art, cx, y, w, h, S(12), i == sel ? 255 : 225);
+            if (i == sel) mc_stroke_round(&d, cx - S(3), y - S(3), w + S(6), h + S(6), S(15), S(3), WHITE, 245);
+            else mc_stroke_round(&d, cx, y, w, h, S(12), 1, WHITE, 36);
+            if (mc_lib.item[U.view[i]].favourite) star(cv, cx + w - S(28), y + S(6));
+            hit(cx, y, w, h, ACT_CARD, i);
         }
 }
 
@@ -653,15 +791,19 @@ void mc_paint(ak_canvas *cv)
                                 {L"Esc", L"나가기", ACT_BACK}};
     static const hint lib[] = {{L"Enter", L"열기", ACT_OPEN}, {L"F", L"즐겨찾기", ACT_FAV}, {L"F5", L"새로 고침", 0},
                                {L"G", L"메뉴", ACT_GUIDE}, {L"Esc", L"홈", ACT_BACK}};
+    static const hint games[] = {{L"Enter", L"플레이", ACT_OPEN}, {L"F", L"즐겨찾기", ACT_FAV}, {L"V", L"창 모드", ACT_WINDOWED},
+                                 {L"A", L"게임 추가", 0}, {L"G", L"메뉴", ACT_GUIDE}, {L"Esc", L"홈", ACT_BACK}};
     U.hits = 0;
     if (U.overlay == OV_PHOTO) { draw_photo(cv); draw_toast(cv); return; }
     if (U.overlay == OV_PLAYER) { draw_player(cv); draw_toast(cv); return; }
     draw_backdrop(cv, mc_current());
     draw_top(cv);
-    if (!U.count) draw_empty(cv);
+    if (U.tab == TAB_GAME) draw_games(cv);
+    else if (!U.count) draw_empty(cv);
     else if (U.tab == TAB_HOME) draw_shelf(cv);
     else draw_grid(cv);
     if (U.tab == TAB_HOME) draw_hints(cv, home, 4);
+    else if (U.tab == TAB_GAME) draw_hints(cv, games, 6);
     else draw_hints(cv, lib, 5);
     draw_capsule(cv);
     draw_toast(cv);

@@ -39,9 +39,11 @@ static void notice(const WCHAR *message)
 
 /* ---------------------------------------------------------------- the views */
 
+int mc_slots(void) { return U.count + (U.tab == TAB_GAME); }
+
 int mc_current(void)
 {
-    return U.count ? U.view[U.sel[U.tab]] : -1;
+    return U.sel[U.tab] < U.count ? U.view[U.sel[U.tab]] : -1;
 }
 
 static int newer(int a, int b) { return mc_lib.item[a].used > mc_lib.item[b].used; }
@@ -88,10 +90,19 @@ static void build_view(void)
         home_some(MC_MUSIC, 4);
         home_some(MC_GAME, 4);
         home_some(MC_APP, 6);
+    } else if (U.tab == TAB_GAME) {
+        int j;
+        for (i = 0; i < mc_lib.count; ++i) {
+            if (mc_lib.item[i].kind != MC_GAME || (U.filter == GF_FAVOURITE && !mc_lib.item[i].favourite) ||
+                (U.filter == GF_RECENT && !mc_lib.item[i].used))
+                continue;
+            for (j = U.count++; U.filter == GF_RECENT && j > 0 && newer(i, U.view[j - 1]); --j) U.view[j] = U.view[j - 1];
+            U.view[j] = i;
+        }
     } else
         for (i = 0; i < mc_lib.count; ++i)
             if (mc_lib.item[i].kind == kind_of[U.tab]) U.view[U.count++] = i;
-    if (U.sel[U.tab] >= U.count) U.sel[U.tab] = U.count ? U.count - 1 : 0;
+    if (U.sel[U.tab] >= mc_slots()) U.sel[U.tab] = mc_slots() ? mc_slots() - 1 : 0;
     U.anim_from = U.sel[U.tab];
 }
 
@@ -106,10 +117,11 @@ static void refresh_view(void)
 
 static void select_index(int index)
 {
-    if (!U.count) return;
+    if (!mc_slots()) return;
     if (index < 0) index = 0;
-    if (index >= U.count) index = U.count - 1;
+    if (index >= mc_slots()) index = mc_slots() - 1;
     if (index == U.sel[U.tab]) return;
+    U.remove_armed = -1;
     U.anim_from = U.sel[U.tab];
     U.sel[U.tab] = index;
     U.anim_start = GetTickCount();
@@ -130,6 +142,7 @@ static void rescan(void)
     int i;
     if (U.player_item >= 0) ak_copy(playing, MAX_PATH, mc_lib.item[U.player_item].path);
     mc_ui_drop_caches();
+    U.remove_armed = -1;
     mc_library_scan();
     U.player_item = -1;
     U.photo_item = -1;
@@ -200,6 +213,150 @@ static void launch(int index)
     mc_library_touch(index);
 }
 
+/* ---------------------------------------------------------------- games */
+
+#define HK_MENU_WIN 1
+#define HK_MENU_TAB 2
+
+static void menu_keys(int on)
+{
+    if (on) {
+        if (!RegisterHotKey(wnd, HK_MENU_WIN, MOD_WIN | MOD_NOREPEAT, 'G')) printf("MEDIACENTER HOTKEY Win+G taken\n");
+        if (!RegisterHotKey(wnd, HK_MENU_TAB, MOD_SHIFT | MOD_NOREPEAT, VK_TAB)) printf("MEDIACENTER HOTKEY Shift+Tab taken\n");
+    } else {
+        UnregisterHotKey(wnd, HK_MENU_WIN);
+        UnregisterHotKey(wnd, HK_MENU_TAB);
+    }
+}
+
+static void play_game(int index)
+{
+    const mc_item *it = &mc_lib.item[index];
+    const shzg_game *g = mc_game_of(it), *now = mc_game_current();
+    WCHAR message[160] = L"";
+    if (!g) return;
+    if (now) {
+        if (shzg_same(now->r.path, g->r.path) && shzg_same(now->r.args, g->r.args)) mc_game_focus();
+        else {
+            ak_copy(message, 160, now->r.title);
+            ak_cat(message, 160, L" 실행 중입니다. 먼저 끝내 주세요");
+            toast(message);
+        }
+        return;
+    }
+    set_front(0);
+    if (!mc_game_start(index)) {
+        DWORD error = GetLastError();
+        set_front(1);
+        ak_copy(message, 160, it->title);
+        ak_cat(message, 160, L"을(를) 실행할 수 없습니다 (오류 ");
+        ak_cat_u(message, 160, error, 1);
+        ak_cat(message, 160, L")");
+        notice(message);
+        return;
+    }
+    menu_keys(1);
+    ak_copy(message, 160, it->title);
+    ak_cat(message, 160, L" 여는 중");
+    toast(message);
+    printf("MEDIACENTER GAME start\n");
+}
+
+static void game_ended(void)
+{
+    mc_overlay_close(0);
+    menu_keys(0);
+    if (IsIconic(wnd)) ShowWindow(wnd, SW_RESTORE);
+    SetForegroundWindow(wnd);
+    set_front(GetForegroundWindow() == wnd);
+    build_view();
+    redraw();
+    printf("MEDIACENTER GAME end\n");
+}
+
+/* bring the item back under the selection after the library was read again */
+static void select_path(const WCHAR *path)
+{
+    int i;
+    for (i = 0; i < U.count; ++i)
+        if (!lstrcmpiW(mc_lib.item[U.view[i]].path, path)) U.sel[U.tab] = U.anim_from = i;
+}
+
+/* a file dialog, with us out of the way while it is open */
+static int pick(const WCHAR *title, const WCHAR *exts, WCHAR *path)
+{
+    int ok;
+    set_front(0);
+    path[0] = 0;
+    ok = ak_pick_file(wnd, title, exts, 0, NULL, path, MAX_PATH);
+    SetForegroundWindow(wnd);
+    set_front(1);
+    return ok;
+}
+
+static void add_game(void)
+{
+    WCHAR path[MAX_PATH];
+    if (!pick(L"게임 프로그램 고르기", L";.exe;", path)) return;
+    if (!shzg_add(path)) { toast(L"게임으로 추가할 수 없습니다"); return; }
+    U.filter = GF_ALL;
+    rescan();
+    select_path(path);
+    toast(L"게임을 추가했습니다");
+}
+
+static shzg_game *selected_game(void)
+{
+    int index = mc_current();
+    return U.tab == TAB_GAME && index >= 0 ? mc_game_of(&mc_lib.item[index]) : NULL;
+}
+
+static void change_cover(void)
+{
+    shzg_game *g = selected_game();
+    WCHAR path[MAX_PATH], game[MAX_PATH];
+    if (!g) return;
+    ak_copy(game, MAX_PATH, g->r.path);
+    if (!pick(L"표지로 쓸 그림 고르기", AK_IMAGE_EXTS, path)) return;
+    ak_copy(g->r.cover, SHZG_PATH, path);
+    if (!shzg_save(g)) { toast(L"저장하지 못했습니다"); return; }
+    rescan();
+    select_path(game);
+}
+
+static void toggle_window_mode(void)
+{
+    shzg_game *g = selected_game();
+    if (!g) return;
+    g->r.windowed = !g->r.windowed;
+    if (!shzg_save(g)) toast(L"저장하지 못했습니다");
+    else toast(g->r.windowed ? L"다음부터 창으로 실행합니다" : L"다음부터 전체 화면으로 실행합니다");
+}
+
+static void remove_game(void)
+{
+    shzg_game *g = selected_game();
+    if (!g) return;
+    if (g->builtin) { toast(L"기본 게임은 목록에서 뺄 수 없습니다"); return; }
+    if (U.remove_armed != mc_current()) {
+        U.remove_armed = mc_current();
+        toast(L"한 번 더 누르면 목록에서 뺍니다. 게임 파일은 지우지 않습니다");
+        return;
+    }
+    if (!shzg_remove(g)) { toast(L"저장하지 못했습니다"); return; }
+    rescan();
+    toast(L"목록에서 뺐습니다");
+}
+
+static void set_filter(int filter)
+{
+    U.filter = filter;
+    U.sel[TAB_GAME] = U.top_row = 0;
+    U.remove_armed = -1;
+    build_view();
+    redraw();
+}
+
 static void open_item(int index)
 {
     if (index < 0) return;
@@ -217,11 +374,20 @@ static void open_item(int index)
     case MC_VIDEO:
         notice(L"동영상 디코더가 아직 없어 재생할 수 없습니다");
         break;
+    case MC_GAME:
+        play_game(index);
+        break;
     default:
         launch(index);
         break;
     }
     redraw();
+}
+
+static void open_selected(void)
+{
+    if (U.tab == TAB_GAME && U.sel[U.tab] >= U.count) add_game();
+    else open_item(mc_current());
 }
 
 static void toggle_favourite(void)
@@ -231,7 +397,13 @@ static void toggle_favourite(void)
     if (index < 0) return;
     it = &mc_lib.item[index];
     it->favourite = !it->favourite;
-    mc_library_save();
+    if (it->kind == MC_GAME) {
+        shzg_game *g = mc_game_of(it);
+        if (!g) return;
+        g->r.favourite = it->favourite;
+        shzg_save(g);
+    } else
+        mc_library_save();
     toast(it->favourite ? L"즐겨찾기에 추가했습니다" : L"즐겨찾기에서 뺐습니다");
 }
 
@@ -387,17 +559,25 @@ static void key(WPARAM k)
         }
         return;
     }
-    cols = U.tab == TAB_HOME ? 1 : mc_columns();
+    cols = U.tab == TAB_HOME || U.tab == TAB_GAME ? 1 : mc_columns();
     switch (k) {
     case VK_LEFT: select_index(U.sel[U.tab] - 1); break;
     case VK_RIGHT: select_index(U.sel[U.tab] + 1); break;
-    case VK_UP: if (U.tab != TAB_HOME) select_index(U.sel[U.tab] - cols); break;
-    case VK_DOWN: if (U.tab != TAB_HOME) select_index(U.sel[U.tab] + cols); break;
+    case VK_UP: if (U.tab != TAB_HOME && U.tab != TAB_GAME) select_index(U.sel[U.tab] - cols); break;
+    case VK_DOWN: if (U.tab != TAB_HOME && U.tab != TAB_GAME) select_index(U.sel[U.tab] + cols); break;
     case 'Q': case VK_PRIOR: set_tab(U.tab - 1); break;
     case 'E': case VK_NEXT: set_tab(U.tab + 1); break;
     case VK_TAB: set_tab(U.tab + (GetKeyState(VK_SHIFT) < 0 ? -1 : 1)); break;
-    case VK_RETURN: case VK_SPACE: open_item(mc_current()); break;
-    case 'F': toggle_favourite(); if (U.tab == TAB_HOME) { refresh_view(); redraw(); } break;
+    case VK_RETURN: case VK_SPACE: open_selected(); break;
+    case 'F':
+        toggle_favourite();
+        if (U.tab == TAB_HOME || (U.tab == TAB_GAME && U.filter == GF_FAVOURITE)) { refresh_view(); redraw(); }
+        break;
+    case 'A': case VK_INSERT: if (U.tab == TAB_GAME) add_game(); break;
+    case 'V': toggle_window_mode(); break;
+    case 'C': change_cover(); break;
+    case VK_DELETE: remove_game(); break;
+    case '1': case '2': case '3': if (U.tab == TAB_GAME) set_filter((int)k - '1'); break;
     case 'G': case VK_HOME: case VK_APPS: open_guide(GR_VOLUME); break;
     case 'P': if (mc_player_state() != MC_PLAY_STOPPED) { mc_player_toggle(); redraw(); } break;
     case VK_F5: rescan(); toast(L"목록을 새로 읽었습니다"); break;
@@ -423,9 +603,13 @@ static void click(int x, int y)
     switch (h->action) {
     case ACT_TAB: U.overlay = OV_NONE; set_tab(h->arg); break;
     case ACT_CARD:
-        if (h->arg == U.sel[U.tab]) open_item(mc_current());
+        if (h->arg == U.sel[U.tab]) open_selected();
         else select_index(h->arg);
         break;
+    case ACT_FILTER: set_filter(h->arg); break;
+    case ACT_WINDOWED: toggle_window_mode(); redraw(); break;
+    case ACT_COVER: change_cover(); break;
+    case ACT_REMOVE: remove_game(); redraw(); break;
     case ACT_GUIDE_ROW:
         if (U.guide_row != h->arg) U.guide_confirm = 0;
         U.guide_row = h->arg;
@@ -444,7 +628,7 @@ static void click(int x, int y)
         mc_player_seek((int)((int64_t)(x - h->r.left) * len / width / 1000) - (int)(pos / 1000));
         break;
     }
-    case ACT_OPEN: open_item(mc_current()); break;
+    case ACT_OPEN: open_selected(); break;
     case ACT_FAV: toggle_favourite(); if (U.tab == TAB_HOME && U.overlay == OV_NONE) refresh_view(); redraw(); break;
     case ACT_GUIDE: open_guide(h->arg); break;
     case ACT_BACK: back(); break;
@@ -477,12 +661,14 @@ static void tick(void)
         set_front(GetForegroundWindow() == wnd);
         redraw();
     }
+    if (mc_game_poll()) game_ended();
     /* the menu bar and dock re-raise themselves when the window list changes; stay over them while in front */
     if (GetForegroundWindow() == wnd) set_front(1);
     if (U.overlay == OV_PHOTO && U.slideshow && (LONG)(now - U.slide_due) >= 0) photo_step(1);
     if (mc_painting_needs_frames()) { redraw(); set_timer(15); return; }
     /* idle: decode one cover, nearest to the selection first */
     for (i = 0; i < 24 && i < U.count && !busy; ++i) {
+        /* the selection can sit on the "add a game" card, one past the items */
         int at = U.sel[U.tab] + ((i & 1) ? (i + 1) / 2 : -(i / 2));
         if (at >= 0 && at < U.count && mc_library_load_cover(U.view[at])) busy = 1;
     }
@@ -548,7 +734,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             U.guide_row = h->arg;
             U.guide_confirm = 0;
             redraw();
-        } else if (h->action == ACT_CARD && U.tab != TAB_HOME)
+        } else if (h->action == ACT_CARD && U.tab != TAB_HOME && U.tab != TAB_GAME)
             select_index(h->arg);                    /* the shelf moves under the pointer, so only the grid follows it */
         return 0;
     }
@@ -569,16 +755,24 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         int step = (short)HIWORD(wp) > 0 ? -1 : 1;
         if (U.overlay == OV_GUIDE && U.guide_row == GR_VOLUME) change_volume(-step * 5);
         else if (U.overlay == OV_PHOTO) photo_step(step);
-        else if (U.overlay == OV_NONE) select_index(U.sel[U.tab] + step * (U.tab == TAB_HOME ? 1 : mc_columns()));
+        else if (U.overlay == OV_NONE)
+            select_index(U.sel[U.tab] + step * (U.tab == TAB_HOME || U.tab == TAB_GAME ? 1 : mc_columns()));
         return 0;
     }
     case WM_TIMER: tick(); return 0;
+    case WM_HOTKEY:
+        if (mc_overlay_visible()) mc_overlay_close(1);
+        else mc_overlay_open();
+        return 0;
     case WM_ACTIVATE:
         set_front(LOWORD(wp) != WA_INACTIVE);
         redraw();
         break;
     case MC_WM_TRACK_DONE: track_done((int)wp, (int)lp); return 0;
     case WM_DESTROY:
+        mc_overlay_close(0);
+        menu_keys(0);
+        mc_game_abandon();
         mc_library_save();
         mc_player_stop();
         if (child) CloseHandle(child);
@@ -606,7 +800,7 @@ int main(void)
     wc.lpszClassName = L"ShzMediaCenter";
     wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
     if (!RegisterClassExW(&wc)) return 1;
-    U.player_item = U.photo_item = -1;
+    U.player_item = U.photo_item = U.remove_armed = -1;
     U.w = sw;
     U.h = sh;
     U.scale = 100;

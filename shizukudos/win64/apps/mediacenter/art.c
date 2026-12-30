@@ -424,7 +424,12 @@ void mc_art_render(const mc_item *it, mc_surface *dst, int title_px)
         stroke_path(&scratch, 1.5f, 0xFFFFFF, 0.45f);
         plutovg_canvas_arc(scratch.vg, cx, cy, s * 0.20f, 3.45f, 4.75f, 0);
         stroke_path(&scratch, s * 0.014f + 1.0f, 0xFFFFFF, 0.55f);
-        if (!desktop_icon(it->icon, &scratch, (int)cx, (int)cy, (int)(s * 0.34f)))
+        if (it->cover_state == 2) {
+            mc_surface out = {scratch.px, w, h};
+            int side = (int)(s * 0.34f);
+            GdiFlush();
+            mc_scale_image(&it->cover, &out, (int)cx - side / 2, (int)cy - side / 2, side, side);
+        } else if (!desktop_icon(it->icon, &scratch, (int)cx, (int)cy, (int)(s * 0.34f)))
             glyph(&scratch, it->glyph, cx, cy, s * 0.26f, it->tone);
     }
     /* title on a soft scrim */
