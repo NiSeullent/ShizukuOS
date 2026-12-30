@@ -27,9 +27,7 @@ use macrust_ui::text::Weight;
 use macrust_ui::theme::Theme;
 use macrust_ui::tiny_skia::{Pixmap, PixmapPaint, Transform};
 use macrust_ui::{Ctx, Key, Mods};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, SYSTEMTIME, WPARAM};
-use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
-use windows_sys::Win32::System::Time::SystemTimeToFileTime;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_APPS, VK_F10};
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos,
@@ -300,29 +298,13 @@ fn sidebar() -> (Vec<Section>, Vec<(String, String)>) {
     )
 }
 
+/// Now and the zone offset in seconds, as Settings' time zone has them.
 fn clock() -> (Civil, i64) {
-    // SAFETY: plain out-parameters.
-    unsafe {
-        let mut local: SYSTEMTIME = std::mem::zeroed();
-        let mut utc: SYSTEMTIME = std::mem::zeroed();
-        GetLocalTime(&mut local);
-        GetSystemTime(&mut utc);
-        let ticks = |t: &SYSTEMTIME| {
-            let mut f = std::mem::zeroed();
-            SystemTimeToFileTime(t, &mut f);
-            let f: windows_sys::Win32::Foundation::FILETIME = f;
-            ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as i64
-        };
-        let offset = ((ticks(&local) - ticks(&utc)) / 10_000_000 + 30).div_euclid(60) * 60;
-        let now = Civil {
-            year: local.wYear as i32,
-            month: local.wMonth as u32,
-            day: local.wDay as u32,
-            hour: local.wHour as u32,
-            minute: local.wMinute as u32,
-        };
-        (now, offset)
-    }
+    let text = std::fs::read_to_string(sys::settings_path()).unwrap_or_default();
+    let zone = crate::clock::zone(macrust_ui::settings::Values::parse(&text).get("timezone"));
+    let t = crate::clock::now(zone);
+    let now = Civil { year: t.year as i32, month: t.month, day: t.day, hour: t.hour, minute: t.minute };
+    (now, i64::from(zone) * 60)
 }
 
 fn stamp(path: &str) -> Option<Stamp> {
@@ -1626,7 +1608,8 @@ fn read_settings(b: &mut Browser) -> bool {
     b.list.show_hidden = v.on("files_show_hidden");
     b.show_pathbar = v.get("files_show_pathbar") != "false";
     b.show_preview = v.on("files_show_preview");
-    v.get("appearance") == "dark"
+    let hour = crate::clock::now(crate::clock::zone(v.get("timezone"))).hour;
+    crate::clock::is_dark(v.get("appearance"), hour)
 }
 
 impl App for Files {

@@ -1,11 +1,9 @@
 //! What Files and Settings ask the machine, and the few things they set.
 
 use std::mem::{size_of, zeroed};
-use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 
-use macrust_ui::settings::{Account, Adapter};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetAdaptersInfo, GetNetworkParams, IP_ADAPTER_INDEX_MAP, IP_ADAPTER_INFO, IP_ADDR_STRING, IpRenewAddress,
 };
@@ -15,10 +13,12 @@ use windows_sys::Win32::System::SystemInformation::{
     GetNativeSystemInfo, GlobalMemoryStatusEx, MEMORYSTATUSEX, OSVERSIONINFOW, SYSTEM_INFO,
 };
 use windows_sys::Win32::System::WindowsProgramming::{DRIVE_CDROM, DRIVE_RAMDISK, DRIVE_REMOVABLE, GetComputerNameW, GetUserNameW};
-use windows_sys::Win32::UI::Shell::{FOLDERID_RoamingAppData, SHGetKnownFolderPath};
-use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, RegisterWindowMessageW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, HWND_BROADCAST, PostMessageW, RegisterWindowMessageW, SM_CXSCREEN, SM_CYSCREEN,
+};
 
-use super::{CoTaskMemFree, wide};
+use super::wide;
+pub use crate::machine::{Account, Adapter, Volume, settings_path};
 
 fn from_wide(buf: &[u16]) -> String {
     let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
@@ -31,31 +31,6 @@ fn ansi<T>(field: &T) -> String {
     let bytes = unsafe { std::slice::from_raw_parts((field as *const T).cast::<u8>(), size_of::<T>()) };
     let n = bytes.iter().position(|&c| c == 0).unwrap_or(bytes.len());
     String::from_utf8_lossy(&bytes[..n]).trim().to_string()
-}
-
-/// %APPDATA%\macRust, the folder the shell keeps settings.txt in.
-pub fn data_dir() -> PathBuf {
-    let mut path = null_mut();
-    // SAFETY: the returned string is freed with CoTaskMemFree.
-    let base = unsafe {
-        let hr = SHGetKnownFolderPath(&FOLDERID_RoamingAppData, 0, null_mut(), &mut path);
-        let found = (hr >= 0 && !path.is_null()).then(|| {
-            let mut n = 0;
-            while *path.add(n) != 0 {
-                n += 1;
-            }
-            PathBuf::from(String::from_utf16_lossy(std::slice::from_raw_parts(path, n)))
-        });
-        CoTaskMemFree(path.cast());
-        found
-    };
-    let dir = base.unwrap_or_else(std::env::temp_dir).join("macRust");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
-}
-
-pub fn settings_path() -> PathBuf {
-    data_dir().join("settings.txt")
 }
 
 /// The "settings.txt changed" message, the same number in every process.
@@ -166,35 +141,6 @@ pub fn account() -> Option<Account> {
     }
     let user = user_name();
     (!user.is_empty()).then_some(Account { user, admin: reply.roles & ROLE_ADMIN != 0, count: reply.accounts })
-}
-
-pub struct Volume {
-    pub letter: char,
-    pub label: String,
-    pub file_system: String,
-    pub ram: bool,
-    pub removable: bool,
-    pub total: u64,
-    pub free: u64,
-}
-
-impl Volume {
-    pub fn root(&self) -> String {
-        format!("{}:\\", self.letter)
-    }
-
-    /// What the drive is called in the sidebar.
-    pub fn title(&self) -> String {
-        let fallback = if self.ram {
-            "시스템"
-        } else if self.removable {
-            "이동식 디스크"
-        } else {
-            "로컬 디스크"
-        };
-        let name = if self.label.is_empty() { fallback } else { &self.label };
-        format!("{name} ({}:)", self.letter)
-    }
 }
 
 /// Every drive letter that answers; optical and empty drives do not.
@@ -392,4 +338,9 @@ pub fn about() -> Vec<(String, String)> {
         }
     }
     rows
+}
+
+pub fn screen() -> (i32, i32) {
+    // SAFETY: no arguments that can fail.
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
 }

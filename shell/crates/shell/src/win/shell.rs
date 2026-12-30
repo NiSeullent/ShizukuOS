@@ -287,8 +287,8 @@ impl Shell {
     }
 
     pub fn start(&mut self) {
-        sys::set_appearance(self.settings.dark);
-        shz_apps::sound::restore();
+        self.apply_appearance();
+        shz_apps::restore_settings();
         let registered = self.desktop.show();
         self.load_wallpaper();
         let (w, h) = (self.screen.0 as f32, self.screen.1 as f32);
@@ -319,13 +319,11 @@ impl Shell {
     }
 
     fn welcome(&mut self) {
-        let marker = std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("macRust").join("welcomed"));
-        if marker.as_ref().is_some_and(|m| m.exists()) {
+        let marker = shz_apps::data_dir().join("welcomed");
+        if marker.exists() {
             return;
         }
-        if let Some(m) = &marker {
-            let _ = std::fs::write(m, "1");
-        }
+        let _ = std::fs::write(marker, "1");
         self.notify(
             "ShizukuOS",
             "ShizukuOS에 오신 것을 환영합니다",
@@ -369,7 +367,8 @@ impl Shell {
         self.wallpaper_drawn = self.desktop.set_wallpaper(&pm);
         let vibrancy = Vibrancy::new(&pm);
         self.bar.contrast_with(&vibrancy);
-        self.ctx.vibrancy = Some(Vibrancy::new(&pm));
+        // Without the blurred copy the bar and Dock are drawn solid.
+        self.ctx.vibrancy = self.settings.transparency.then(|| Vibrancy::new(&pm));
         self.vibrancy = Some(vibrancy);
     }
 
@@ -490,10 +489,15 @@ impl Shell {
             Some(w) => self.app_name(&self.app_key(w), Some(w)),
             None => "ShizukuOS".into(),
         };
-        let t = sys::now();
+        let t = sys::now(self.settings.timezone);
+        let time = shz_apps::clock::hours(shz_apps::clock::now(self.settings.timezone), self.settings.clock_24h);
         let status = Status {
             app: self.ctx.text.ellipsize(&app, 13.0 * self.scale, macrust_ui::text::Weight::Bold, 220.0 * self.scale),
-            clock: self.ctx.strings.clock(t.weekday, t.day, t.month, t.hour, t.minute),
+            clock: if self.settings.clock_date {
+                self.ctx.strings.clock_with(t.weekday, t.day, t.month, &time)
+            } else {
+                time
+            },
             focus: self.do_not_disturb,
             ..Status::default()
         };
@@ -792,12 +796,12 @@ impl Shell {
             T_MAGNIFY => {
                 self.settings.magnification = !self.settings.magnification;
                 self.dock.cfg.magnify = self.settings.magnification;
-                settings::save(&self.settings);
+                settings::save("magnification", &self.settings.magnification.to_string());
                 self.dock_s.dirty = true;
             }
             T_AUTOHIDE => {
                 self.settings.autohide = !self.settings.autohide;
-                settings::save(&self.settings);
+                settings::save("dock_autohide", &self.settings.autohide.to_string());
                 self.set_dock_hidden(self.settings.autohide);
                 self.apply_work_area();
             }
@@ -823,19 +827,7 @@ impl Shell {
     }
 
     fn save_wallpaper_choice(&self) {
-        // Kept in the file the Settings app reads, beside its other keys.
-        let Some(base) = std::env::var_os("APPDATA") else { return };
-        let path = std::path::PathBuf::from(base).join("macRust").join("settings.txt");
-        let mut lines: Vec<String> = std::fs::read_to_string(&path)
-            .unwrap_or_default()
-            .lines()
-            .filter(|l| l.split('=').next().map(str::trim) != Some("wallpaper"))
-            .map(str::to_string)
-            .collect();
-        lines.push(format!("wallpaper = {}", self.settings.wallpaper));
-        if let Err(e) = std::fs::write(path, lines.join("\n") + "\n") {
-            sys::log(format!("wallpaper choice not saved: {e}"));
-        }
+        settings::save("wallpaper", &self.settings.wallpaper);
     }
 
     fn redraw(&mut self) {
@@ -846,9 +838,19 @@ impl Shell {
 
     fn set_dark(&mut self, dark: bool) {
         self.settings.dark = dark;
-        settings::save(&self.settings);
-        self.ctx.theme.dark = dark;
-        sys::set_appearance(dark);
+        self.settings.appearance = if dark { "dark" } else { "light" }.into();
+        settings::save("appearance", &self.settings.appearance);
+        self.apply_look();
+    }
+
+    fn apply_appearance(&self) {
+        sys::set_appearance(self.settings.dark, self.settings.transparency, self.settings.animations);
+    }
+
+    /// Redraws everything in the colours and effects of the settings.
+    fn apply_look(&mut self) {
+        self.ctx.theme.dark = self.settings.dark;
+        self.apply_appearance();
         self.load_wallpaper();
         self.redraw();
     }
@@ -858,14 +860,15 @@ impl Shell {
         if new == self.settings {
             return;
         }
-        let look = new.dark != self.settings.dark || new.wallpaper != self.settings.wallpaper;
+        let look = new.dark != self.settings.dark
+            || new.wallpaper != self.settings.wallpaper
+            || new.transparency != self.settings.transparency
+            || new.animations != self.settings.animations;
         let autohide = new.autohide != self.settings.autohide;
         self.dock.cfg = DockConfig { icon: new.icon_size, magnified: new.magnified_size, magnify: new.magnification };
         self.settings = new;
         if look {
-            self.ctx.theme.dark = self.settings.dark;
-            sys::set_appearance(self.settings.dark);
-            self.load_wallpaper();
+            self.apply_look();
         }
         if autohide {
             self.set_dock_hidden(self.settings.autohide);
@@ -873,6 +876,7 @@ impl Shell {
         self.dock.set_screen(self.screen.0 as f32, self.screen.1 as f32, self.scale);
         self.apply_work_area();
         self.redraw();
+        self.refresh(false);
     }
 
     fn set_dock_hidden(&mut self, hidden: bool) {
@@ -958,7 +962,7 @@ impl Shell {
     }
 
     fn today(&self) -> Today {
-        let t = sys::now();
+        let t = sys::now(self.settings.timezone);
         Today { year: t.year, month: t.month, day: t.day, weekday: t.weekday }
     }
 
@@ -1022,7 +1026,7 @@ impl Shell {
         };
         let dir = if sys::exists("E:\\SHZ") { "E:\\SHZ\\Pictures" } else { "C:\\SHZ\\Pictures" };
         let _ = std::fs::create_dir_all(dir);
-        let t = sys::now();
+        let t = sys::now(self.settings.timezone);
         let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() % 60).unwrap_or(0);
         let path = format!(
             "{dir}\\screenshot-{}{:02}{:02}-{:02}{:02}{:02}.png",
@@ -1170,6 +1174,11 @@ impl Shell {
     fn timer(&mut self, id: usize) {
         match id {
             TIMER_STATUS => {
+                // "auto" turns at seven in the morning and in the evening.
+                if self.settings.dark_now() != self.settings.dark {
+                    self.settings.dark = self.settings.dark_now();
+                    self.apply_look();
+                }
                 self.refresh(false);
                 if self.center.is_some() {
                     self.center_s.dirty = true;
