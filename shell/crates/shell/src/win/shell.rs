@@ -20,7 +20,7 @@ use macrust_ui::{Ctx, Key, Mods, WinRect};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, VK_A,
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, SetFocus, VK_A,
     VK_BACK, VK_CONTROL, VK_D, VK_DELETE, VK_DOWN, VK_E, VK_END, VK_ESCAPE, VK_HOME, VK_I, VK_LEFT, VK_LWIN, VK_MENU, VK_N,
     VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP,
 };
@@ -914,6 +914,10 @@ impl Shell {
     fn focus(&self, h: HWND) {
         unsafe {
             let _ = SetForegroundWindow(h);
+            // Activation alone does not always move keyboard focus here: a
+            // window that is already the queue's active one gets no
+            // WM_ACTIVATE, so typing into the launcher would go nowhere.
+            let _ = SetFocus(Some(h));
             SetTimer(Some(self.bar_s.hwnd), TIMER_CARET, 265, None);
         }
     }
