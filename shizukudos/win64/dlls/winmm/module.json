@@ -6,5 +6,8 @@
     "wavxp.c",
     "winmm.c"
   ],
-  "description": "Multimedia Audio API"
+  "description": "Multimedia Audio API",
+  "extra_sources": [
+    "shizukudos/win64/audio/shza_client.c"
+  ]
 }

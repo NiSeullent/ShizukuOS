@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Run a sound test in the standalone Kernel64 guest and measure what the emulated sound card actually played.
+
+QEMU's wav audio backend writes the device output to a file; the guest test reports through the serial console and this
+runner then checks levels, frequencies, lengths and dropouts in that file. Needs numpy, mtools, and a finished
+kbuild.py + win64/build.py. Evidence grade: GUEST_RUN (QEMU), never hardware.
+
+  python3 shizukudos/tests/run_k64_audio.py [--card ac97|hda] [--test mix]
+"""
+import argparse
+import json
+import socket
+import subprocess
+import sys
+import time
+import wave
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import shzlib  # noqa: E402
+from shzlib import BUILD  # noqa: E402
+
+CARDS = {"ac97": ["-device", "AC97,audiodev=snd0"],
+         "hda": ["-device", "intel-hda", "-device", "hda-output,audiodev=snd0"]}
+
+
+def make_disk(path, files):
+    path.unlink(missing_ok=True)
+    with path.open("wb") as f:
+        f.truncate(64 << 20)
+    subprocess.run(["mformat", "-i", str(path), "-F", "::"], check=True)
+    for name, data in files.items():
+        tmp = path.parent / name
+        tmp.write_bytes(data)
+        subprocess.run(["mcopy", "-i", str(path), str(tmp), "::" + name], check=True)
+
+
+def run_guest(out, image, card, timeout, extra=()):
+    k64 = BUILD / "kernel64s"
+    control = f"image={image}\r\ntimeout={timeout}\r\n".encode()
+    disk, wav, serial, qmp = out / "d.img", out / "played.wav", out / "serial.log", out / "qmp.sock"
+    make_disk(disk, {"K64RUN.TXT": control})
+    for p in (wav, serial, qmp):
+        p.unlink(missing_ok=True)
+    cmd = ["qemu-system-x86_64", "-machine", "pc", "-accel", "tcg", "-cpu", "max", "-m", "512", "-nodefaults",
+           "-display", "none", "-no-reboot", "-kernel", str(k64 / "boot.elf"),
+           "-initrd", f"{k64 / 'KERNEL64S.BIN'},{BUILD / 'win64' / 'WIN64.IMG'}", "-serial", f"file:{serial}",
+           "-append", "shz.noapps shz.autorun=D:\\K64RUN.TXT", "-qmp", f"unix:{qmp},server=on,wait=off",
+           "-audiodev", f"wav,id=snd0,path={wav},out.frequency=48000,out.channels=2,out.format=s16", *CARDS[card],
+           "-device", "ich9-ahci,id=ahci", "-drive", f"file={disk},if=none,id=d,format=raw",
+           "-device", "ide-hd,drive=d,bus=ahci.0", *extra]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    deadline = time.time() + timeout + 120
+    text = ""
+    while time.time() < deadline and proc.poll() is None:
+        text = serial.read_text(errors="replace") if serial.exists() else ""
+        if "K64 autorun: result" in text:
+            time.sleep(1.0)
+            break
+        time.sleep(0.5)
+    if proc.poll() is None:                                     # a clean quit lets the wav header be written
+        try:
+            s = socket.socket(socket.AF_UNIX)
+            s.connect(str(qmp))
+            s.recv(4096)
+            s.sendall(b'{"execute":"qmp_capabilities"}\n')
+            s.recv(4096)
+            s.sendall(b'{"execute":"quit"}\n')
+            proc.wait(timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            proc.kill()
+            proc.wait()
+    text = serial.read_text(errors="replace") if serial.exists() else ""
+    return text, wav
+
+
+def read_wav(path):
+    with wave.open(str(path)) as w:
+        assert w.getframerate() == 48000 and w.getnchannels() == 2 and w.getsampwidth() == 2
+        data = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
+    return data.reshape(-1, 2).astype(np.float64) / 32768.0
+
+
+def parts(x, gap=0.2):
+    """Stretches of sound separated by at least `gap` seconds of silence: (start, end) in frames."""
+    loud = np.flatnonzero(np.abs(x).max(axis=1) > 0.003)
+    if not loud.size:
+        return []
+    cut = np.flatnonzero(np.diff(loud) > gap * 48000)
+    starts = np.concatenate(([loud[0]], loud[cut + 1]))
+    ends = np.concatenate((loud[cut], [loud[-1]]))
+    return [(int(a), int(b) + 1) for a, b in zip(starts, ends)]
+
+
+def amplitude(x, hz):
+    """Amplitude of the `hz` component (Hann window, so neighbouring tones do not leak in)."""
+    w = np.hanning(len(x))
+    t = np.arange(len(x)) / 48000.0
+    return float(2 * abs(np.sum(x * w * np.exp(-2j * np.pi * hz * t))) / w.sum())
+
+
+def longest_silence(x):
+    quiet = np.abs(x).max(axis=1) < 0.001
+    best = run = 0
+    for q in quiet:
+        run = run + 1 if q else 0
+        best = max(best, run)
+    return best / 48.0                                          # ms
+
+
+def check(results, name, ok, detail):
+    results.append({"name": name, "ok": bool(ok), "detail": detail})
+    print(f"{'PASS' if ok else 'FAIL'}: {name}  [{detail}]")
+
+
+def analyse_mix(x, results):
+    seg = parts(x)
+    check(results, "three separate parts were played", len(seg) == 3, f"{[(round(a / 48000, 2), round(b / 48000, 2)) for a, b in seg]}")
+    if len(seg) != 3:
+        return
+    (a0, a1), (b0, b1), (c0, c1) = seg
+    mid = x[a0 + 9600:a1 - 9600]
+    l440, r440 = amplitude(mid[:, 0], 440), amplitude(mid[:, 1], 440)
+    l1k, r1k = amplitude(mid[:, 0], 1000), amplitude(mid[:, 1], 1000)
+    gain = l440 / 0.3                                            # the card's own output level
+    check(results, "A: both processes are in the mix", l440 > 0.1 and l1k > 0.05, f"440 L {l440:.3f}, 1000 L {l1k:.3f}")
+    check(results, "A: 440 Hz stays on the left", r440 < l440 / 100, f"R {r440:.5f}")
+    check(results, "A: the mono stream is on both sides at the right level",
+          abs(r1k - l1k) < 0.005 and abs(l1k / gain - 0.2) < 0.01, f"{l1k / gain:.3f} {r1k / gain:.3f} (card gain {gain:.3f})")
+    check(results, "A: length about 2 s", 1.95 < (a1 - a0) / 48000 < 2.6, f"{(a1 - a0) / 48000:.3f} s")
+    check(results, "A: no dropouts", longest_silence(mid) < 2.0, f"longest silent run {longest_silence(mid):.2f} ms")
+    spec = np.abs(np.fft.rfft(mid[:, 0] * np.hanning(len(mid))))
+    f = np.fft.rfftfreq(len(mid), 1 / 48000)
+    other = spec.copy()
+    for hz in (440, 1000):
+        other[(f > hz - 25) & (f < hz + 25)] = 0
+    check(results, "A: nothing else above -55 dB", other.max() < spec.max() * 10 ** (-55 / 20),
+          f"{20 * np.log10(other.max() / spec.max() + 1e-12):.1f} dB at {f[other.argmax()]:.0f} Hz")
+    mid = x[b0 + 4800:b1 - 4800]
+    a3k = amplitude(mid[:, 0], 3000)
+    check(results, "B: float 96 kHz at half volume", abs(a3k / gain - 0.2) < 0.01, f"{a3k / gain:.3f} of 0.200 expected")
+    check(results, "B: length about 1 s", 0.95 < (b1 - b0) / 48000 < 1.3, f"{(b1 - b0) / 48000:.3f} s")
+    check(results, "B: no dropouts", longest_silence(mid) < 1.0, f"{longest_silence(mid):.2f} ms")
+    mid = x[c0 + 4800:c1 - 4800]
+    cl, cr = amplitude(mid[:, 0], 600), amplitude(mid[:, 1], 600)
+    check(results, "C: the 5.1 centre reaches both speakers", abs(cl / gain - 0.212) < 0.01 and abs(cr - cl) < 0.005,
+          f"{cl / gain:.3f} {cr / gain:.3f} of 0.212 expected")
+
+
+TESTS = {"mix": ("C:\\SHZ\\TESTS\\T_U_MIX.EXE", "t_u_mix", analyse_mix),
+         "api": ("C:\\SHZ\\TESTS\\T_U_AUDIO.EXE", "t_u_audio", None),
+         "winmm": ("C:\\SHZ\\TESTS\\T_U_WINMM2.EXE", "t_u_winmm2", None)}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--card", choices=tuple(CARDS), default="ac97")
+    ap.add_argument("--test", choices=tuple(TESTS), default="mix")
+    ap.add_argument("--timeout", type=int, default=120)
+    ap.add_argument("--out", default=str(BUILD / "kernel64s" / "audio"))
+    args = ap.parse_args()
+    out = Path(args.out) / f"{args.test}-{args.card}"
+    out.mkdir(parents=True, exist_ok=True)
+    image, name, analyse = TESTS[args.test]
+    text, wav = run_guest(out, image, args.card, args.timeout)
+    results = []
+    for line in text.splitlines():
+        if line.startswith(("PASS:", "FAIL:")) or name in line or "K64 autorun: result" in line:
+            print("  guest|", line)
+    check(results, "guest test passed", "result exited exit=0 " in text and "\nFAIL:" not in text and "PASS:" in text,
+          "serial log")
+    check(results, "no kernel panic", "PANIC" not in text, "serial log")
+    if analyse is None:
+        pass
+    elif wav.exists() and wav.stat().st_size > 44:
+        analyse(read_wav(wav), results)
+    else:
+        check(results, "the card played something", False, "no captured audio")
+    failed = sum(not r["ok"] for r in results)
+    shzlib.write_json(out / "result.json", {"card": args.card, "test": args.test, "checks": results, "failed": failed,
+                                           "utc": shzlib.utc_now(), "evidence": "GUEST_RUN"})
+    print(f"{len(results)} checks, {failed} failed ({out})")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
