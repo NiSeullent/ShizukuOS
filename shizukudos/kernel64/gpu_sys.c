@@ -211,8 +211,9 @@ static int32_t sys_res_create(process_t *cur, uint64_t ur)
     if (!slot) st = STATUS_INSUFFICIENT_RESOURCES;
     else if (!(slot->backing = gfx_pages_alloc(bytes))) st = STATUS_NO_MEMORY;
     else {
+        const vg_res_args_t va = { a.target, a.format, a.bind, a.width, a.height, a.depth, a.array_size, 0, 0, 0 };
         slot->id = g_next_res++;
-        st = vg_res3d_create(a.ctx, slot->id, &a, slot->backing, bytes);
+        st = vg_res3d_create(a.ctx, slot->id, &va, slot->backing, bytes);
         if (st) {
             gfx_pages_free(slot->backing, bytes);
             slot->backing = 0;
@@ -280,7 +281,7 @@ static int32_t sys_transfer(process_t *cur, uint64_t ux)
         st = STATUS_ACCESS_VIOLATION;
     else {
         box.x = x.x; box.y = x.y; box.z = x.z; box.w = x.w; box.h = x.h; box.d = x.d;
-        st = vg_transfer3d(x.ctx, x.res, x.direction == SHZ_GPU_TO_HOST, &box, x.level, x.stride, x.layer_stride);
+        st = vg_transfer3d(x.ctx, x.res, x.direction == SHZ_GPU_TO_HOST, &box, x.level, x.stride, x.layer_stride, 0);
         if (!st && x.direction == SHZ_GPU_FROM_HOST && x.data_len && copy_to_user(cur, x.data, r->backing, x.data_len))
             st = STATUS_ACCESS_VIOLATION;
     }

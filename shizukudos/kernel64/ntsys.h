@@ -101,7 +101,8 @@
 #define SYSCALL_LIST_GPU(X) \
     X(NtShzGpuQuery, 0xd0) X(NtShzGpuEdid, 0xd1) X(NtShzGpuCursor, 0xd2) X(NtShzGpuCapset, 0xd3) \
     X(NtShzGpuCtxCreate, 0xd4) X(NtShzGpuCtxDestroy, 0xd5) X(NtShzGpuResourceCreate, 0xd6) \
-    X(NtShzGpuResourceDestroy, 0xd7) X(NtShzGpuSubmit, 0xd8) X(NtShzGpuTransfer, 0xd9)
+    X(NtShzGpuResourceDestroy, 0xd7) X(NtShzGpuSubmit, 0xd8) X(NtShzGpuTransfer, 0xd9) \
+    X(NtShzGpuResourceCreate2, 0x110) X(NtShzGpuTransfer2, 0x111) X(NtShzGpuSubmit2, 0x112) X(NtShzGpuFence, 0x113)
 
 /* Audio service (kernel64/audio.c, ABI abi/shz_audio.h): one multiplexed call, 0xdb-0xdf reserved */
 #define SYSCALL_LIST_AUDIO(X) \
@@ -157,7 +158,7 @@ enum {
     SYSCALL_LIST_IPC_MISC(X)
     SYSCALL_LIST_IPC(X)
 #undef X
-    SYS_MAX = 0x110                 /* every number below goes to sys_extended(); sysext.c rejects unrouted ranges */
+    SYS_MAX = 0x120                 /* every number below goes to sys_extended(); sysext.c rejects unrouted ranges */
 };
 
 /* NTSTATUS values used by the kernel (subset of ntstatus.h; same numeric values). */
