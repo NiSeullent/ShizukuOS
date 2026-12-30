@@ -1,0 +1,308 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * BTHSVC.EXE: the Bluetooth service. Kernel64 starts it when an adapter appears and starts it again if it dies
+ * (kernel64/bthci.c). It owns the protocol stack (bt_*.c), moves HCI packets through NtShzBluetooth and answers
+ * programs on the named pipe of shzbt.h. Radio data is parsed only here, never in the kernel.
+ */
+#include <windows.h>
+#include <bcrypt.h>
+#include <string.h>
+#include "shzcrt.h"
+#include "shzbt.h"
+#include "bt.h"
+#include "../../../abi/shz_bt.h"
+
+extern LONG NTAPI NtShzBluetooth(ULONG op, shz_bt_call *call);
+
+#define SETTINGS_HEADER 8u                  /* 'S' 'H' 'Z' 'S', version 1, enabled, 0, 0 */
+#define HID_MAP 8u
+#define PIPE_THREADS 4
+
+static CRITICAL_SECTION lock;               /* the stack is single threaded */
+static struct bt_stack *stack;
+static int present, enabled = 1, keys_dirty, keys_persist = 1;
+static struct { uint32_t stack_id; int32_t kernel_id; } hid_map[HID_MAP];
+static uint8_t settings[SETTINGS_HEADER + BT_KEYS_MAX];
+
+static LONG kernel_call(ULONG op, shz_bt_call *c)
+{
+    c->size = sizeof *c;
+    c->version = SHZ_BT_ABI_VERSION;
+    return NtShzBluetooth(op, c);
+}
+
+static LONG kernel_data(ULONG op, uint32_t type, int32_t id, const void *data, uint32_t length)
+{
+    shz_bt_call c;
+    memset(&c, 0, sizeof c);
+    c.type = type; c.id = id;
+    c.data = (uint64_t)(uintptr_t)data; c.length = length;
+    return kernel_call(op, &c);
+}
+
+/* ------------------------------------------------------------------------------------------------- stack port ---- */
+
+static int port_send(void *context, uint8_t type, const uint8_t *packet, uint32_t length)
+{
+    (void)context;
+    return kernel_data(SHZ_BT_SEND, type, 0, packet, length) < 0 ? -1 : 0;
+}
+
+static uint64_t port_now(void *context) { (void)context; return GetTickCount64(); }
+
+static void port_random(void *context, uint8_t *out, uint32_t length)
+{
+    (void)context;
+    /* Pairing keys without real randomness would be guessable: stop rather than continue. */
+    if (BCryptGenRandom(0, out, length, BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) ExitProcess(3);
+}
+
+static void port_attach(void *context, uint32_t id, const uint8_t *descriptor, uint32_t length, uint16_t vendor,
+                        uint16_t product)
+{
+    shz_bt_call c;
+    unsigned i;
+    (void)context;
+    for (i = 0; i < HID_MAP && hid_map[i].kernel_id; ++i) {}
+    if (i == HID_MAP) return;
+    memset(&c, 0, sizeof c);
+    c.data = (uint64_t)(uintptr_t)descriptor; c.length = length;
+    c.vendor = vendor; c.product = product;
+    if (kernel_call(SHZ_BT_HID_ATTACH, &c) >= 0 && c.id > 0) {
+        hid_map[i].stack_id = id;
+        hid_map[i].kernel_id = c.id;
+    }
+}
+
+static void port_input(void *context, uint32_t id, const uint8_t *report, uint32_t length)
+{
+    unsigned i;
+    (void)context;
+    for (i = 0; i < HID_MAP; ++i)
+        if (hid_map[i].kernel_id && hid_map[i].stack_id == id) {
+            (void)kernel_data(SHZ_BT_HID_INPUT, 0, hid_map[i].kernel_id, report, length);
+            return;
+        }
+}
+
+static void port_detach(void *context, uint32_t id)
+{
+    unsigned i;
+    (void)context;
+    for (i = 0; i < HID_MAP; ++i)
+        if (hid_map[i].kernel_id && hid_map[i].stack_id == id) {
+            (void)kernel_data(SHZ_BT_HID_DETACH, 0, hid_map[i].kernel_id, 0, 0);
+            hid_map[i].kernel_id = 0;
+        }
+}
+
+static void port_keys(void *context) { (void)context; keys_dirty = 1; }
+static void port_changed(void *context) { (void)context; }
+
+/* -------------------------------------------------------------------------------------------- pairing record ----- */
+
+static void load_settings(void)
+{
+    shz_bt_call c;
+    memset(&c, 0, sizeof c);
+    c.data = (uint64_t)(uintptr_t)settings; c.capacity = sizeof settings;
+    if (kernel_call(SHZ_BT_KEYS_LOAD, &c) < 0 || c.length < SETTINGS_HEADER) return;
+    if (memcmp(settings, "SHZS\1", 5)) return;
+    enabled = settings[5] != 0;
+    if (c.length > SETTINGS_HEADER)
+        (void)bt_keys_import(stack, settings + SETTINGS_HEADER, c.length - SETTINGS_HEADER);
+}
+
+static void save_settings(void)
+{
+    size_t n;
+    memcpy(settings, "SHZS\1", 5);
+    settings[5] = (uint8_t)enabled; settings[6] = settings[7] = 0;
+    n = bt_keys_export(stack, settings + SETTINGS_HEADER, sizeof settings - SETTINGS_HEADER);
+    keys_persist = kernel_data(SHZ_BT_KEYS_SAVE, 0, 0, settings, (uint32_t)(SETTINGS_HEADER + n)) >= 0;
+    keys_dirty = 0;
+    memset(settings, 0, sizeof settings);
+}
+
+/* ------------------------------------------------------------------------------------------------- programs ------ */
+
+static void fill_snapshot(shzbt_snapshot *s, int status)
+{
+    struct bt_adapter_info a;
+    struct bt_device_info d;
+    struct bt_prompt p;
+    uint32_t i;
+    memset(s, 0, sizeof *s);
+    s->size = sizeof *s;
+    s->protocol = SHZBT_PROTOCOL;
+    s->status = status;
+    s->present = (uint32_t)present;
+    s->enabled = (uint32_t)enabled;
+    s->keys_persist = (uint32_t)keys_persist;
+    bt_get_adapter(stack, &a);
+    s->state = present ? a.state : SHZBT_STATE_OFF;
+    memcpy(s->address, a.address, 6);
+    s->scanning = a.scanning;
+    s->discoverable = a.discoverable;
+    s->manufacturer = a.manufacturer;
+    s->hci_version = a.hci_version;
+    s->low_energy = a.le_supported;
+    memcpy(s->name, a.name, SHZBT_NAME - 1);
+    bt_get_prompt(stack, &p);
+    s->prompt = p.kind;
+    s->prompt_number = p.number;
+    s->prompt_serial = p.serial;
+    memcpy(s->prompt_address, p.addr.b, 6);
+    for (i = 0; s->count < SHZBT_DEVICES && bt_get_device(stack, i, &d) == BT_OK; ++i) {
+        shzbt_device *o = &s->device[s->count++];
+        memcpy(o->address, d.addr.b, 6);
+        o->address_type = d.addr.type;
+        o->rssi = d.rssi;
+        o->flags = d.flags;
+        o->class_of_device = d.cod;
+        o->appearance = d.appearance;
+        o->last_error = (int16_t)bt_last_error(stack, &d.addr);
+        memcpy(o->name, d.name, SHZBT_NAME - 1);
+    }
+}
+
+static int perform(const shzbt_request *q)
+{
+    struct bt_addr a;
+    memcpy(a.b, q->address, 6);
+    a.type = q->address_type;
+    if (q->op == SHZBT_OP_SNAPSHOT) return BT_OK;
+    if (q->op == SHZBT_OP_POWER) {
+        enabled = q->arg != 0;
+        keys_dirty = 1;
+        return present ? bt_power(stack, enabled) : BT_OK;
+    }
+    if (!present || !enabled) return BT_E_NOT_READY;
+    switch (q->op) {
+    case SHZBT_OP_SCAN: return bt_scan(stack, q->arg != 0);
+    case SHZBT_OP_DISCOVERABLE: return bt_set_discoverable(stack, q->arg != 0);
+    case SHZBT_OP_PAIR: return bt_pair(stack, &a);
+    case SHZBT_OP_CONNECT: return bt_connect(stack, &a);
+    case SHZBT_OP_DISCONNECT: return bt_disconnect(stack, &a);
+    case SHZBT_OP_FORGET: return bt_forget(stack, &a);
+    case SHZBT_OP_ANSWER: return bt_answer(stack, q->serial, q->arg != 0, q->passkey);
+    default: return BT_E_INVALID;
+    }
+}
+
+static int pipe_exact(HANDLE h, void *buf, DWORD n, int write)
+{
+    uint8_t *p = buf;
+    while (n) {
+        DWORD done = 0;
+        const BOOL ok = write ? WriteFile(h, p, n, &done, 0) : ReadFile(h, p, n, &done, 0);
+        if (!ok || !done) return 0;
+        p += done; n -= done;
+    }
+    return 1;
+}
+
+static DWORD WINAPI pipe_thread(void *unused)
+{
+    static const DWORD buffer = sizeof(shzbt_snapshot) + 64;
+    shzbt_snapshot *reply = shz_malloc(sizeof *reply);
+    (void)unused;
+    if (!reply) return 1;
+    for (;;) {
+        shzbt_request q;
+        HANDLE h = CreateNamedPipeW(SHZBT_PIPE, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                                    PIPE_UNLIMITED_INSTANCES, buffer, buffer, 0, 0);
+        if (h == INVALID_HANDLE_VALUE) { Sleep(1000); continue; }
+        if ((ConnectNamedPipe(h, 0) || GetLastError() == ERROR_PIPE_CONNECTED) &&
+            pipe_exact(h, &q, sizeof q, 0) && q.size == sizeof q && q.protocol == SHZBT_PROTOCOL) {
+            EnterCriticalSection(&lock);
+            {
+                const int status = perform(&q);      /* first, so the snapshot shows its effect */
+                fill_snapshot(reply, status);
+            }
+            LeaveCriticalSection(&lock);
+            if (pipe_exact(h, reply, sizeof *reply, 1)) FlushFileBuffers(h);
+        }
+        DisconnectNamedPipe(h);
+        CloseHandle(h);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------------- the loop ---- */
+
+static void adapter_appeared(void)
+{
+    present = 1;
+    bt_power(stack, 0);                     /* whatever was known about the previous adapter is stale */
+    if (enabled) bt_power(stack, 1);
+}
+
+int main(int argc, char **argv)
+{
+    static uint8_t packet[SHZ_BT_DATA_MAX];
+    struct bt_port port;
+    shz_bt_call open;
+    char name[BT_NAME_MAX];
+    WCHAR wide[32];
+    DWORD chars = 32;
+    int i;
+    (void)argc; (void)argv;
+
+    memset(&open, 0, sizeof open);
+    if (kernel_call(SHZ_BT_OPEN, &open) < 0) return 2;    /* not started by the kernel: nothing to do */
+    InitializeCriticalSection(&lock);
+    stack = shz_calloc(1, bt_stack_size());
+    if (!stack) return 1;
+    if (!GetComputerNameW(wide, &chars) ||
+        WideCharToMultiByte(CP_UTF8, 0, wide, -1, name, sizeof name, 0, 0) <= 0)
+        strcpy(name, "ShizukuOS");
+    memset(&port, 0, sizeof port);
+    port.send = port_send;
+    port.now_ms = port_now;
+    port.random = port_random;
+    port.hid_attach = port_attach;
+    port.hid_input = port_input;
+    port.hid_detach = port_detach;
+    port.keys_changed = port_keys;
+    port.changed = port_changed;
+    bt_init(stack, &port, name);
+    load_settings();
+    for (i = 0; i < PIPE_THREADS; ++i) {
+        HANDLE t = CreateThread(0, 0, pipe_thread, 0, 0, 0);
+        if (t) CloseHandle(t);
+    }
+    if (open.id) {
+        EnterCriticalSection(&lock);
+        adapter_appeared();
+        LeaveCriticalSection(&lock);
+    }
+    for (;;) {
+        shz_bt_call c;
+        unsigned k;
+        memset(&c, 0, sizeof c);
+        c.timeout_ms = 50;
+        c.data = (uint64_t)(uintptr_t)packet; c.capacity = sizeof packet;
+        if (kernel_call(SHZ_BT_WAIT, &c) < 0) return 4;
+        EnterCriticalSection(&lock);
+        switch (c.kind) {
+        case SHZ_BT_EVENT_PACKET:
+            bt_receive(stack, (uint8_t)c.type, packet, c.length);
+            break;
+        case SHZ_BT_EVENT_ADAPTER:
+            adapter_appeared();
+            break;
+        case SHZ_BT_EVENT_ADAPTER_GONE:
+            present = 0;
+            bt_power(stack, 0);
+            break;
+        case SHZ_BT_EVENT_HID_OUTPUT:
+            for (k = 0; k < HID_MAP; ++k)
+                if (hid_map[k].kernel_id == c.id) (void)bt_hid_output(stack, hid_map[k].stack_id, packet, c.length);
+            break;
+        default:
+            break;
+        }
+        bt_tick(stack);
+        if (keys_dirty) save_settings();
+        LeaveCriticalSection(&lock);
+    }
+}

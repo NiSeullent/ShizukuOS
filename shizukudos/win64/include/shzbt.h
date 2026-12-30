@@ -1,0 +1,93 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * ShizukuOS Bluetooth for programs: the pipe protocol between BTHSVC.EXE and its clients, and the two calls
+ * bluetoothapis.dll exports on top of the Windows API so that a settings page can do everything: a snapshot of the
+ * radio, the devices and the question waiting for an answer, and one control call.
+ *
+ * A settings page polls ShzBluetoothSnapshot() about once a second and calls ShzBluetoothControl() for buttons. When
+ * no adapter or no service exists, the snapshot call fails with ERROR_DEVICE_NOT_CONNECTED or succeeds with
+ * `present` 0.
+ */
+#ifndef SHZBT_API_H
+#define SHZBT_API_H
+#include <stdint.h>
+
+#define SHZBT_PIPE L"\\\\.\\pipe\\shzbth"
+#define SHZBT_PROTOCOL 1u
+#define SHZBT_DEVICES 32u
+#define SHZBT_NAME 64u                  /* UTF-8, zero terminated */
+
+/* shzbt_request.op */
+#define SHZBT_OP_SNAPSHOT 0u
+#define SHZBT_OP_POWER 1u               /* arg 0 / 1; remembered across restarts */
+#define SHZBT_OP_SCAN 2u                /* arg 0 / 1 */
+#define SHZBT_OP_DISCOVERABLE 3u        /* arg 0 / 1 */
+#define SHZBT_OP_PAIR 4u                /* address */
+#define SHZBT_OP_CONNECT 5u             /* address */
+#define SHZBT_OP_DISCONNECT 6u          /* address */
+#define SHZBT_OP_FORGET 7u              /* address */
+#define SHZBT_OP_ANSWER 8u              /* serial, arg = accept, passkey */
+
+/* shzbt_device.flags */
+#define SHZBT_PAIRED 0x0001u
+#define SHZBT_CONNECTED 0x0002u
+#define SHZBT_BUSY 0x0004u
+#define SHZBT_FOUND 0x0008u
+#define SHZBT_INPUT 0x0010u
+#define SHZBT_AUDIO 0x0020u
+#define SHZBT_ENCRYPTED 0x0040u
+#define SHZBT_KEYBOARD 0x0080u
+#define SHZBT_POINTER 0x0100u
+#define SHZBT_GAMEPAD 0x0200u
+#define SHZBT_LOW_ENERGY 0x0400u
+
+/* shzbt_snapshot.state */
+#define SHZBT_STATE_OFF 0u
+#define SHZBT_STATE_STARTING 1u
+#define SHZBT_STATE_ON 2u
+#define SHZBT_STATE_FAILED 3u
+
+/* shzbt_snapshot.prompt */
+#define SHZBT_PROMPT_NONE 0u
+#define SHZBT_PROMPT_CONFIRM_NUMBER 1u  /* both sides show `number`: answer yes or no */
+#define SHZBT_PROMPT_SHOW_PASSKEY 2u    /* the person types `number` on the other device, then Enter */
+#define SHZBT_PROMPT_ENTER_PASSKEY 3u   /* the other device shows a number: answer with it */
+#define SHZBT_PROMPT_CONFIRM_PAIR 4u    /* the other device asks to pair: answer yes or no */
+
+typedef struct {
+    uint32_t size, protocol, op, arg;
+    uint8_t address[6], address_type, reserved;
+    uint32_t serial, passkey;
+} shzbt_request;
+
+typedef struct {
+    uint8_t address[6], address_type;
+    int8_t rssi;
+    uint32_t flags, class_of_device;
+    uint16_t appearance;
+    int16_t last_error;                 /* 0 or a negative code of the stack; -6 = the pairing was refused */
+    char name[SHZBT_NAME];
+} shzbt_device;
+
+typedef struct {
+    uint32_t size, protocol;
+    int32_t status;                     /* of the request: 0 or a negative code */
+    uint32_t present, enabled, state;
+    uint8_t address[6], scanning, discoverable;
+    uint16_t manufacturer;
+    uint8_t hci_version, low_energy;
+    uint32_t keys_persist;              /* 0: pairings are forgotten at shutdown (no installed system volume) */
+    uint32_t prompt, prompt_number, prompt_serial;
+    uint8_t prompt_address[6], reserved2[2];
+    char name[SHZBT_NAME];
+    uint32_t count;
+    shzbt_device device[SHZBT_DEVICES];
+} shzbt_snapshot;
+
+#if defined(_WIN32) && !defined(SHZBT_NO_API)
+#include <windows.h>
+/* Win32 error codes; ERROR_SUCCESS when the service answered. */
+DWORD WINAPI ShzBluetoothSnapshot(shzbt_snapshot *out);
+DWORD WINAPI ShzBluetoothControl(uint32_t op, const uint8_t address[6], uint8_t address_type, uint32_t arg,
+                                 uint32_t serial, uint32_t passkey, shzbt_snapshot *out);
+#endif
+#endif

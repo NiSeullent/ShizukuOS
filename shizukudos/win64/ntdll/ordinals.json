@@ -513,6 +513,8 @@
     "NtShzSetupTarget": 510,
     "ZwShzSetupTarget": 511,
     "NtShutdownSystem": 512,
-    "ZwShutdownSystem": 513
+    "ZwShutdownSystem": 513,
+    "NtShzBluetooth": 514,
+    "ZwShzBluetooth": 515
   }
 }
