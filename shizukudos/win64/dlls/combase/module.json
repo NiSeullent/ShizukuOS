@@ -1,1 +1,1 @@
-{"libs": ["ole32"]}
+{"libs": ["ole32"], "forwarders": ["CoTaskMemAlloc = ole32.CoTaskMemAlloc", "CoTaskMemFree = ole32.CoTaskMemFree", "CoTaskMemRealloc = ole32.CoTaskMemRealloc"]}

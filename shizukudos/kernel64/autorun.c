@@ -126,10 +126,10 @@ static int32_t protect_native_desktop(process_t *p,void *unused)
 
 unsigned k64_desktop(void)
 {
-    /* Shell selection: the Korean ShizukuOS shell is the default when its image is packed; `shz.shell=shzdesk`
-     * selects the earlier SHZDESK shell. A named shell that is missing fails visibly (no silent substitution);
-     * only the unnamed default falls back to SHZDESK when the new shell image is absent. */
-    const char *image = "C:\\SHZ\\SYS64\\SHIZUKU_SHELL.EXE";
+    /* Shell selection: the ShizukuOS shell (SHZSHELL.EXE, built from shell/) is the default when its image is packed;
+     * `shz.shell=shzdesk` and `shz.shell=shizuku` select the two earlier shells. A named shell that is missing fails
+     * visibly (no silent substitution); only the unnamed default falls back to SHZDESK when the new image is absent. */
+    const char *image = "C:\\SHZ\\SYS64\\SHZSHELL.EXE";
     char shell[16];
     process_t *p = 0;
     thread_t *t = 0;
@@ -163,7 +163,8 @@ unsigned k64_desktop(void)
     }
     if (!cmdline_value("shz.shell", shell, sizeof shell)) {
         if (!strcmp(shell, "shzdesk")) image = "C:\\SHZ\\SYS64\\SHZDESK.EXE";
-        else if (strcmp(shell, "shizuku")) { kprintf("K64 desktop: result unknown-shell %s\n", shell); return 1; }
+        else if (!strcmp(shell, "shizuku")) image = "C:\\SHZ\\SYS64\\SHIZUKU_SHELL.EXE";
+        else if (strcmp(shell, "shzshell")) { kprintf("K64 desktop: result unknown-shell %s\n", shell); return 1; }
     } else if (!fs_lookup(image)) image = "C:\\SHZ\\SYS64\\SHZDESK.EXE";
     kprintf("K64 desktop: production profile (self-tests not run)\n");
     if (net_ensure_init()) {
