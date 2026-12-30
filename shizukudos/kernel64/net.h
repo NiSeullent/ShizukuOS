@@ -106,6 +106,7 @@ void bq_free(bq_t *q);
 int nic_probe_init(uint8_t mac[6]);             /* 0 = found and initialised (IRQ armed when the line works) */
 int nic_send(const uint8_t *frame, uint32_t len);
 int nic_link_up(void);
+void nic_get_mac(uint8_t mac[6]);             /* address of the active interface; it can change between link-ups */
 /* Drains the receive ring, calling `cb` per frame (valid only during the call). Returns frames delivered. */
 unsigned nic_rx_drain(void (*cb)(const uint8_t *frame, uint32_t len));
 extern ksem_t g_nic_kick;                       /* posted by the interrupt handler */

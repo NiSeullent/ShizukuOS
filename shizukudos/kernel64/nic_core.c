@@ -17,11 +17,14 @@ uint32_t g_nic_stats[6];
 int nic_probe_init(uint8_t mac[6]) { (void)mac; return -1; }
 int nic_send(const uint8_t *frame, uint32_t len) { (void)frame; (void)len; return -1; }
 int nic_link_up(void) { return 0; }
+void nic_get_mac(uint8_t mac[6]) { memset(mac, 0, 6); }
 unsigned nic_rx_drain(void (*cb)(const uint8_t *, uint32_t)) { (void)cb; return 0; }
 #else
 
-static const nic_ops_t *const drivers[] = { &nic_ops_e1000, &nic_ops_rtl8168, &nic_ops_virtio, &nic_ops_rtl8139 };
+static const nic_ops_t *const drivers[] = { &nic_ops_e1000, &nic_ops_igc, &nic_ops_rtl8168, &nic_ops_rtl8125,
+                                           &nic_ops_virtio, &nic_ops_rtl8139 };
 static const nic_ops_t *active;
+static uint8_t active_mac[6];
 static volatile int kick_pending;
 
 void nic_kick(void)
@@ -127,6 +130,7 @@ static int try_function(const pci_dev_t *d, uint8_t mac[6])
             continue;
         }
         active = drivers[i];
+        memcpy(active_mac, mac, 6);
         pci_claim(d, drivers[i]->name);
         return 0;
     }
@@ -183,6 +187,8 @@ int nic_send(const uint8_t *frame, uint32_t len)
 }
 
 int nic_link_up(void) { return active ? active->link_up() : 0; }
+
+void nic_get_mac(uint8_t mac[6]) { memcpy(mac, active_mac, 6); }
 
 unsigned nic_rx_drain(void (*cb)(const uint8_t *, uint32_t))
 {

@@ -23,7 +23,7 @@ typedef struct {
     unsigned (*rx_drain)(void (*cb)(const uint8_t *frame, uint32_t len));
 } nic_ops_t;
 
-extern const nic_ops_t nic_ops_e1000, nic_ops_rtl8168, nic_ops_virtio, nic_ops_rtl8139;
+extern const nic_ops_t nic_ops_e1000, nic_ops_rtl8168, nic_ops_virtio, nic_ops_rtl8139, nic_ops_igc, nic_ops_rtl8125;
 
 enum { NIC_ST_RX = 0, NIC_ST_TX, NIC_ST_RX_OVERFLOW, NIC_ST_RX_ERROR, NIC_ST_TX_DROP, NIC_ST_IRQ };
 extern uint32_t g_nic_stats[6];
