@@ -334,6 +334,12 @@ def build_sys_apps(module_libs=(), crt_obj=None):
     return apps
 
 
+def service_files():
+    """Service declarations for shzlaunchd (docs/SERVICES.md): every win64/services/<name>.ini."""
+    root = W64 / "services"
+    return [(f"\\SHZ\\SERVICES\\{p.name}", p.read_bytes()) for p in sorted(root.glob("*.ini"))] if root.is_dir() else []
+
+
 def design_files():
     """Icons and wallpapers of the desktop (win64/design; the sources and generators live there)."""
     design = W64 / "design"
@@ -631,6 +637,7 @@ def main():
     packed = {path.upper() for path, _ in files}     # wineport may already pack NotoSans.ttf (same pinned file)
     files += [f for f in load_gfxlibs().font_files(gfx.tree) if f[0].upper() not in packed]
     files += design_files()
+    files += service_files()
     files += trust_files
     files += catalog_files
     files += __import__("runpy").run_path(str(W64 / "trident" / "build.py"))["build"](OUT)  # W2 hook: ShizukuTrident (trident/)

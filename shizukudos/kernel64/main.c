@@ -400,6 +400,7 @@ __attribute__((no_stack_protector)) void kmain(uint64_t bootinfo_pa)
             kprintf("%s: driver bring-up: %d device(s) failed to start\n", KVER, -bound);
     }
     ds_native_control();
+    { extern void k64_launchd(void); k64_launchd(); }   /* services (autorun.c, docs/SERVICES.md) before any program */
     if (k64_cmdline_has("shz.setup=interactive")) {
         extern unsigned k64_desktop(void);
         /* User installation starts without the diagnostic app suite. Cancelling

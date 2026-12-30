@@ -20,6 +20,7 @@
 
 /* shz_port_msg.flags, set by the kernel on receive */
 #define SHZ_PORT_MSG_CALL       1u       /* .reply holds a one-shot reply handle */
+#define SHZ_PORT_MSG_NO_HANDLES 2u       /* the handles were dropped: sender and receiver are in different sandbox boxes */
 
 /* shz_port_msg.sender_flags */
 #define SHZ_PORT_SENDER_SANDBOXED 1u
@@ -38,7 +39,8 @@ typedef struct shz_port_msg {
     uint64_t reply;             /* receive: the reply handle of a call, else 0 */
     uint64_t sender_pid;
     uint32_t sender_uid, sender_session, sender_integrity, sender_flags;
+    uint64_t sender_box;        /* the sender's sandbox box, 0 if it is in none (counts as sandboxed otherwise) */
 } shz_port_msg;
 
-_Static_assert(sizeof(shz_port_msg) == 96, "shz_port_msg layout is ABI");
+_Static_assert(sizeof(shz_port_msg) == 104, "shz_port_msg layout is ABI");
 #endif

@@ -26,7 +26,8 @@ __declspec(dllimport) NTSTATUS NTAPI NtShzPortCall(HANDLE send, const shz_port_m
 __declspec(dllimport) NTSTATUS NTAPI NtShzPortReceive(HANDLE receive, shz_port_msg *msg, const LARGE_INTEGER *timeout);
 __declspec(dllimport) NTSTATUS NTAPI NtShzPortReply(HANDLE reply, const shz_port_msg *msg);
 
-/* A receive handle is also waitable: it is signalled while a message is waiting (WaitForMultipleObjects). */
+/* A receive handle is also waitable: it is signalled while a message is waiting (WaitForMultipleObjects).
+ * A receive that times out returns STATUS_TIMEOUT (0x102, a success code); a call that times out STATUS_IO_TIMEOUT. */
 
 /* A simple call: `in` goes out, the answer lands in `out`. timeout_ms INFINITE waits for ever. */
 static inline NTSTATUS shz_port_request(HANDLE port, uint32_t type, const void *in, uint32_t n, void *out, uint32_t capacity,
