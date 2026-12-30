@@ -487,7 +487,7 @@ int disk_volume_info(const fsnode_t *n, uint32_t *serial, char label[12], uint64
 {
     disk_vol_t *d;
     /* FSB_DISK is shared by FAT32 and ShizukuFS; their private layouts differ. */
-    if (!n || n->backing != FSB_DISK || !n->vol || n->vol->read != vol_read) return -1;
+    if (!n || n->backing != FSB_DISK || !n->vol || n->vol->volume_info != fat_volume_info) return -1;
     d = n->vol->priv;
     if (vol_enter(d)) return -1;
     *serial = d->fat.volume_id;
@@ -505,11 +505,11 @@ static int fat_volume_info(fsvol_t *fv, fs_volume_info_t *out)
 {
     unsigned i, used = 0;
     disk_vol_t *d;
-    if (!fv || fv->read != vol_read || !out) return -1;
+    if (!fv || fv->volume_info != fat_volume_info || !out) return -1;
     d = fv->priv;
     if (vol_enter(d)) return -1;
     memset(out, 0, sizeof *out);
-    out->removable = (d->dev->flags & BLK_F_REMOVABLE) != 0;
+    out->removable = d->removable;
     out->serial = d->fat.volume_id;
     /* Preserve the earlier byte-to-UTF16 FAT label mapping through the shared
      * UTF-8 contract; this does not claim an OEM code-page conversion. */

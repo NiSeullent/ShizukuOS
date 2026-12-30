@@ -261,3 +261,13 @@ Intel 7/8/9-series ports are routed from EHCI to xHCI.
 Evidence: GUEST_RUN. In QEMU (`run_k64_gui.py --usb`, no i8042) a keyboard and a mouse behind a USB hub delivered the
 key, pointer, button and wheel input of `T_GUI_INPUT`. Not run on physical hardware. Absent: SuperSpeed hubs, EHCI-only
 machines, mass storage, and devices other than HID input.
+
+## USB storage (`usb_msc.c`, `shizukudos/kernel64/usb_storage.c`)
+
+Bulk-Only mass storage (class 08/06/50): sticks, disks and card readers appear as `usb0`..`usb3`, and their FAT32
+volumes take the next free drive letters as removable drives. Unplugging (or taking a card out) frees the letter; open
+handles then fail. SuperSpeed devices on a USB 3 root port are driven; SuperSpeed hubs are not. `test_usb_msc.c` runs
+the protocol against a host model that also answers with random bytes; `shizukudos/tests/run_k64_usb_storage.py` plugs,
+unplugs and replugs a QEMU stick while a Windows program reads and writes it (`--high-speed` for USB 2). Not run on
+physical hardware. Limits: LUN 0 only, FAT32 only, 512-byte sectors for mounting, no "safely remove" (wait for a copy to
+finish), and no host endpoint reset after a Bulk-Only reset recovery.
