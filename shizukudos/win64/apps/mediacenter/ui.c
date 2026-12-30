@@ -156,11 +156,11 @@ static int key_chip(ak_canvas *cv, int x, int y, const WCHAR *key)
 
 static void draw_top(ak_canvas *cv)
 {
-    int i, x = S(53), y = S(30);
+    int i, x = S(53), y = S(30), chip;
     WCHAR when[16];
     mc_surface d;
-    key_chip(cv, x, y + S(4), L"Q");
-    x += S(40);
+    chip = key_chip(cv, x, y + S(4), U.pad ? L"LB" : L"Q");
+    x += chip + S(16) > S(40) ? chip + S(16) : S(40);
     for (i = 0; i < TAB_COUNT; ++i) {
         int w = text_width(cv, tab_name[i], S(19), 1);
         text(cv, x, y, w + S(4), S(30), tab_name[i], S(19), 1, i == U.tab ? WHITE : MUTED, DT_LEFT);
@@ -171,7 +171,7 @@ static void draw_top(ak_canvas *cv)
         hit(x - S(10), y - S(8), w + S(20), S(48), ACT_TAB, i);
         x += w + S(28);
     }
-    key_chip(cv, x - S(4), y + S(4), L"E");
+    key_chip(cv, x - S(4), y + S(4), U.pad ? L"RB" : L"E");
 
     clock_text(when, 16);
     x = U.w - S(53) - S(64);
@@ -454,6 +454,8 @@ static void draw_player(ak_canvas *cv)
 {
     static const hint keys[] = {{L"Space", L"재생/일시정지", 0}, {L"← →", L"10초 이동", 0}, {L"PgUp PgDn", L"이전/다음 곡", 0},
                                 {L"G", L"메뉴", ACT_GUIDE}, {L"Esc", L"목록", ACT_BACK}};
+    static const hint pad[] = {{L"A", L"재생/일시정지", 0}, {L"← →", L"10초 이동", 0}, {L"LB RB", L"이전/다음 곡", 0},
+                               {L"LT RT", L"음량", 0}, {L"Start", L"메뉴", ACT_GUIDE}, {L"B", L"목록", ACT_BACK}};
     unsigned pos = 0, len = 0;
     int state = mc_player_state(), side = S(330), x = S(96), y = (U.h - side) / 2 - S(10);
     int tx = x + side + S(60), tw = U.w - tx - S(96), by = y + S(190), filled;
@@ -491,7 +493,8 @@ static void draw_player(ak_canvas *cv)
     transport(cv, tx + tw / 2 - S(92), by + S(86), S(26), ACT_PREV, 0);
     transport(cv, tx + tw / 2, by + S(86), S(36), ACT_PLAY, state != MC_PLAY_PLAYING);
     transport(cv, tx + tw / 2 + S(92), by + S(86), S(26), ACT_NEXT, 0);
-    draw_hints(cv, keys, 5);
+    if (U.pad) draw_hints(cv, pad, 6);
+    else draw_hints(cv, keys, 5);
 }
 
 /* ---------------------------------------------------------------- picture viewer */
@@ -503,6 +506,8 @@ static void draw_photo(ak_canvas *cv)
 {
     static const hint keys[] = {{L"← →", L"이전/다음", 0}, {L"Space", L"슬라이드 쇼", 0}, {L"F", L"즐겨찾기", ACT_FAV},
                                 {L"Esc", L"목록", ACT_BACK}};
+    static const hint pad[] = {{L"← →", L"이전/다음", 0}, {L"A", L"슬라이드 쇼", 0}, {L"Y", L"즐겨찾기", ACT_FAV},
+                               {L"B", L"목록", ACT_BACK}};
     const mc_item *it;
     mc_surface d;
     WCHAR line[200] = L"";
@@ -532,7 +537,7 @@ static void draw_photo(ak_canvas *cv)
     if (it->favourite) ak_cat(line, 200, L"   ★");
     if (U.slideshow) ak_cat(line, 200, L"   슬라이드 쇼");
     text(cv, S(53), U.h - S(50), U.w / 2 - S(60), S(26), line, S(15), 1, WHITE, DT_LEFT);
-    draw_hints(cv, keys, 4);
+    draw_hints(cv, U.pad ? pad : keys, 4);
 }
 
 /* ---------------------------------------------------------------- guide */
@@ -554,6 +559,7 @@ static void draw_guide(ak_canvas *cv)
 {
     static const WCHAR *const week[7] = {L"일요일", L"월요일", L"화요일", L"수요일", L"목요일", L"금요일", L"토요일"};
     static const hint keys[] = {{L"Enter", L"선택", 0}, {L"Esc", L"닫기", ACT_BACK}};
+    static const hint pad[] = {{L"A", L"선택", 0}, {L"B", L"닫기", ACT_BACK}};
     int pw = S(420), x = U.w - pw, y = S(30), i, muted = 0, volume;
     int rx = x + S(24), rw = pw - S(48);
     SYSTEMTIME t;
@@ -633,11 +639,13 @@ static void draw_guide(ak_canvas *cv)
     guide_row(cv, GR_DESKTOP, rx, y, rw, S(44), L"데스크톱으로 돌아가기", NULL);
     y += S(48);
     guide_row(cv, GR_RESTART, rx, y, rw, S(44),
-              U.guide_confirm && U.guide_row == GR_RESTART ? L"다시 시작: Enter를 한 번 더" : L"다시 시작", NULL);
+              !(U.guide_confirm && U.guide_row == GR_RESTART) ? L"다시 시작"
+              : U.pad ? L"다시 시작: A를 한 번 더" : L"다시 시작: Enter를 한 번 더", NULL);
     y += S(48);
     guide_row(cv, GR_SHUTDOWN, rx, y, rw, S(44),
-              U.guide_confirm && U.guide_row == GR_SHUTDOWN ? L"컴퓨터 끄기: Enter를 한 번 더" : L"컴퓨터 끄기", NULL);
-    draw_hints(cv, keys, 2);
+              !(U.guide_confirm && U.guide_row == GR_SHUTDOWN) ? L"컴퓨터 끄기"
+              : U.pad ? L"컴퓨터 끄기: A를 한 번 더" : L"컴퓨터 끄기: Enter를 한 번 더", NULL);
+    draw_hints(cv, U.pad ? pad : keys, 2);
 }
 
 /* ---------------------------------------------------------------- frame */
@@ -653,6 +661,10 @@ void mc_paint(ak_canvas *cv)
                                 {L"Esc", L"나가기", ACT_BACK}};
     static const hint lib[] = {{L"Enter", L"열기", ACT_OPEN}, {L"F", L"즐겨찾기", ACT_FAV}, {L"F5", L"새로 고침", 0},
                                {L"G", L"메뉴", ACT_GUIDE}, {L"Esc", L"홈", ACT_BACK}};
+    static const hint pad_home[] = {{L"A", L"열기", ACT_OPEN}, {L"Y", L"즐겨찾기", ACT_FAV}, {L"Start", L"메뉴", ACT_GUIDE},
+                                    {L"B", L"나가기", ACT_BACK}};
+    static const hint pad_lib[] = {{L"A", L"열기", ACT_OPEN}, {L"Y", L"즐겨찾기", ACT_FAV}, {L"Start", L"메뉴", ACT_GUIDE},
+                                   {L"B", L"홈", ACT_BACK}};
     U.hits = 0;
     if (U.overlay == OV_PHOTO) { draw_photo(cv); draw_toast(cv); return; }
     if (U.overlay == OV_PLAYER) { draw_player(cv); draw_toast(cv); return; }
@@ -661,7 +673,8 @@ void mc_paint(ak_canvas *cv)
     if (!U.count) draw_empty(cv);
     else if (U.tab == TAB_HOME) draw_shelf(cv);
     else draw_grid(cv);
-    if (U.tab == TAB_HOME) draw_hints(cv, home, 4);
+    if (U.tab == TAB_HOME) draw_hints(cv, U.pad ? pad_home : home, 4);
+    else if (U.pad) draw_hints(cv, pad_lib, 4);
     else draw_hints(cv, lib, 5);
     draw_capsule(cv);
     draw_toast(cv);
