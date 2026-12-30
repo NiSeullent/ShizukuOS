@@ -155,6 +155,8 @@ def main():
                     help="emulated display: none (default), bochs (-device VGA), or virtio "
                          "(-device virtio-vga, 2D); host display remains disabled; all guest checks run")
     ap.add_argument("--out", default=str(BUILD / "kernel64s" / "run"))
+    ap.add_argument("--smp", type=int, default=1, help="virtual CPUs")
+    ap.add_argument("--append", default="", help="extra Kernel64 command line, e.g. shz.smp=user (other CPUs run programs)")
     args = ap.parse_args()
     stub, kernel, initrd = K64S / "boot.elf", K64S / "KERNEL64S.BIN", WIN64 / "WIN64.IMG"
     for f in (stub, kernel, initrd):
@@ -169,6 +171,10 @@ def main():
            "-kernel", str(stub), "-initrd", f"{kernel},{initrd}", "-serial", f"file:{serial_path}",
            "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-no-reboot",
            "-audiodev", "none,id=snd0", "-device", "AC97,audiodev=snd0"]          # T_U_AUDIO plays on it; no host sound
+    if args.smp > 1:
+        cmd.extend(["-smp", str(args.smp)])
+    if args.append:
+        cmd.extend(["-append", args.append])
     display_device = DISPLAY_DEVICES[args.display]
     if display_device is not None:
         cmd.extend(["-device", display_device])

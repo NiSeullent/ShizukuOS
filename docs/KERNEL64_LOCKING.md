@@ -1,10 +1,10 @@
 # Kernel64 잠금 규칙
 
-2026-12-25 기준 코드(`shizukudos/kernel64`)를 읽고 정리했다. 멀티코어 작업의 출발점이며, 아래 "현재 상태"는 `SOURCE` 등급이다.
+2026-12-25 기준 코드(`shizukudos/kernel64`)를 읽고 정리했고, 이후 바뀐 부분을 덧붙였다. 아래 잠금 호출 수는 2026-12-25 `SOURCE` 등급이다.
 
 ## 현재 상태
 
-- **일반 스레드는 아직 BSP에서만 돈다.** AP는 SMP 시험 스레드(`ap_kernel_cohort`)만 돌린다.
+- **기본 부팅에서 일반 스레드는 BSP에서만 돈다.** `shz.smp=user`(standalone 전용, 기본 꺼짐)를 주면 사용자 스레드의 ring 3 코드만 AP에서도 돈다. 아래 "AP에서 도는 사용자 스레드"를 본다. `shz.smp=dispatch`는 SMP 시험 스레드(`ap_kernel_cohort`)만 AP에서 돌린다.
 - **`ksem_t`와 `kmutex_t`는 코어 사이에서 안전하다.** 상태와 대기 목록은 실행 큐 ticket lock 아래에서만 바꾼다. 시간 제한이 있는 대기(`sem_wait_timeout`)는 만료를 BSP tick이 처리하므로 BSP 스레드만 쓸 수 있고, AP에서 부르면 `KASSERT`로 멈춘다. 4코어 시험(`shz.smp=dispatch`)의 `SMP-DISPATCH sync` 줄이 두 잠금의 동시 접근을 확인한다.
 - **SMP에서 안전한 잠금은 두 곳이다.** 페이지·힙 할당자(`mem_lock.h`의 `shz_mem_lock_t`)와 실행 큐(`sched_cpu.h`의 ticket lock). 둘 다 `kcommon/pma_sync.h`의 ticket lock을 쓴다.
 - **나머지는 인터럽트 차단(`irq_save`)을 잠금으로 쓴다.** 44개 파일에 약 400곳이다. 한 코어에서만 상호 배제가 된다.
@@ -27,7 +27,7 @@
 - 섹션 view 목록과 view의 copy-on-write 사본은 그 프로세스의 주소 공간 lock이 지킨다. 섹션의 페이지 디렉터리는 프로세스끼리 공유하므로 lock 없이 compare-and-swap으로 게시한다. view fault가 파일을 읽는 동안에는 lock을 놓고 `view_t.busy`로 view를 붙잡아 두며, 읽은 뒤 처음부터 다시 찾는다. 시험: `shizukudos/tests/test_file_section_cache_1a36.py`(lock을 빼면 `duplicated==0`이 실패한다).
 - 잡은 동안 인터럽트는 꺼져 있고, 중첩할 수 없고, 잠들 수 없다. 파일을 읽는 두 fault(이미지, 섹션 view)는 읽는 동안 lock을 놓는다. 이미지 fault는 아직 BSP에서만 일어난다고 가정한다.
 - 페이지 테이블의 중간 단계는 compare-and-swap으로 넣으므로 `vm_map`끼리는 서로를 덮어쓰지 않는다.
-- AP가 사용자 CR3를 올리기 전에 남은 일: 객체의 대기·신호 상태의 SMP 보호, `vad_find`를 lock 없이 부르는 호출자 정리, `sysk32_proc.c`의 전체 commit 합산 보호.
+- AP가 커널 코드(syscall, page fault)를 실행하기 전에 남은 일: 객체의 대기·신호 상태의 SMP 보호, `vad_find`를 lock 없이 부르는 호출자 정리, `sysk32_proc.c`의 전체 commit 합산 보호.
 - 시험: `shz.smp=dispatch`의 `SMP-DISPATCH vm` 줄(`smp_vm_test.c`). lock을 빼면 4코어 부팅이 panic·fault·정지로 실패한다.
 
 ## 객체 잠금 (`ob_lock`)
@@ -37,6 +37,16 @@
 - 이름으로 열 때는 `ob_open_named`(찾기와 참조가 한 번), 이름을 붙일 때는 객체를 다 채운 뒤 `ob_publish`를 쓴다. 같은 이름이 이미 있으면 그 객체를 돌려받는다.
 - **아직 BSP에서만 안전한 것:** 대기·신호 상태(`waiters`, `signaled`, semaphore 수, mutant 소유, 타이머 목록)는 인터럽트 차단뿐이다. `handle_lookup`은 참조 없이 포인터를 돌려주므로 호출자를 `handle_ref`로 바꿔야 한다.
 - 시험: `shz.smp=dispatch`의 `SMP-DISPATCH ob` 줄. 모든 코어가 같은 이름 두 개를 만들고 열고 닫는다. lock을 빼면 4코어 부팅이 heap 검사 panic으로 실패한다.
+
+## AP에서 도는 사용자 스레드 (`shz.smp=user`)
+
+AP는 사용자 스레드의 ring 3 코드만 실행한다. 커널 일은 모두 BSP에서 하므로 `irq_save`를 잠금으로 쓰는 subsystem은 바뀌지 않는다.
+
+- **AP에서 커널로 들어오면 BSP로 돌아간다.** AP는 `EFER.SCE`가 꺼져 있어 `syscall`이 `#UD`가 되고, 예외 gate는 모두 DPL0이라 `int3`·`int n`도 fault가 된다. ring 3의 모든 예외에서 AP는 `sched_to_home()`만 부른다. 스레드는 같은 interrupt frame을 가진 채 BSP에서 이어지고, `iretq`가 그 명령을 BSP에서 다시 실행한다.
+- **넘기는 때.** BSP의 timer tick이 ring 3을 4번 연속(그 사이 syscall 없이) 끊었고, 가장 한가한 AP의 부하가 BSP 대기 수 이하면 `cpu_mask`를 AP들로 바꾼다. single-step 중인 스레드는 옮기지 않는다.
+- **정지·종료·context 읽기.** `sched_recall()`이 `cpu_mask`를 BSP로 되돌리고, 돌고 있는 AP에 IPI를 보낸 뒤 내려올 때까지 기다린다. suspend, kill, `GetThreadContext`, 스케줄 정책 변경이 먼저 부른다.
+- **AP의 커널 코드가 하는 일**은 timer·reschedule IPI·TLB shootdown 처리와 스레드 전환뿐이다. 여기에 새 일을 넣으려면 그 subsystem이 SMP에서 안전해야 한다.
+- 시험: `shizukudos/tests/run_k64_smp_user.py`(게스트 프로그램 `win64/tests/t_smp_user.c`). 2·4·8코어 부팅을 반복한다.
 
 ## 규칙
 
@@ -63,9 +73,10 @@ AP가 일반 스레드를 받기 전에 필요한 것부터다.
 
 1. (완료) per-CPU `current`와 idle 스레드, 그리고 `mutex`·`sem`의 SMP 구현.
 2. (완료) 주소 공간 잠금(`vad.c`, `copy_from_user`·`copy_to_user`)과 TLB shootdown(`tlb.c`). `shz.smp=dispatch`의 `SMP-DISPATCH tlb` 줄이 옛 매핑 읽기를 센다. shootdown을 빼면 4코어 부팅이 실패한다.
-3. 객체 관리자(`objects.c`)와 IPC(`ipc_*.c`, `npfs.c`). 참조 수·이름·핸들 표는 끝났고, 대기·신호와 IPC 큐가 남았다.
-4. 프로세스 생성·종료(`proc.c`, `ldr.c`).
-5. 장치와 그래픽. 그 전까지는 관련 스레드를 BSP에 고정한다.
+3. (완료, 기본 꺼짐) 사용자 스레드의 ring 3만 AP에서 실행(`shz.smp=user`).
+4. 객체 관리자(`objects.c`)와 IPC(`ipc_*.c`, `npfs.c`). 참조 수·이름·핸들 표는 끝났고, 대기·신호와 IPC 큐가 남았다. syscall을 AP에서 처리하려면 필요하다.
+5. 프로세스 생성·종료(`proc.c`, `ldr.c`).
+6. 장치와 그래픽. 그 전까지는 BSP에서만 다룬다.
 
 각 단계는 4코어 QEMU 부팅 시험(`shz.smp=dispatch`)과 해당 subsystem의 동시 접근 시험을 함께 추가해야 끝난 것으로 본다.
 

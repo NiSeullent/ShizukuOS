@@ -35,6 +35,9 @@ enum { OB_KEY = 0x10 };                 /* registry key (registry.c); a separate
 #define OB_NPIPE 0x61
 #define OB_IOCP 0x62
 #define OB_JOB 0x63
+#define OB_PORT 0x64                    /* ipc_port.c: a port's send right */
+#define OB_PORTRECV 0x65                /* its receive right */
+#define OB_REPLY 0x66                   /* a call's one-shot reply right */
 #define OB_IS_IPC(t) ((t) >= 0x60 && (t) < 0x70)
 #define OB_TOKEN 0x20                   /* access token (u.token.t: shz_token_info, kernel64/sysk32_sec.c) */
 struct waitblock;
@@ -247,6 +250,7 @@ int32_t handle_close(process_t *p, uint64_t handle);
 void handles_close_all(process_t *p);
 int32_t ob_wait(process_t *p, kobject_t **objs, unsigned n, int wait_all, int64_t timeout_100ns, int alertable);
 void ob_signal_event(kobject_t *o);
+void ob_unname(kobject_t *o);                                  /* takes the object off the name list */
 void ob_reset_event(kobject_t *o);
 void ob_release_check(kobject_t *o);
 void ob_mutant_initial_owner(kobject_t *o, thread_t *t);
