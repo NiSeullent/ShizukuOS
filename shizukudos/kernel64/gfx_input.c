@@ -33,6 +33,7 @@
 #include "../dead_screen/native.h"
 #include "pci.h"
 #include "laptop_input_native.h"
+#include "pad.h"
 #include "../win64/include/shzpointer.h"
 #include "../win64/include/shzkbd.h"
 
@@ -128,6 +129,7 @@ static shz_rect_t sh_rect;
 
 static uint64_t now_ms(void) { return shz_time_ns() / 1000000ull; }    /* the GetTickCount clock */
 static void note_input(void) { g_last_input_ms = now_ms(); }
+void gin_note_input(void) { note_input(); }                /* gfx_lock held (pad.c) */
 
 /* ---------------------------------------------------------------- i8042 (polling during setup, IRQ afterwards) */
 #ifdef SHZ_STANDALONE
@@ -1040,6 +1042,7 @@ int32_t gfx_syscall_input(process_t *cur, uint64_t arg)
         break;
     }
     switch (in.op) {
+    case SHZ_IN_PADGET: case SHZ_IN_PADRUMBLE: st = k64_pad_syscall(cur, &in); break;
     case SHZ_IN_GETKEYSTATE: in.out0 = q->keys[in.a & 0xff]; break;
     case SHZ_IN_GETKEYBOARDSTATE:
         if (in.buf_len < 256 || copy_to_user(cur, in.buf, q->keys, 256)) st = STATUS_ACCESS_VIOLATION;

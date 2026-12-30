@@ -203,6 +203,7 @@ static inline void rc_union(shz_rect_t *a, const shz_rect_t *b)
 
 /* gfx_wm.c */
 extern kmutex_t gfx_lock;                           /* protects every structure in this file set; never held across a sleep */
+void gin_note_input(void);                          /* gfx_lock held: counts as user input */
 /* The big tables live in graphics-arena pages allocated when the window manager starts (gfx_tables_init), not in .bss:
  * the kernel image must stay small, and a machine without a display never pays for them. */
 extern gwin_t *g_win;                               /* [GFX_MAX_WINDOWS], slot 0 is the desktop */

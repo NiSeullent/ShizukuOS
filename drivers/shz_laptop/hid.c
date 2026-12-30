@@ -63,7 +63,10 @@ int shz_hid_parse_report(const uint8_t *p,size_t n,struct shz_hid_layout *out) {
             case 3:case 4:case 5:case 6:break; /* Physical ranges/unit retained by client descriptor. */
             case 7: if(value>32)return SHZ_UNSUPPORTED;g.size=value;break;
             case 8: if(!value || value>255)return SHZ_MALFORMED;g.report=(uint8_t)value;l.numbered=1;break;
-            case 9: if(value>SHZ_HID_FIELDS)return SHZ_CAPACITY;g.count=value;break;
+            /* Feature/output reports may declare large arrays (Precision Touchpads
+             * carry a 256-byte vendor feature blob). Input items stay bounded by
+             * the report size and field limits below. */
+            case 9: if(value>SHZ_HID_REPORT_MAX*8u)return SHZ_CAPACITY;g.count=value;break;
             case 10: if(push==4)return SHZ_CAPACITY;stack[push++]=g;break;
             case 11: if(!push)return SHZ_MALFORMED;g=stack[--push];break;
             default:return SHZ_UNSUPPORTED;
@@ -89,6 +92,8 @@ int shz_hid_parse_report(const uint8_t *p,size_t n,struct shz_hid_layout *out) {
                     app=0;
                     if(usage==0x000d0005u){l.touchpad=1;app=2;}
                     if(usage==0x00010002u){l.pointer=1;app=1;}
+                    if(usage==0x00010004u || usage==0x00010005u || usage==0x00010008u)l.gamepad=1;
+                    if(usage==0x00010006u || usage==0x00010007u)l.keyboard=1;
                 }
                 if(usage==0x000d0022u) {
                     if(next_group==SHZ_HID_CONTACTS)return SHZ_CAPACITY;
@@ -164,6 +169,8 @@ int shz_hid_decode(const struct shz_hid_layout *l,const uint8_t *p,size_t n,
         used=0;
         for(i=0;i<l->count;i++) if(l->fields[i].report==id) {
             const struct shz_hid_field *f=l->fields+i;int32_t value;int r=field_value(f,p,bits,&value);
+            /* An out-of-range value of a Null State field means "nothing": gamepad hats rest that way. */
+            if(r==SHZ_MALFORMED && ((f->flags&0x40u) || (f->page==1u && f->usage==0x39u)))continue;
             if(r)return r;
             if((f->flags&128u) && !value)continue;
             if((f->flags&128u) && (value<0 || value>65535))return SHZ_MALFORMED;

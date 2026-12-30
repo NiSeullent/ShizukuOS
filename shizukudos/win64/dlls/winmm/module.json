@@ -1,5 +1,6 @@
 {
   "sources": [
+    "joy.c",
     "playsnd.c",
     "wavefile.c",
     "wavout.c",

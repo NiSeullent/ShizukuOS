@@ -1,0 +1,13 @@
+{
+  "description": "XInput 1.3",
+  "ordinals": {
+    "XInputGetState": 2,
+    "XInputSetState": 3,
+    "XInputGetCapabilities": 4,
+    "XInputEnable": 5,
+    "XInputGetDSoundAudioDeviceGuids": 6,
+    "XInputGetBatteryInformation": 7,
+    "XInputGetKeystroke": 8,
+    "XInputGetStateEx": 100
+  }
+}

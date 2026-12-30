@@ -3,6 +3,7 @@
 #define SHIZUKU_XHCI_HID_HOST_H
 #include "../xhci_native/xhci.h"
 #include "../shz_laptop/laptop.h"
+#include "usb_function.h"
 
 /* Every keyboard and pointing device behind one xHCI controller: root ports,
  * USB2 hubs (up to five tiers, with transaction translators), composite devices
@@ -11,15 +12,20 @@
  *
  * Handled: USB2 protocol ports, low/full/high speed; boot-protocol keyboards;
  * report-protocol mice, tablets and touch screens (X, Y, wheel, 5 buttons) with
- * boot-mouse fallback when the report descriptor is not understood; endpoint
- * halt recovery. Not handled: SuperSpeed devices (HID devices do not use it),
- * other device classes, non-boot keyboards, suspend/resume. */
+ * boot-mouse fallback when the report descriptor is not understood; other HID
+ * interfaces (game controllers, report-protocol keyboards) through the sink's
+ * hid_* calls; other classes through struct xhcih_class (usb_function.h), with
+ * interrupt and bulk endpoints; endpoint halt recovery. Not handled: SuperSpeed
+ * devices, isochronous endpoints, suspend/resume. */
 #define XHCIH_DEVICES 24u
 #define XHCIH_INTERFACES 4u
 #define XHCIH_LAYOUTS 8u        /* pointer interfaces with a parsed report layout */
 #define XHCIH_PORTS 256u
 #define XHCIH_HUB_PORTS 15u     /* route strings address ports 1..15 */
 #define XHCIH_DEVICE_PAGES 12u
+#define XHCIH_FUNCTIONS 8u      /* claimed interfaces of function classes */
+#define XHCIH_FN_PAGES 7u       /* one ring per endpoint and a bounce page */
+#define XHCIH_CONFIG_MAX 4096u
 #define XHCIH_LED_NUM 1u
 #define XHCIH_LED_CAPS 2u
 #define XHCIH_LED_SCROLL 4u
@@ -38,12 +44,37 @@ struct xhcih_sink {
     void (*attached)(void *,uint32_t id,uint32_t keyboard,uint32_t port,uint32_t vendor,uint32_t product);
     void (*failed)(void *,uint32_t port,int error,uint32_t stage);
     void (*sleep_us)(void *,uint32_t us);   /* may yield; the clock is ops.now_us */
+    /* Optional. A HID interface that is neither a boot keyboard nor a pointer is offered with its report
+     * descriptor; a handle > 0 takes it, and `id` is what xhcih_hid_output expects. */
+    int (*hid_attach)(void *,const uint8_t *descriptor,uint32_t length,uint16_t vendor,uint16_t product,uint32_t id);
+    void (*hid_input)(void *,int handle,const uint8_t *report,uint32_t length);
+    void (*hid_poll)(void *,int handle);    /* every host poll; may call xhcih_hid_output */
+    void (*hid_detach)(void *,int handle);
+    const struct xhcih_class *const *classes;       /* optional function classes, asked in this order */
+    uint32_t class_count;
 };
-enum xhcih_kind { XHCIH_NONE=0, XHCIH_KEYBOARD, XHCIH_MOUSE, XHCIH_BOOT_MOUSE };
+enum xhcih_kind { XHCIH_NONE=0, XHCIH_KEYBOARD, XHCIH_MOUSE, XHCIH_BOOT_MOUSE, XHCIH_HID };
 struct xhcih_interface {
     uint8_t kind,number,dci,layout,recover,leds,recoveries,queued_on;
     uint16_t mps,transfer,interval;
     uint32_t index,cycle,id;
+    int handle;                             /* XHCIH_HID: the sink's handle */
+};
+struct xhcih_fn_pipe {
+    uint8_t address,dci,type,listening,recover,recoveries,done_head,done_count;
+    uint16_t mps,interval,stride;
+    uint32_t index,cycle;
+    uint8_t done_index[16];
+    uint16_t done_length[16];
+    struct xhci_dma buffer;                 /* receive buffers, allocated by xhcih_fn_listen */
+};
+struct xhcih_function {
+    struct xhcih *h;
+    const struct xhcih_class *cls;          /* NULL: attach refused it */
+    struct xhci_dma dma;
+    void *user;
+    uint8_t used,device,number,pipes;
+    struct xhcih_fn_pipe pipe[XHCIH_FN_ENDPOINTS];
 };
 struct xhcih_device {
     struct xhci_dma dma;
@@ -68,6 +99,13 @@ struct xhcih {
     uint32_t command_pending,command_code,command_slot;
     uint32_t transfer_slot,transfer_pending,transfer_code,transfer_residue,transfer_short;
     uint64_t transfer_data,transfer_status;
+    /* the one synchronous transfer on another endpoint */
+    uint32_t sync_slot,sync_dci,sync_pending,sync_code,sync_residue;
+    uint64_t sync_pointer;
+    struct xhcih_function function[XHCIH_FUNCTIONS];
+    struct shz_hid_layout scratch;          /* report descriptor being examined */
+    uint8_t config[XHCIH_CONFIG_MAX];       /* configuration descriptor during enumeration */
+    uint8_t packet[1024];                   /* completion handed to a class */
     uint32_t reports,attached,failures;
     int last_error;
 };
@@ -77,6 +115,8 @@ int xhcih_open(struct xhcih *h,struct xhci_device *x,const struct xhcih_sink *si
  * means the controller failed; call xhcih_close. */
 int xhcih_poll(struct xhcih *h);
 void xhcih_set_leds(struct xhcih *h,uint32_t leds);
+/* SET_REPORT(output) to the HID interface `id`; numbered: report[0] is the report ID. From hid_poll only. */
+int xhcih_hid_output(struct xhcih *h,uint32_t id,int numbered,const uint8_t *report,uint32_t length);
 /* Reports every interface detached, closes the controller, releases DMA.
  * XHCI_QUARANTINED: the controller may still own memory, keep everything. */
 int xhcih_close(struct xhcih *h);

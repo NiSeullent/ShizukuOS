@@ -32,6 +32,7 @@ typedef struct mc_ui {
     WCHAR notice[NOTICES][160];
     WORD notice_time[NOTICES];            /* hour << 8 | minute */
     int notices, unread;
+    int pad;                              /* the last input came from a controller: the hints show its buttons */
     mc_hit hit[128];
     int hits;
 } mc_ui;
