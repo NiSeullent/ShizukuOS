@@ -429,7 +429,12 @@ enum {
     SHZ_WOP_SET_TITLE_ART,              /* the title drawn by user32 with the outline fonts: w x h coverage bytes (rows of w) at
                                            bits, w <= SHZ_TITLE_ART_W, h <= SHZ_TITLE_ART_H; w = 0 drops it. A new window text
                                            drops it too */
+    SHZ_WOP_CAPTURE,                    /* the composed screen: x, y, w, h (screen) into bits (0x00RRGGBB rows of stride);
+                                           no window. -> alpha = a number that changes with the screen. Used by gdi32 for
+                                           reads of the screen DC (kernel64/gfx_capture.c) */
 };
+#define SHZ_WDA_SECURE 0x5345u          /* SetWindowDisplayAffinity: while such a window covers the screen (a lock screen),
+                                           nothing can be captured */
 
 /* ---- effects (kernel64/gfx_fx.c, exported to applications by dwmapi.dll) ---- */
 typedef struct {
