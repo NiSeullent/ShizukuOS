@@ -1,0 +1,2 @@
+{"description": "ShizukuOS Desktop Window Manager API",
+ "libs": ["user32", "gdi32"]}

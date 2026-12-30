@@ -202,6 +202,8 @@ typedef struct {
 #define SHZ_POS_HIDDEN 0x10u
 /* private SetWindowPos flag: resizing keeps the maximised/minimised state (user32 fitting a maximised window to the work area) */
 #define SHZ_SWP_KEEPSTATE 0x80000000u
+/* private SetWindowPos flag: the move or resize is animated (snapping) */
+#define SHZ_SWP_ANIMATE 0x40000000u
 
 /* NtUserShowWindow */
 typedef struct {
@@ -416,7 +418,48 @@ enum {
     SHZ_WOP_SET_APPEARANCE,             /* flags = SHZ_LOOK_* (shzdesign.h); no window. Only the shell's process, once a
                                            shell window exists. Repaints and recomposes the whole desktop */
     SHZ_WOP_GET_APPEARANCE,             /* -> flags; no window */
+    SHZ_WOP_SET_GLASS,                  /* count (0..SHZ_GLASS_MAX) shz_glass_t at bits: liquid glass under a layered window */
+    SHZ_WOP_SET_ATTR,                   /* key = SHZ_ATTR_*, alpha = value; SHZ_ATTR_MINIMIZE_RECT: x, y, w, h (screen) */
+    SHZ_WOP_GET_ATTR,                   /* key = SHZ_ATTR_* -> alpha; BOUNDS: x, y, w, h */
+    SHZ_WOP_THUMB_REGISTER,             /* hwnd = destination (the caller's), bits = source window -> count = thumbnail id */
+    SHZ_WOP_THUMB_UPDATE,               /* count = id, flags = SHZ_THUMB_*, x,y,w,h = destination rect (client), dirty = source
+                                           rect (window coordinates), alpha = opacity 0..255 */
+    SHZ_WOP_THUMB_UNREGISTER,           /* count = id */
+    SHZ_WOP_THUMB_QUERY,                /* hwnd = any window of the desktop -> w, h = its size */
 };
+
+/* ---- effects (kernel64/gfx_fx.c, exported to applications by dwmapi.dll) ---- */
+typedef struct {
+    int32_t x, y, w, h;                 /* window coordinates */
+    uint32_t radius, material;          /* SHZ_MAT_* */
+    uint32_t tint;                      /* 0xAARRGGBB, 0: the material's own */
+    uint32_t flags;                     /* SHZ_GLASSF_* */
+} shz_glass_t;
+#define SHZ_GLASS_MAX 16
+enum { SHZ_MAT_PANEL = 0, SHZ_MAT_CLEAR, SHZ_MAT_MENU, SHZ_MAT_THIN, SHZ_MAT_SIDEBAR, SHZ_MAT_MENUBAR, SHZ_MAT_CAPTION };
+#define SHZ_GLASSF_DARK 1u              /* always dark, always light; neither: the system appearance */
+#define SHZ_GLASSF_LIGHT 2u
+#define SHZ_GLASSF_NO_RIM 4u            /* no lit edge and no refraction (a plain frosted area) */
+enum {
+    SHZ_ATTR_CORNER = 1,                /* SHZ_CORNER_PREF_* */
+    SHZ_ATTR_DARK,                      /* 0: system appearance, 1: dark frame, 2: light frame */
+    SHZ_ATTR_BACKDROP,                  /* 0: none, 1: the whole window of a layered window is glass (SHZ_MAT_PANEL) */
+    SHZ_ATTR_CLOAK,                     /* 1: not drawn and not hit, though still "visible" */
+    SHZ_ATTR_NO_TRANSITIONS,
+    SHZ_ATTR_CAPTION_COLOR,             /* 0x00RRGGBB, 0xFFFFFFFF: default */
+    SHZ_ATTR_TEXT_COLOR,
+    SHZ_ATTR_BORDER_COLOR,              /* 0xFFFFFFFE: no border */
+    SHZ_ATTR_MINIMIZE_RECT,             /* where the window minimises to (a dock icon) */
+    SHZ_ATTR_BOUNDS                     /* get only: the frame's screen rectangle */
+};
+enum { SHZ_CORNER_PREF_DEFAULT = 0, SHZ_CORNER_PREF_SQUARE, SHZ_CORNER_PREF_ROUND, SHZ_CORNER_PREF_SMALL };
+#define SHZ_THUMB_RECTDEST 1u           /* which fields an update carries (the DWM_TNP_* values) */
+#define SHZ_THUMB_RECTSOURCE 2u
+#define SHZ_THUMB_OPACITY 4u
+#define SHZ_THUMB_VISIBLE 8u
+#define SHZ_THUMB_CLIENTONLY 16u
+#define SHZ_THUMB_IS_VISIBLE 0x10000u   /* the value of VISIBLE / CLIENTONLY */
+#define SHZ_THUMB_IS_CLIENTONLY 0x20000u
 typedef struct {
     uint32_t op, flags;
     uint64_t hwnd;
