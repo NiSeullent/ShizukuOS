@@ -72,8 +72,9 @@ struct xhcih_function {
     struct xhcih *h;
     const struct xhcih_class *cls;          /* NULL: attach refused it */
     struct xhci_dma dma;
+    struct xhci_dma bulk;                   /* 64 KiB transfer buffer, allocated by the first large xhcih_fn_bulk */
     void *user;
-    uint8_t used,device,number,pipes;
+    uint8_t used,device,number,pipes,no_bulk;
     struct xhcih_fn_pipe pipe[XHCIH_FN_ENDPOINTS];
 };
 struct xhcih_device {
@@ -91,7 +92,7 @@ struct xhcih {
     struct xhcih_device device[XHCIH_DEVICES];
     struct shz_hid_layout layout[XHCIH_LAYOUTS];
     uint8_t layout_used[XHCIH_LAYOUTS];
-    uint8_t port_usb2[XHCIH_PORTS],port_type[XHCIH_PORTS];
+    uint8_t port_major[XHCIH_PORTS],port_type[XHCIH_PORTS];  /* major: 2 or 3 (0: no protocol) */
     uint8_t port_child[XHCIH_PORTS],port_attempts[XHCIH_PORTS];
     uint8_t slot_device[256];               /* device index+1 */
     uint32_t stride,next_id,port_dirty,leds,dead;
