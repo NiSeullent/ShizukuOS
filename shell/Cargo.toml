@@ -11,7 +11,8 @@ authors = ["trifonovsdev"]
 
 [workspace.dependencies]
 tiny-skia = "0.12.0"
-ab_glyph = "0.2"
+ttf-parser = "0.25"
+zeno = "0.3"
 
 [profile.release]
 opt-level = 3

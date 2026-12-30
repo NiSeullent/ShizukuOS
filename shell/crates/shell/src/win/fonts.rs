@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::sync::Mutex;
 
-use macrust_ui::text::{FontArc, Script, Text};
+use macrust_ui::text::{Face, Script, Text};
 use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, HWND, LPARAM, WPARAM};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Storage::FileSystem::{
@@ -23,7 +23,7 @@ use crate::fonts_logic;
 pub const WM_APP_FONTS: u32 = WM_APP + 60;
 
 /// Loaded on the worker, waiting for the UI thread.
-static ARRIVED: Mutex<Vec<(FontArc, u8)>> = Mutex::new(Vec::new());
+static ARRIVED: Mutex<Vec<(Face, u8)>> = Mutex::new(Vec::new());
 static OPENED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
 fn font_path(file: &str) -> String {
@@ -51,15 +51,13 @@ fn map(path: &str) -> Option<&'static [u8]> {
     }
 }
 
-fn open(file: &str) -> Option<FontArc> {
+fn open(file: &str) -> Option<Face> {
     let data = map(&font_path(file))?;
-    match ab_glyph::FontRef::try_from_slice_and_index(data, 0) {
-        Ok(f) => Some(FontArc::new(f)),
-        Err(_) => {
-            log(format!("fonts: {file} does not parse"));
-            None
-        }
+    let face = Face::from_static(data);
+    if face.is_none() {
+        log(format!("fonts: {file} does not parse"));
     }
+    face
 }
 
 fn load(script: Script) {
