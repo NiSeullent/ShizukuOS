@@ -273,6 +273,14 @@ def load_gfxlibs():
     return mod
 
 
+def load_media():
+    """media/build.py (the media engine), loaded by path like gfxlibs."""
+    spec = importlib.util.spec_from_file_location("media_build", W64 / "media" / "build.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def build_apps(module_libs=(), crt_obj=None):
     apps = {}
     for src in sorted((W64 / "tests").glob("t_*.c")):
@@ -310,7 +318,7 @@ def build_setup(module_libs=(), crt_obj=None):
 
 # windowed programs: no console is created for them
 GUI_APPS = {"editor", "games", "music", "calc", "paint", "taskmgr", "clock", "archive", "sysinfo", "charmap", "snake", "reversi",
-            "sudoku", "mediacenter", "snip"}
+            "sudoku", "mediacenter", "player", "snip"}
 
 
 def build_sys_apps(module_libs=(), crt_obj=None):
@@ -648,7 +656,8 @@ def main():
     wine_paths = {path.replace("/", "\\").upper() for path, _ in wine_files}
     overrides = {name for name in modules if f"\\SHZ\\SYS64\\{name}.dll".upper() in wine_paths}
     gfx_files, gfx_info = gfx.link_dlls()           # needs the ucrtbase and vcruntime140 import libraries
-    runtime_libs = sorted(set(modules) | set(wine_info) | set(gfx_info))
+    media_files, media_info = load_media().build(OUT)    # shzmedia.dll (FFmpeg, dav1d); needs the module import libraries
+    runtime_libs = sorted(set(modules) | set(wine_info) | set(gfx_info) | {"shzmedia"})
     crt_obj, crt_cmd = build_crt()
     apps = build_apps(runtime_libs, crt_obj)
     setup_exe, _ = build_setup(runtime_libs, crt_obj)
@@ -664,6 +673,7 @@ def main():
     files += wine_files
     files += [entry for m in modules.values() for entry in m["image_files"]]     # TLS root bundle and notices
     files += gfx_files
+    files += media_files
     packed = {path.upper() for path, _ in files}     # wineport may already pack NotoSans.ttf (same pinned file)
     files += [f for f in load_gfxlibs().font_files(gfx.tree) if f[0].upper() not in packed]
     files += design_files()
@@ -761,6 +771,7 @@ def main():
         "wineport": wine_info,
         "third_party": {n: m["thirdparty"] for n, m in modules.items() if m["thirdparty"]},
         "gfxlibs": gfx_info,
+        "media": media_info,
         "desktop": desktop_info,
         "shell": {"default_image": "\\SHZ\\SYS64\\SHIZUKU_SHELL.EXE", "built": "shizuku_shell" in sys_apps,
                   "import_audit": shell_import_audit, "legacy_selectable": "shz.shell=shzdesk"},
