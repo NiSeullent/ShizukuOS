@@ -15,13 +15,20 @@ pub struct Entry {
     pub target: String,
     pub kind: Kind,
     lower: String,
+    /// Lowercase words it can also be found by ("calc" for 계산기).
+    words: String,
 }
 
 impl Entry {
     pub fn new(name: impl Into<String>, target: impl Into<String>, kind: Kind) -> Self {
         let name = name.into();
         let lower = name.to_lowercase();
-        Self { name, target: target.into(), kind, lower }
+        Self { name, target: target.into(), kind, lower, words: String::new() }
+    }
+
+    pub fn with_words(mut self, words: &str) -> Self {
+        self.words = words.to_lowercase();
+        self
     }
 }
 
@@ -133,7 +140,9 @@ impl Index {
         let named = self.entries.iter().any(|e| app(e) && score(&e.lower, &q, &words, false).is_some_and(|s| s >= WORD_MATCH));
         for (i, e) in self.entries.iter().enumerate() {
             let fuzzy = !named && app(e) && q.chars().count() >= 2;
-            if let Some(s) = score(&e.lower, &q, &words, fuzzy) {
+            // A keyword ranks below any word of a name.
+            let keyword = || (q.chars().count() >= 2 && e.words.split_whitespace().any(|w| w.starts_with(&q))).then_some(WORD_MATCH - 50);
+            if let Some(s) = score(&e.lower, &q, &words, fuzzy).or_else(keyword) {
                 let len_penalty = (e.lower.chars().count() as i32 / 4).min(30);
                 hits.push((s + kind_bonus(e.kind) - len_penalty, i));
             }

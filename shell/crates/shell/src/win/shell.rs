@@ -20,7 +20,7 @@ use macrust_ui::{Ctx, Key, Mods, WinRect};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, SetFocus, VK_A,
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, VK_A,
     VK_BACK, VK_CONTROL, VK_D, VK_DELETE, VK_DOWN, VK_E, VK_END, VK_ESCAPE, VK_HOME, VK_I, VK_LEFT, VK_LWIN, VK_MENU, VK_N,
     VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP,
 };
@@ -296,7 +296,7 @@ impl Shell {
         self.dock.set_screen(w, h, self.scale);
         self.spot.set_screen(w, h, self.scale);
         self.apps.set_screen(w, h, self.scale);
-        self.apps.set_catalogue(self.programs.iter().map(|p| AppItem { name: p.name.into(), target: p.id.into() }), false);
+        self.apps.set_catalogue(self.programs.iter().map(|p| AppItem { name: p.name.into(), target: p.id.into(), words: p.words.into() }), false);
         // The launcher sorts, and speaks of apps by their sorted position.
         self.apps_list = self.apps.items().iter().filter_map(|a| self.programs.iter().find(|p| p.id == a.target).copied()).collect();
         self.refresh(true);
@@ -914,10 +914,6 @@ impl Shell {
     fn focus(&self, h: HWND) {
         unsafe {
             let _ = SetForegroundWindow(h);
-            // Activation alone does not always move keyboard focus here: a
-            // window that is already the queue's active one gets no
-            // WM_ACTIVATE, so typing into the launcher would go nowhere.
-            let _ = SetFocus(Some(h));
             SetTimer(Some(self.bar_s.hwnd), TIMER_CARET, 265, None);
         }
     }

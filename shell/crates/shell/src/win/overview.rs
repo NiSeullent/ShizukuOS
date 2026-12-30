@@ -80,10 +80,15 @@ pub struct Overview {
 
 impl Overview {
     pub fn new() -> Self {
+        // A new Motion is already opening (upstream makes one per showing).
+        // This one lives as long as the shell, so it starts closed; otherwise
+        // the overview swallows every key until something closes it.
+        let mut motion = Motion::new(false);
+        motion.set_open(false);
         Self {
             s: Surface::new(CLASS, "ShizukuOS Overview", WINDOW_EX_STYLE(0), true),
             cards: Vec::new(),
-            motion: Motion::new(false),
+            motion,
             hover: None,
             chosen: None,
             thumbs: None,
