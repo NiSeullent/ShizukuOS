@@ -14,6 +14,12 @@
  *    frame the driver/hardware has decrypted, remove the CCMP header and MIC, set WLAN_RX_DECRYPTED and give the 48-bit
  *    packet number in pn (the core does replay protection). Protected data frames that could not be decrypted are
  *    dropped by the driver. Protected management frames that the hardware did not decrypt are passed up unchanged.
+ *  - A hardware de-aggregated A-MSDU delivered as several frames with one packet number: set WLAN_RX_AMSDU_SUBFRAME on
+ *    every frame after the first, or the core takes them for replays.
+ *  - The core checks packet numbers per key and TID and refuses older ones, so a driver that receives A-MPDUs must
+ *    deliver them in order.
+ *  - tx() may be called from inside poll(), through up->rx() (the IP stack answers ARP and ICMP at once).
+ *    up->link_lost() is only recorded and acted upon after poll() returns, so it is safe to call from anywhere in it.
  *  - scan() is asynchronous: beacons and probe responses arrive through up->rx(), then up->scan_done().
  *  - join() tunes to the BSS and keeps the radio there for authentication and association; assoc() follows a successful
  *    association; leave() removes the station and all keys and is safe in any state.
@@ -24,6 +30,7 @@
 #include "../abi/shz_wlan.h"
 
 #define WLAN_RX_DECRYPTED SHZ_WLAN_RX_DECRYPTED
+#define WLAN_RX_AMSDU_SUBFRAME 0x100u   /* not the first frame made out of one hardware A-MSDU: repeats the packet number */
 
 typedef struct {
     uint32_t flags;             /* WLAN_RX_* */
@@ -54,7 +61,19 @@ typedef struct {
 } wlan_ops_t;
 
 extern const wlan_ops_t wlan_ops_iwx;                    /* nic_iwx.c */
+extern const wlan_ops_t wlan_ops_wlansim;                /* nic_wlansim.c: test radio, boot flag shz.wlansim */
 
 /* One line about the radio for shz_wlan_info.status (wlan_core.c). */
 void wlan_set_status(const char *text);
+
+/* ---- between nic_core.c and wlan_core.c (not for drivers) ---- */
+void wlan_attach(const wlan_ops_t *ops, const uint8_t mac[6]);   /* a radio probed successfully */
+void wlan_probe_failed(const char *driver);              /* a radio matched but did not start */
+int wlan_present(void);
+int wlan_link_up(void);                                  /* port authorized */
+void wlan_get_mac(uint8_t mac[6]);
+int wlan_send_eth(const uint8_t *frame, uint32_t len);   /* net lock held */
+unsigned wlan_poll(void);                                /* net lock held; frames go to nic_wlan_deliver() */
+void nic_wlan_deliver(const uint8_t *frame, uint32_t len);
+void nic_wlan_port_closed(void);
 #endif

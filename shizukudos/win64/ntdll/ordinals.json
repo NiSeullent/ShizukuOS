@@ -513,6 +513,8 @@
     "NtShzSetupTarget": 510,
     "ZwShzSetupTarget": 511,
     "NtShutdownSystem": 512,
-    "ZwShutdownSystem": 513
+    "ZwShutdownSystem": 513,
+    "NtShzWlan": 514,
+    "ZwShzWlan": 515
   }
 }

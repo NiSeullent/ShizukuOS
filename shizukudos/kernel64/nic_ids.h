@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * PCI ids of the Ethernet controllers Kernel64 drives (nic_e1000.c, nic_rtl8168.c, nic_virtio.c, net_rtl8139.c). One list
+ * PCI ids of the network controllers Kernel64 drives (nic_e1000.c, nic_rtl8168.c, nic_virtio.c, net_rtl8139.c, ...). One list
  * shared by the drivers and by the binding tables (ntdrv_catalog.c, ntdrv_catalog_import.c, ntdrv_pnp.c).
  * Freestanding and header-only: the catalogue files are also built as host tests.
- * The Intel ids are the copper parts listed by the GPL-2.0 Linux e1000/e1000e drivers (e1000e/hw.h).
+ * The Intel ids are the copper parts listed by the GPL-2.0 Linux e1000/e1000e drivers (e1000e/hw.h); the igb/igc and
+ * RTL8125 ids are those of OpenBSD's pcidevs.
  */
 #ifndef K64_NIC_IDS_H
 #define K64_NIC_IDS_H
@@ -12,6 +13,9 @@
 #define SHZ_BRINGUP_DRV_NET_E1000 11u
 #define SHZ_BRINGUP_DRV_NET_RTL8168 12u
 #define SHZ_BRINGUP_DRV_NET_VIRTIO 13u
+#define SHZ_BRINGUP_DRV_NET_IGC 14u              /* nic_igc.c: igb and igc families */
+#define SHZ_BRINGUP_DRV_NET_RTL8125 15u
+#define SHZ_BRINGUP_DRV_NET_IWX 16u              /* nic_iwx.c: Intel Wi-Fi 6/6E */
 
 /* Ordered: later families include the quirks of earlier PCH ones where the driver compares with >=. */
 enum nic_e1000_family {
@@ -63,6 +67,64 @@ static inline enum nic_e1000_family nic_e1000_family_of(uint16_t vendor, uint16_
 static inline int nic_is_rtl8168(uint16_t vendor, uint16_t device)
 {
     return vendor == 0x10ec && (device == 0x8168 || device == 0x8161 || device == 0x8136);
+}
+
+/* nic_igc.c: the Intel controllers with advanced descriptors. Copper variants only (no fibre, SerDes or SGMII). */
+enum nic_igc_family {
+    NIC_IGC_NONE = 0,
+    NIC_IGC_82575,              /* 82575EB / 82575GB */
+    NIC_IGC_82576,              /* QEMU "igb" */
+    NIC_IGC_82580,
+    NIC_IGC_I350,
+    NIC_IGC_I210,               /* I210 and I211 */
+    NIC_IGC_I225                /* I220-V, I221-V, I225, I226: the "igc" 2.5GbE parts */
+};
+
+#define NIC_IGC_ID_LIST(X) \
+    X(10A7, 82575) X(10D6, 82575) X(10E2, 82575) \
+    X(10C9, 82576) X(10E8, 82576) X(1526, 82576) X(150A, 82576) \
+    X(150E, 82580) X(1516, 82580) \
+    X(1521, I350) \
+    X(1533, I210) X(1534, I210) X(1535, I210) X(157B, I210) X(1539, I210) \
+    X(15F2, I225) X(15F3, I225) X(15F7, I225) X(15F8, I225) X(15FD, I225) X(0D9F, I225) X(3100, I225) X(3101, I225) \
+    X(5502, I225) X(125B, I225) X(125C, I225) X(125D, I225) X(125E, I225) X(125F, I225) X(3102, I225) X(5503, I225)
+
+static inline enum nic_igc_family nic_igc_family_of(uint16_t vendor, uint16_t device)
+{
+    if (vendor != 0x8086)
+        return NIC_IGC_NONE;
+    switch (device) {
+#define NIC_IGC_CASE(id, fam) case 0x##id: return NIC_IGC_##fam;
+    NIC_IGC_ID_LIST(NIC_IGC_CASE)
+#undef NIC_IGC_CASE
+    default:
+        return NIC_IGC_NONE;
+    }
+}
+
+/* RTL8125 (2.5GbE, including the Killer E3000) and RTL8126 (5GbE); nic_rtl8125.c. */
+static inline int nic_is_rtl8125(uint16_t vendor, uint16_t device)
+{
+    return vendor == 0x10ec && (device == 0x8125 || device == 0x8126 || device == 0x3000);
+}
+
+/* nic_iwx.c: Intel Wi-Fi AX200, AX201, AX210 and AX211 (ids from OpenBSD if_iwx.c; the BZ Wi-Fi 7 part is left out). */
+#define NIC_IWX_ID_LIST(X) \
+    X(2723) X(02F0) X(06F0) X(A0F0) X(34F0) X(3DF0) X(4DF0) X(43F0) \
+    X(2725) X(2726) X(51F0) X(54F0) X(7AF0) X(7F70) X(7A70) X(51F1) X(7E40)
+
+static inline int nic_is_iwx(uint16_t vendor, uint16_t device)
+{
+    if (vendor != 0x8086)
+        return 0;
+    switch (device) {
+#define NIC_IWX_CASE(id) case 0x##id:
+    NIC_IWX_ID_LIST(NIC_IWX_CASE)
+#undef NIC_IWX_CASE
+        return 1;
+    default:
+        return 0;
+    }
 }
 
 /* virtio-net: modern id 1af4:1041, transitional 1af4:1000. */

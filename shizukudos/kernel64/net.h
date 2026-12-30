@@ -1,10 +1,15 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * Kernel64 network stack: declarations shared by net_core.c (Ethernet/ARP/IPv4/ICMP, threads, buffers),
- * net_udp.c, net_tcp.c, net_dhcp.c, net_dns.c, net_sock.c (kernel sockets + syscalls 0x80-0x8f) and the NIC layer
- * nic_core.c with its drivers (net_rtl8139.c, nic_e1000.c, nic_rtl8168.c, nic_virtio.c).
+ * net_ip6.c (IPv6/ICMPv6/fragments/path MTU), net_ip6_nd.c (neighbor discovery, SLAAC, DAD, MLD), net_udp.c, net_tcp.c,
+ * net_dhcp.c, net_dns.c, net_sock.c (kernel sockets + syscalls 0x80-0x8f) and the NIC layer nic_core.c with its drivers.
  *
  * Scope and limits (documented once, here):
- *  - IPv4 only. No IPv6, no IP options on transmit, no multicast/IGMP, no source routing, no VLAN.
+ *  - IPv4 and IPv6. No IPv4 options on transmit, no IGMP / IPv4 multicast, no source routing, no VLAN.
+ *  - IPv6 (RFC 8200, ICMPv6 RFC 4443, ND RFC 4861, SLAAC RFC 4862 with stable random interface identifiers per RFC 7217,
+ *    RDNSS RFC 8106, path MTU RFC 8201). NOT implemented: DHCPv6, temporary (RFC 8981) addresses, redirects, application
+ *    multicast (only the groups ND needs, reported with MLDv1), extension headers on transmit other than Fragment (and the
+ *    router-alert Hop-by-Hop on MLD), IPsec, jumbograms. The kernel interior carries addresses as 16 bytes; IPv4 is the
+ *    v4-mapped form ::ffff:a.b.c.d and all zero means "any / none".
  *  - One Ethernet interface (the first supported controller: Intel e1000/e1000e/PCH, RTL8111/8168, virtio-net, RTL8139)
  *    plus a software loopback (127.0.0.0/8 and our own address). The NIC and DHCP exist
  *    only in the SHZ_STANDALONE profile (no Supervisor): under the Supervisor no device is passed through, so the
@@ -45,6 +50,56 @@ enum {
     WSAETIMEDOUT = 10060, WSAECONNREFUSED = 10061, WSAEHOSTUNREACH = 10065,
     WSAHOST_NOT_FOUND = 11001, WSATRY_AGAIN = 11002, WSANO_RECOVERY = 11003, WSANO_DATA = 11004
 };
+
+/* ---- transport addresses: 16 bytes in network order; IPv4 is ::ffff:a.b.c.d, all zero is "unspecified" ---- */
+typedef struct { uint8_t b[16]; } ip6_t;
+#define SHZ_AF_INET 2
+#define SHZ_AF_INET6 23
+static inline int ip6_eq(const ip6_t *a, const ip6_t *b) { return !memcmp(a->b, b->b, 16); }
+static inline int ip6_is_any(const ip6_t *a)
+{
+    unsigned i;
+    for (i = 0; i < 16; ++i)
+        if (a->b[i])
+            return 0;
+    return 1;
+}
+static inline int ip6_is_v4(const ip6_t *a)     /* v4-mapped */
+{
+    unsigned i;
+    for (i = 0; i < 10; ++i)
+        if (a->b[i])
+            return 0;
+    return a->b[10] == 0xff && a->b[11] == 0xff;
+}
+static inline ip6_t ip6_from4(ip4_t v)           /* 0 (any) stays all zero */
+{
+    ip6_t a;
+    memset(&a, 0, sizeof a);
+    if (v) { a.b[10] = a.b[11] = 0xff; wr32(a.b + 12, v); }
+    return a;
+}
+static inline ip6_t ip6_mapped(ip4_t v)         /* mapped even for 0.0.0.0: received IPv4 addresses keep their family */
+{
+    ip6_t a;
+    memset(&a, 0, sizeof a);
+    a.b[10] = a.b[11] = 0xff; wr32(a.b + 12, v);
+    return a;
+}
+/* The IPv4 address of a mapped or unspecified value; 0 for a native IPv6 address. */
+static inline ip4_t ip6_to4(const ip6_t *a) { return ip6_is_v4(a) ? rd32(a->b + 12) : 0; }
+static inline int ip6_is_linklocal(const ip6_t *a) { return a->b[0] == 0xfe && (a->b[1] & 0xc0) == 0x80; }
+static inline int ip6_is_multicast(const ip6_t *a) { return a->b[0] == 0xff; }
+static inline int ip6_is_loopback(const ip6_t *a)
+{
+    unsigned i;
+    for (i = 0; i < 15; ++i)
+        if (a->b[i])
+            return 0;
+    return a->b[15] == 1;
+}
+/* "No destination": unspecified, or the mapped form of 0.0.0.0. */
+static inline int ip6_is_null(const ip6_t *a) { return ip6_is_any(a) || (ip6_is_v4(a) && !ip6_to4(a)); }
 
 /* ---- configuration and counters ---- */
 enum { DHCP_OFF = 0, DHCP_INIT, DHCP_SELECTING, DHCP_REQUESTING, DHCP_BOUND, DHCP_RENEWING, DHCP_REBINDING };
@@ -129,10 +184,10 @@ int32_t ip_route_src(ip4_t dst, ip4_t *src, uint32_t *mtu);     /* source addres
 int ip_is_local(ip4_t a);                       /* 127/8, our address, 0.0.0.0 excluded */
 int ip_is_broadcast(ip4_t a);
 void arp_learn(ip4_t ip, const uint8_t mac[6]);
-int32_t net_ping(ip4_t dst, uint16_t id, uint16_t seq, uint32_t payload_len, uint32_t timeout_ms, uint32_t *rtt_ms);
+int32_t net_ping(const ip6_t *dst, uint16_t id, uint16_t seq, uint32_t payload_len, uint32_t timeout_ms, uint32_t *rtt_ms);
 void icmp_send_unreach(ip4_t to, uint8_t code, const uint8_t *orig_ip_packet, uint32_t orig_len);
-ip4_t net_nexthop(ip4_t dst);                   /* next hop the stack would use, 0 if unroutable */
-void tcp_host_unreachable(ip4_t nexthop);       /* ARP failed for nexthop: abort connections waiting on it */
+ip6_t net_nexthop(const ip6_t *dst);            /* next hop the stack would use, unspecified if unroutable */
+void tcp_host_unreachable(const ip6_t *nexthop);/* ARP / ND failed for nexthop: abort connections waiting on it */
 #define NET_L4_MAX 65536
 extern uint8_t g_l4[];                          /* NET_L4_MAX + 128 bytes: transport composition buffer (lock held) */
 void net_timers(uint64_t now);                  /* called every ~10 ms by the net thread (lock held) */
@@ -140,20 +195,72 @@ void net_dhcp_apply(ip4_t ip, ip4_t mask, ip4_t gw, ip4_t dns0, ip4_t dns1, ip4_
 void net_deconfigure(void);
 void net_arp_flush(void);                       /* forget every neighbour (test hook, control op 3) */
 
+/* ---- family independent transmit (net_core.c): `src` NULL or unspecified = chosen by routing ---- */
+int32_t net_output(uint8_t proto, const ip6_t *src, const ip6_t *dst, const uint8_t *payload, uint32_t len);
+int32_t net_route_src(const ip6_t *dst, ip6_t *src, uint32_t *mtu);
+uint32_t net_csum_pseudo(const ip6_t *src, const ip6_t *dst, uint8_t proto, uint32_t len);
+int net_is_local(const ip6_t *a);               /* an address of this host (loopback included) */
+void net_send_port_unreach(const ip6_t *to, const uint8_t *orig_packet, uint32_t orig_len);
+int net_eth_tx(const uint8_t *frame, uint32_t len);                /* nic_send + counter */
+void net_lo_push(const uint8_t *ip_packet, uint32_t len);
+void net_ping_reply(const ip6_t *src, uint16_t id, uint16_t seq);
+void net_ping_error(uint16_t id, uint16_t seq, int32_t err);
+
+/* ---- IPv6 (net_ip6.c) ---- */
+#define IP6_HLEN 40
+#define IP6_MIN_MTU 1280
+#define IPPROTO_ICMPV6_ 58
+void ip6_input(const uint8_t *pkt, uint32_t len, const uint8_t *smac);     /* smac NULL: from the loopback queue */
+/* hlim 0 = default. hbh_alert: prefix a Hop-by-Hop router alert (MLD). */
+int32_t ip6_output(uint8_t next, const ip6_t *src, const ip6_t *dst, const uint8_t *payload, uint32_t len, uint8_t hlim,
+                   int hbh_alert);
+int32_t ip6_route_src(const ip6_t *dst, ip6_t *src, uint32_t *mtu);
+uint16_t ip6_csum(const ip6_t *src, const ip6_t *dst, uint8_t next, const uint8_t *data, uint32_t len);   /* 0 = verifies */
+int32_t ip6_send_echo(const ip6_t *dst, uint16_t id, uint16_t seq, uint32_t payload_len);
+void ip6_send_port_unreach(const ip6_t *to, const uint8_t *orig_packet, uint32_t orig_len);
+void ip6_timers(uint64_t now);                  /* reassembly and path MTU expiry, then neighbor discovery */
+void ip6_flush_pmtu(void);
+
+/* ---- neighbor discovery and address configuration (net_ip6_nd.c) ---- */
+void nd6_start(void);                           /* NIC present and link state known: link-local DAD + router solicitation */
+void nd6_reset(void);                           /* link came up: forget addresses/routers/neighbors, start over */
+void nd6_timers(uint64_t now);
+void nd6_flush_neighbors(void);
+void nd6_input(uint8_t type, uint8_t code, const ip6_t *src, const ip6_t *dst, uint8_t hlim, const uint8_t *msg, uint32_t len,
+               const uint8_t *smac);            /* RA, NS, NA, MLD query (checksum already verified) */
+int nd6_is_local(const ip6_t *a);               /* one of our usable unicast addresses (tentative excluded) */
+int nd6_accepts_dst(const ip6_t *dst);          /* unicast (also tentative) or a multicast group we are in */
+int nd6_select_source(const ip6_t *dst, ip6_t *src);
+/* Next hop for an off-host destination: 0 and *nexthop, or WSAENETUNREACH. */
+int32_t nd6_nexthop(const ip6_t *dst, ip6_t *nexthop);
+/* Puts the IPv6 packet at pkt (ETH_HLEN headroom) on the wire: multicast directly, unicast through the neighbor cache. */
+int32_t nd6_transmit(const ip6_t *nexthop, uint8_t *pkt, uint32_t len);
+uint32_t nd6_link_mtu(void);
+uint8_t nd6_hop_limit(void);
+const ip6_t *nd6_rdnss(unsigned i);             /* RFC 8106 servers, NULL when fewer than i + 1 */
+int nd6_have_routable_address(void);            /* a preferred/deprecated address that is not link-local */
+struct shz_net6_info;
+void nd6_get_info(struct shz_net6_info *out);
+
 /* ---- UDP (net_udp.c) ---- */
 struct sock;
-void udp_input(ip4_t src, ip4_t dst, const uint8_t *seg, uint32_t len, const uint8_t *ip_packet, uint32_t ip_len);
-int32_t udp_send(struct sock *s, ip4_t dip, uint16_t dport, const uint8_t *data, uint32_t len, ip4_t src_override);
+void udp_input(const ip6_t *src, const ip6_t *dst, const uint8_t *seg, uint32_t len, const uint8_t *ip_packet, uint32_t ip_len);
+int32_t udp_send(struct sock *s, const ip6_t *dip, uint16_t dport, const uint8_t *data, uint32_t len);
 int32_t udp_send_raw(ip4_t src, ip4_t dst, uint16_t sport, uint16_t dport, const uint8_t *data, uint32_t len, int limited_broadcast);
-void udp_icmp_error(const uint8_t *orig_ip, uint32_t len, int32_t err);
+/* An ICMP error quoting a datagram we sent from `sport` to `dst`:`dport`. */
+void udp_icmp_error(uint16_t sport, const ip6_t *dst, uint16_t dport, int32_t err);
 
 /* ---- DHCP / DNS ---- */
 void dhcp_start(void);                          /* begins DISCOVER (lock held) */
 void dhcp_timer(uint64_t now);
 int dhcp_input(ip4_t src, const uint8_t *data, uint32_t len);     /* UDP payload to port 68; returns 1 if consumed */
 void dhcp_renew_now(void);                      /* test hook: force the RENEWING transition */
-/* Resolves `name` (A records only) with the configured DNS server or `server`:`port` if server != 0. Lock NOT held. */
-int32_t dns_resolve(const char *name, ip4_t *out, unsigned max, unsigned *count, ip4_t server, uint16_t port);
+/* Resolves `name` with the configured DNS servers, or `server`:`port` if server is given. `want` is DNS_WANT_A and/or
+ * DNS_WANT_AAAA; A results are returned in the mapped form. Lock NOT held. */
+#define DNS_WANT_A 1u
+#define DNS_WANT_AAAA 2u
+#define DNS_MAX_ADDR 8
+int32_t dns_resolve(const char *name, unsigned want, ip6_t *out, unsigned max, unsigned *count, const ip6_t *server, uint16_t port);
 void dns_flush_cache(void);
 
 /* ---- sockets ---- */
@@ -162,7 +269,7 @@ enum { EV_READ = 1, EV_WRITE = 2, EV_OOB = 4, EV_ACCEPT = 8, EV_CONNECT = 16, EV
 
 typedef struct dgram {
     struct dgram *next;
-    ip4_t src;
+    ip6_t src;
     uint16_t sport, len;
     uint8_t data[];
 } dgram_t;
@@ -175,7 +282,8 @@ typedef struct sock {
     int refs;                                   /* 1 while the handle exists + in-flight syscalls */
     int dead;                                   /* last handle closed */
     int bound;
-    ip4_t lip, rip;                             /* 0 = any / unconnected */
+    ip6_t lip, rip;                             /* all zero = any / unconnected */
+    uint8_t family, v6only;                     /* SHZ_AF_INET / SHZ_AF_INET6; IPV6_V6ONLY (Windows default: on) */
     uint16_t lport, rport;
     uint32_t nonblock : 1, reuse : 1, broadcast : 1, keepalive : 1, nodelay : 1, linger_on : 1, listening : 1,
              connected : 1, kernel_owned : 1, shut_rd : 1, noconnreset : 1, connecting : 1, want_write : 1,
@@ -204,11 +312,14 @@ void sock_close_kernel(sock_t *s);              /* lock held */
 void sock_release(sock_t *s);                   /* drops one ref; frees when dead and unreferenced (lock held) */
 void sock_notify(sock_t *s);                    /* state changed: wake sleepers, signal WSAEventSelect event */
 void sock_extensions_poll(void);                /* net lock held; progress and reap canceled requests */
-int sock_port_in_use(int type, ip4_t lip, uint16_t lport, const sock_t *except, int reuse);
+/* -1 if socket `s` does not receive traffic for local address `dst`, else a preference (bound address, same family). */
+int sock_local_score(const sock_t *s, const ip6_t *dst);
+/* Would binding socket `s` to lip:lport collide with another socket? */
+int sock_port_in_use(const sock_t *s, const ip6_t *lip, uint16_t lport, int reuse);
 uint16_t sock_alloc_port(int type);
 uint32_t sock_poll_mask(sock_t *s);             /* Winsock POLL* mask */
 /* Kernel-side datagram helpers (DNS resolver): lock held; block via net_sleep. */
-int32_t ksock_recvfrom(sock_t *s, uint8_t *buf, uint32_t cap, uint32_t *got, ip4_t *from, uint16_t *fport, uint32_t timeout_ms);
+int32_t ksock_recvfrom(sock_t *s, uint8_t *buf, uint32_t cap, uint32_t *got, ip6_t *from, uint16_t *fport, uint32_t timeout_ms);
 
 /* ---- TCP (net_tcp.c) ---- */
 enum { TCPS_CLOSED = 0, TCPS_LISTEN, TCPS_SYN_SENT, TCPS_SYN_RCVD, TCPS_ESTABLISHED, TCPS_FIN_WAIT_1, TCPS_FIN_WAIT_2, TCPS_CLOSE_WAIT,
@@ -222,7 +333,7 @@ typedef struct tcb {
     uint8_t state;
     uint8_t fin_queued, fin_sent, fin_acked, rcvd_fin, ack_now, ack_pending, in_recovery, rtt_timing, passive;
     uint8_t shut_rd, timed_out, queued, was_est;  /* queued: sits in its listener's accept queue; was_est: reached ESTABLISHED */
-    ip4_t lip, rip;
+    ip6_t lip, rip;
     uint16_t lport, rport;
     uint32_t iss, irs;
     uint32_t snd_una, snd_nxt, snd_max, snd_wnd, snd_wl1, snd_wl2, snd_max_wnd;
@@ -241,7 +352,7 @@ typedef struct tcb {
 } tcb_t;
 extern tcb_t *g_tcbs;
 
-tcb_t *tcp_connect(sock_t *s, ip4_t dst, uint16_t dport, int32_t *err);
+tcb_t *tcp_connect(sock_t *s, const ip6_t *dst, uint16_t dport, int32_t *err);
 int32_t tcp_listen(sock_t *s, uint32_t backlog);
 tcb_t *tcp_accept_dequeue(sock_t *l);
 void tcp_output(tcb_t *t);
@@ -250,7 +361,12 @@ void tcp_shutdown_write(tcb_t *t);
 void tcp_keepalive_changed(tcb_t *t);
 void tcp_abort(tcb_t *t, int send_rst);         /* RST + CLOSED */
 void tcp_sock_closed(sock_t *s);                /* application closed: orphan or reset */
-void tcp_input(ip4_t src, ip4_t dst, const uint8_t *seg, uint32_t len);
+void tcp_input(const ip6_t *src, const ip6_t *dst, const uint8_t *seg, uint32_t len);
+/* ICMPv6 error about a segment of ours (`seq` from the quoted header). mtu != 0: packet too big. */
+int tcp_icmp6_error(const ip6_t *lip, uint16_t lport, const ip6_t *rip, uint16_t rport, uint32_t seq, uint32_t mtu, int32_t err);
+int udp_port_bound(uint16_t port);              /* some datagram socket owns this local port */
+int net_ping_pending(uint16_t id, uint16_t seq);
+
 void tcp_timers(uint64_t now);
 void tcp_flush_acks(void);
 int tcp_can_write(const tcb_t *t);
@@ -265,8 +381,9 @@ void net_sock_process_exited(process_t *p);       /* Core process_teardown after
 
 /* ---- ABI structures shared with ws2_32.dll (layout = Windows x64) ---- */
 struct shz_sockaddr_in { uint16_t family; uint16_t port_be; uint32_t addr_be; uint8_t zero[8]; };
+struct shz_sockaddr_in6 { uint16_t family; uint16_t port_be; uint32_t flowinfo; uint8_t addr[16]; uint32_t scope_id; };
+#define SHZ_IFINDEX_ETH 2                       /* interface index (and link-local scope id) of the Ethernet interface */
 struct shz_pollent { uint64_t handle; int16_t events; int16_t revents; uint32_t pad; };
-#define SHZ_AF_INET 2
 #define POLLRDNORM 0x0100
 #define POLLRDBAND 0x0200
 #define POLLIN (POLLRDNORM | POLLRDBAND)
@@ -287,4 +404,31 @@ struct shz_net_info {
     uint32_t lease_secs, lease_remaining_secs, dhcp_state;
 };
 struct shz_tcp_row { uint32_t lip_be, rip_be; uint16_t lport, rport; uint32_t state; uint32_t snd_una, snd_nxt, rcv_nxt, cwnd, rto; };
+
+/* NtShzNetResolve extended form: namelen carries the SHZ_RESOLVE_* flags, results are struct shz_addr, and the server
+ * argument (when non-zero) is a user pointer to a 16-byte address. Without SHZ_RESOLVE_EX: A records as u32 (legacy). */
+#define SHZ_RESOLVE_EX    0x10000u
+#define SHZ_RESOLVE_A     0x20000u
+#define SHZ_RESOLVE_AAAA  0x40000u
+struct shz_addr { uint16_t family, pad; uint32_t scope_id; uint8_t addr[16]; };
+
+/* NetQuery class 6: IPv6 configuration. */
+#define SHZ_IP6_MAX_ADDR 8
+enum { SHZ_IP6_TENTATIVE = 1, SHZ_IP6_PREFERRED = 2, SHZ_IP6_DEPRECATED = 3, SHZ_IP6_DUPLICATE = 4 };
+enum { SHZ_IP6_ORIGIN_LINKLOCAL = 1, SHZ_IP6_ORIGIN_RA = 2 };
+struct shz_ip6_addr_info { uint8_t addr[16]; uint8_t prefix_len, state, origin, pad; uint32_t preferred_secs, valid_secs; };
+struct shz_net6_info {
+    uint32_t flags;                             /* bit0 routable address, bit1 default router */
+    uint32_t naddr, ndns, mtu, hop_limit, router_secs;
+    struct shz_ip6_addr_info addr[SHZ_IP6_MAX_ADDR];
+    uint8_t gateway[16];
+    uint8_t dns[2][16];
+    uint32_t rx, tx, bad_csum, dropped, ns_tx, na_tx, rs_tx, ra_rx;
+};
+/* NetQuery class 7: buf[0..15] destination; buf[16..31] receives the source address the stack would use.
+ * NetPing: bit 31 of payload_len selects the extended form, where the destination argument is a user pointer to a
+ * struct shz_addr (IPv6, or IPv4 in the mapped form). */
+#define SHZ_PING_EX 0x80000000u
+enum { N6_RX, N6_TX, N6_BAD_CSUM, N6_DROP, N6_NS_TX, N6_NA_TX, N6_RS_TX, N6_RA_RX, N6_COUNT };
+extern uint32_t g_ip6stat[N6_COUNT];
 #endif

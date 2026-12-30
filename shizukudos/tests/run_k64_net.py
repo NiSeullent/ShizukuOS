@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """End-to-end network verification of Kernel64's TCP/IP stack and ws2_32.dll under QEMU (standalone profile, TCG).
 
-Two boots of the same images, each with one NIC (--nic: rtl8139, e1000, e1000e, virtio-net-pci or its non-transitional form;
+Two boots of the same images, each with one NIC (--nic: rtl8139, e1000, e1000e, igb, virtio-net-pci or its non-transitional form;
 the guest must bind the matching driver; --machine q35 --behind-root-port puts it on a bridged PCI bus):
 
   direct  guest NIC -> QEMU user-mode networking (SLIRP)       host servers reached as 10.0.2.2
@@ -654,6 +654,7 @@ NICS = {  # --nic (the QEMU -device model): the driver's boot line, the pci_clai
     "rtl8139": ("K64 net: rtl8139 io=", "net_rtl8139"),
     "e1000": ("K64 net: e1000 8086:100e ", "net_e1000"),
     "e1000e": ("K64 net: e1000 8086:10d3 ", "net_e1000"),
+    "igb": ("K64 net: igc 8086:10c9 ", "net_igc"),                                             # 82576
     "virtio-net-pci": ("K64 net: virtio-net 1af4:1000 ", "net_virtio"),                        # transitional id
     "virtio-net-pci-non-transitional": ("K64 net: virtio-net 1af4:1041 ", "net_virtio"),
 }

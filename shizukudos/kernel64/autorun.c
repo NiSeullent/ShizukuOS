@@ -19,6 +19,7 @@
 #include "net.h"
 #include "vfs_mounts.h"
 #include "sfs_mount.h"
+#include "wlan.h"
 
 extern void k64_dump_threads(process_t *p);
 extern process_t *process_slot(unsigned i);
@@ -61,6 +62,21 @@ static void copy_value(char *dst, size_t cap, const char *src, size_t n)
     size_t i;
     for (i = 0; i < n && i + 1 < cap; ++i) dst[i] = src[i];
     dst[i] = 0;
+}
+
+/* The Wi-Fi service (win64/apps/shzwlan) runs when a radio exists. It starts with the production desktop and with an
+ * autorun program, not with the self-test suite, whose T_WLAN.EXE drives the radio itself. Nobody waits for it.
+ * shz.nowlansvc on the command line keeps it off. */
+static void start_wlan_service(void)
+{
+    static const char image[] = "C:\\SHZ\\SYS64\\SHZWLAN.EXE";
+    process_t *p = 0;
+    thread_t *t = 0;
+    int32_t st;
+    if (k64_cmdline_has("shz.nowlansvc") || !fs_lookup(image) || net_ensure_init() || !wlan_present()) return;
+    st = ldr_create_process(0, image, "shzwlan.exe", "C:\\SHZ", &p, &t);
+    if (st) kprintf("K64 wlan: service start failed status=%x\n", (uint32_t)st);
+    else kprintf("K64 wlan: service started pid %d\n", p->pid);
 }
 
 /* Production boot profile: keep the real Win64 shell alive until it exits. A
@@ -120,6 +136,7 @@ unsigned k64_desktop(void)
     }
     /* Display, compositor and input use their normal, lazy initialisation when
      * the shell calls the graphics syscalls. Only the shell can report GUI ready. */
+    start_wlan_service();
     kprintf("K64 desktop: starting %s\n", image);
     memset(&desktop_launch,0,sizeof desktop_launch);
     desktop_launch.prepare=protect_native_desktop;
@@ -195,6 +212,7 @@ void k64_autorun(void)
     }
     kprintf("K64 autorun: starting %s (cwd %s, timeout %u s)\n", image, cwd, (unsigned)timeout_s);
     kprintf("K64 autorun: command line: %s\n", cmdline[0] ? cmdline : image);
+    start_wlan_service();
     st = ldr_create_process(0, image, cmdline[0] ? cmdline : image, cwd, &p, &t);
     if (st) {
         kprintf("K64 autorun: process creation failed, status %x\n", (uint32_t)st);
