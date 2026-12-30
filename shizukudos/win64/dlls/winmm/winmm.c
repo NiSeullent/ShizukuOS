@@ -5,8 +5,8 @@
  * waveOut* (wavout.c) and PlaySound/sndPlaySound (playsnd.c) are real consumers of the ShizukuOS Core audio service
  * (NtShzSound, shizukudos/abi/shz_audio.h): waveOutGetNumDevs is 1 only while Core reports an initialised audio function and 0
  * otherwise (then device id 0 is MMSYSERR_BADDEVICEID and the mapper MMSYSERR_NODRIVER). waveIn and all MIDI remain absent:
- * *GetNumDevs is 0, opening fails as documented and handle calls find no open device (MMSYSERR_INVALHANDLE). The mixer*, aux*
- * and joy* families are not exported.
+ * *GetNumDevs is 0, opening fails as documented and handle calls find no open device (MMSYSERR_INVALHANDLE). The mixer* and aux*
+ * families are not exported; joy* is in joy.c.
  *
  * Time base: kernel32 GetTickCount64 (the Kernel64 1 kHz system tick). Kernel64 already ticks at 1 ms, so the
  * timer period range reported by timeGetDevCaps is [1 ms, 1000000 ms] and timeBeginPeriod cannot make anything finer;
