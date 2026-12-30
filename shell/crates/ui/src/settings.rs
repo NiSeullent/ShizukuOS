@@ -1,129 +1,160 @@
-//! The Settings window in the style of macOS 26 System Settings: floating
-//! sidebar, grouped rows, live controls. The host feeds it input and writes
-//! the [`Event::Change`]s to settings.txt.
+//! The ShizukuOS Settings window, Korean first. The layout follows macRust's
+//! (a floating glass sidebar and grouped cards); the pages are only those that
+//! change or report something real on ShizukuOS.
 //!
-//! Sizes in points are measured on a macOS 26.0 screenshot of System Settings
-//! (MacRumors, "macOS Tahoe's new theming system", June 2025, 1.088 px/pt):
-//! window 715 x 625, sidebar inset 8 and ~215 wide, sidebar rows 32 with a
-//! 20 pt tile, card rows 37, card margin 20, text inset 10, switch 36 x 16,
-//! pop-up chevron disc 17.5, light-mode fills. The dark palette, the slider,
-//! the segmented control, hover and focus looks are inferred.
+//! The host fills [`Live`] with what the machine reports, feeds input in window
+//! pixels and carries out the [`Event`]s. Keys in [`Values`] are lines of
+//! settings.txt, which the shell reads too; `volume` and `muted` are applied to
+//! the sound device by the host.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
-use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
+use tiny_skia::{BlendMode, Color, FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Transform};
 
 use crate::files::art::light_glyph;
-use crate::gfx::{self, fade, rgba};
+use crate::files::format::{self, Lang};
+use crate::gfx::{self, Image, fade, rgba};
 use crate::menu::{MenuEntry, MenuEvent, PopupMenu};
-use crate::strings::SettingsStrings;
 use crate::text::{Text, Weight};
 use crate::{Ctx, Key, Mods, glyphs};
 
-pub const WINDOW_W: f32 = 715.0;
-pub const WINDOW_H: f32 = 625.0;
-pub const MIN_W: f32 = 660.0;
+pub const WINDOW_W: f32 = 760.0;
+pub const WINDOW_H: f32 = 620.0;
+pub const MIN_W: f32 = 620.0;
 pub const MIN_H: f32 = 420.0;
+pub const TITLE: &str = "설정";
 
+/// Corner radius of the window itself, drawn by its own alpha.
+pub const WINDOW_R: f32 = 20.0;
 const INSET: f32 = 8.0;
-const SIDEBAR_W: f32 = 215.0;
-const SIDEBAR_R: f32 = 18.0;
+const SIDEBAR_W: f32 = 210.0;
+const SIDEBAR_R: f32 = 14.0;
 const TOOLBAR_H: f32 = 52.0;
-/// The Finder's traffic lights.
 const LIGHT_D: f32 = crate::files::layout::LIGHT_D;
 const LIGHT_PITCH: f32 = crate::files::layout::LIGHT_PITCH;
 const LIGHT_X: f32 = crate::files::layout::LIGHT_X;
 const LIGHT_CY: f32 = crate::files::layout::LIGHT_CY;
 
-const SB_TOP: f32 = 56.0;
-const SB_ROW: f32 = 32.0;
-const SB_PILL: f32 = 30.0;
-const SB_PILL_R: f32 = 8.0;
-const SB_GAP: f32 = 13.0;
+const SB_TOP: f32 = 52.0;
+const SB_ROW: f32 = 31.0;
+const SB_PILL: f32 = 29.0;
+const SB_GAP: f32 = 10.0;
 const SB_TILE: f32 = 20.0;
 
 const MARGIN: f32 = 20.0;
-/// Cards stop growing here; the column stays centred in a wider window.
-const CARD_MAX: f32 = 600.0;
-const ROW_H: f32 = 37.0;
+const CARD_MAX: f32 = 620.0;
+const ROW_H: f32 = 40.0;
 const NOTE_FONT: f32 = 11.0;
-const NOTE_LINE: f32 = 14.0;
+const NOTE_LINE: f32 = 15.0;
 const FONT: f32 = 13.0;
-const PAD: f32 = 10.0;
-const CARD_R: f32 = 11.0;
-const GROUP_GAP: f32 = 18.0;
+const PAD: f32 = 12.0;
+const CARD_R: f32 = 12.0;
+const GROUP_GAP: f32 = 16.0;
 const HEADER_H: f32 = 30.0;
-const SWITCH_W: f32 = 36.0;
-const SWITCH_H: f32 = 16.0;
-const SLIDER_W: f32 = 165.0;
-/// Room for "160 pt" left of a slider.
-const VALUE_W: f32 = 48.0;
-const SEG_W: f32 = 64.0;
-const SEG_H: f32 = 22.0;
-const CHEVRON_D: f32 = 17.5;
-const BUTTON_H: f32 = 24.0;
+const SWITCH_W: f32 = 38.0;
+const SWITCH_H: f32 = 20.0;
+const SLIDER_W: f32 = 170.0;
+const VALUE_W: f32 = 52.0;
+const SEG_W: f32 = 72.0;
+const SEG_H: f32 = 24.0;
+const CHEVRON_D: f32 = 18.0;
+const BUTTON_H: f32 = 26.0;
 const WHEEL_STEP: f32 = 48.0;
+const THUMB_W: f32 = 112.0;
+const THUMB_H: f32 = 70.0;
+const THUMB_GAP: f32 = 12.0;
+const THUMB_LABEL: f32 = 20.0;
 
-/// Menu tags of a pop-up are its option indices.
 const MENU_OWNER: u32 = 0x5E77;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Appearance,
+    Wallpaper,
     Dock,
-    MenuBar,
-    Corners,
-    Finder,
-    Notifications,
-    Updates,
+    Display,
+    Sound,
+    Network,
+    Keyboard,
+    Files,
+    Users,
+    Storage,
     About,
 }
 
-pub const PAGES: [Page; 8] = [
+pub const PAGES: [Page; 11] = [
     Page::Appearance,
+    Page::Wallpaper,
     Page::Dock,
-    Page::MenuBar,
-    Page::Corners,
-    Page::Finder,
-    Page::Notifications,
-    Page::Updates,
+    Page::Display,
+    Page::Sound,
+    Page::Network,
+    Page::Keyboard,
+    Page::Files,
+    Page::Users,
+    Page::Storage,
     Page::About,
 ];
 
 /// A sidebar gap goes before these.
 const fn starts_group(p: Page) -> bool {
-    matches!(p, Page::Finder | Page::Updates)
+    matches!(p, Page::Display | Page::Files | Page::Users)
 }
 
 impl Page {
-    fn title(self, s: &SettingsStrings) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
-            Page::Appearance => s.appearance,
-            Page::Dock => s.dock,
-            Page::MenuBar => s.menu_bar,
-            Page::Corners => s.corners,
-            Page::Finder => s.finder,
-            Page::Notifications => s.notifications,
-            Page::Updates => s.updates,
-            Page::About => s.about,
+            Page::Appearance => "화면 모드",
+            Page::Wallpaper => "배경화면",
+            Page::Dock => "Dock 및 메뉴 막대",
+            Page::Display => "디스플레이",
+            Page::Sound => "사운드",
+            Page::Network => "네트워크",
+            Page::Keyboard => "키보드",
+            Page::Files => "파일",
+            Page::Users => "사용자",
+            Page::Storage => "저장 공간",
+            Page::About => "이 컴퓨터",
         }
+    }
+
+    /// The name `--settings <name>` opens.
+    pub fn from_name(name: &str) -> Option<Page> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "appearance" => Page::Appearance,
+            "wallpaper" => Page::Wallpaper,
+            "dock" => Page::Dock,
+            "display" => Page::Display,
+            "sound" => Page::Sound,
+            "network" => Page::Network,
+            "keyboard" => Page::Keyboard,
+            "files" => Page::Files,
+            "users" => Page::Users,
+            "storage" => Page::Storage,
+            "about" => Page::About,
+            _ => return None,
+        })
     }
 
     fn tile(self) -> Color {
         match self {
-            Page::Appearance => rgba(52, 52, 56, 1.0),
-            Page::Dock => rgba(72, 72, 78, 1.0),
-            Page::MenuBar => rgba(110, 110, 118, 1.0),
-            Page::Corners => rgba(88, 86, 214, 1.0),
-            Page::Finder => rgba(30, 144, 255, 1.0),
-            Page::Notifications => rgba(255, 69, 58, 1.0),
-            Page::Updates => rgba(142, 142, 147, 1.0),
+            Page::Appearance => rgba(44, 44, 50, 1.0),
+            Page::Wallpaper => rgba(50, 173, 230, 1.0),
+            Page::Dock => rgba(88, 86, 214, 1.0),
+            Page::Display => rgba(0, 122, 255, 1.0),
+            Page::Sound => rgba(255, 45, 85, 1.0),
+            Page::Network => rgba(52, 199, 89, 1.0),
+            Page::Keyboard => rgba(142, 142, 147, 1.0),
+            Page::Files => rgba(30, 144, 255, 1.0),
+            Page::Users => rgba(255, 149, 0, 1.0),
+            Page::Storage => rgba(110, 110, 118, 1.0),
             Page::About => rgba(0, 122, 255, 1.0),
         }
     }
 }
 
-/// The settings as `key = value` text, normalized by the host.
+/// The settings as `key = value` text.
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Values(BTreeMap<String, String>);
 
@@ -150,15 +181,97 @@ impl Values {
         self.get(key) == "true"
     }
 
+    /// Fills `key` when the file does not set it.
+    pub fn default_to(&mut self, key: &str, value: &str) {
+        self.0.entry(key.to_string()).or_insert_with(|| value.to_string());
+    }
+
     fn number(&self, key: &str, min: f32, max: f32) -> f32 {
         self.get(key).parse::<f32>().ok().filter(|v| v.is_finite()).unwrap_or(min).clamp(min, max)
     }
 }
 
+/// The shell's own defaults for the keys this window shows, so that a fresh
+/// install reads the way the shell behaves.
+pub fn defaults(v: &mut Values) {
+    for (k, d) in [
+        ("appearance", "light"),
+        ("wallpaper", "drop"),
+        ("icon_size", "52"),
+        ("magnification", "true"),
+        ("magnified_size", "72"),
+        ("dock_autohide", "false"),
+        ("reserve_dock_space", "true"),
+        ("minimize_effect", "genie"),
+        ("minimize_to_app", "false"),
+        ("apps_in_dock", "true"),
+        ("animate_opening", "true"),
+        ("app_switcher", "true"),
+        ("mission_control_keys", "true"),
+        ("show_desktop_button", "true"),
+        ("hot_corner_tl", "none"),
+        ("hot_corner_tr", "none"),
+        ("hot_corner_bl", "none"),
+        ("hot_corner_br", "none"),
+        ("files_show_hidden", "false"),
+        ("files_show_pathbar", "true"),
+        ("files_folders_first", "true"),
+    ] {
+        v.default_to(k, d);
+    }
+}
+
+#[derive(Clone)]
+pub struct Wallpaper {
+    /// The value written to `wallpaper`: a name or a full path.
+    pub value: String,
+    pub label: String,
+    pub thumb: Option<Rc<Image>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drive {
+    pub name: String,
+    /// File system and, for the RAM disk, that it is lost at power off.
+    pub detail: String,
+    pub total: u64,
+    pub free: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Adapter {
+    pub name: String,
+    pub connected: bool,
+    pub rows: Vec<(String, String)>,
+    /// Interface index to renew the DHCP lease of.
+    pub renew: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Account {
+    pub user: String,
+    pub admin: bool,
+    pub count: u32,
+}
+
+/// What the machine reports right now.
+#[derive(Clone, Default)]
+pub struct Live {
+    pub wallpapers: Vec<Wallpaper>,
+    pub drives: Vec<Drive>,
+    pub adapters: Vec<Adapter>,
+    pub account: Option<Account>,
+    /// `None` when there is no working audio device.
+    pub audio: bool,
+    pub display: Vec<(String, String)>,
+    pub about: Vec<(String, String)>,
+    /// Result of the last command, shown on the page it belongs to.
+    pub notice: Option<(Page, String)>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Command {
-    WindowsSettings,
-    SettingsFile,
+    RenewAddress(u32),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -177,137 +290,216 @@ pub enum Control {
     Switch,
     Segmented(Choices),
     Popup(Choices),
-    Slider { min: f32, max: f32 },
-    Button(Command),
+    Slider { min: f32, max: f32, unit: &'static str },
+    Button { label: &'static str, command: Command },
     Info(String),
+    /// Used space of a disk, 0..=1, with its caption.
+    Usage { used: f32, text: String },
+    /// The wallpapers of [`Live`], as thumbnails.
+    Gallery,
 }
 
 #[derive(Clone, Debug)]
 pub struct Row {
-    /// The settings.txt key; None for About's rows.
     pub key: Option<&'static str>,
-    pub label: &'static str,
-    pub note: &'static str,
+    pub label: String,
+    pub note: String,
     pub control: Control,
     pub enabled: bool,
 }
 
 pub struct Group {
-    pub title: Option<&'static str>,
+    pub title: Option<String>,
     pub rows: Vec<Row>,
 }
 
-fn switch(key: &'static str, label: &'static str, note: &'static str) -> Row {
-    Row { key: Some(key), label, note, control: Control::Switch, enabled: true }
+fn row(key: Option<&'static str>, label: impl Into<String>, note: impl Into<String>, control: Control) -> Row {
+    Row { key, label: label.into(), note: note.into(), control, enabled: true }
 }
 
-/// The rows of a page. `version` is shown in About.
-pub fn groups(page: Page, v: &Values, s: &SettingsStrings, version: &str) -> Vec<Group> {
-    let group = |title, rows| Group { title, rows };
-    let slider = |key, label, min, max, enabled| Row { key: Some(key), label, note: "", control: Control::Slider { min, max }, enabled };
-    match page {
+fn switch(key: &'static str, label: &str, note: &str) -> Row {
+    row(Some(key), label, note, Control::Switch)
+}
+
+fn info(label: impl Into<String>, value: impl Into<String>) -> Row {
+    row(None, label, "", Control::Info(value.into()))
+}
+
+fn group(title: impl Into<Option<&'static str>>, rows: Vec<Row>) -> Group {
+    Group { title: title.into().map(str::to_string), rows }
+}
+
+/// The rows of a page.
+pub fn groups(page: Page, v: &Values, live: &Live) -> Vec<Group> {
+    let slider = |key, label: &str, min, max, unit, enabled| Row {
+        key: Some(key),
+        label: label.to_string(),
+        note: String::new(),
+        control: Control::Slider { min, max, unit },
+        enabled,
+    };
+    let mut out = match page {
         Page::Appearance => vec![group(
             None,
-            vec![Row {
-                key: Some("appearance"),
-                label: s.theme,
-                note: s.theme_note,
-                control: Control::Segmented(vec![("auto", s.auto), ("light", s.light), ("dark", s.dark)]),
-                enabled: true,
-            }],
+            vec![row(
+                Some("appearance"),
+                "화면 모드",
+                "창, 메뉴 막대, Dock의 색을 바꿉니다.",
+                Control::Segmented(vec![("light", "라이트"), ("dark", "다크")]),
+            )],
         )],
-        Page::Dock => vec![
+        Page::Wallpaper => {
+            if live.wallpapers.is_empty() {
+                vec![group(None, vec![info("배경화면", "설치된 배경화면이 없습니다")])]
+            } else {
+                vec![group(None, vec![row(Some("wallpaper"), "", "", Control::Gallery)])]
+            }
+        }
+        Page::Dock => {
+            let actions = vec![
+                ("none", "없음"),
+                ("mission", "모든 창 보기"),
+                ("app_windows", "현재 앱의 창"),
+                ("desktop", "바탕화면 보기"),
+                ("notifications", "알림 센터"),
+            ];
+            let corner = |key, label: &str, note: &str| row(Some(key), label, note, Control::Popup(actions.clone()));
+            vec![
+                group(
+                    "Dock",
+                    vec![
+                        slider("icon_size", "아이콘 크기", 32.0, 96.0, "pt", true),
+                        switch("magnification", "확대", "포인터 아래의 아이콘이 커집니다."),
+                        slider("magnified_size", "확대했을 때 크기", 40.0, 128.0, "pt", v.on("magnification")),
+                        switch("dock_autohide", "자동으로 가리기", "포인터를 화면 아래 끝에 두면 나타납니다."),
+                        switch("reserve_dock_space", "창이 Dock을 가리지 않기", "최대화한 창이 Dock 위에서 끝납니다."),
+                        row(
+                            Some("minimize_effect"),
+                            "최소화 효과",
+                            "",
+                            Control::Popup(vec![("genie", "지니"), ("scale", "크기 조절")]),
+                        ),
+                        switch("minimize_to_app", "최소화한 창을 앱 아이콘에 넣기", ""),
+                        switch("apps_in_dock", "Dock에 앱 목록 보이기", ""),
+                        switch("animate_opening", "실행할 때 아이콘 튀기기", ""),
+                    ],
+                ),
+                group(
+                    "메뉴 막대와 창",
+                    vec![
+                        switch("show_desktop_button", "바탕화면 보기 버튼", "메뉴 막대 오른쪽 끝에 둡니다."),
+                        switch("app_switcher", "Alt+Tab 앱 전환기", ""),
+                        switch("mission_control_keys", "Ctrl+↑로 모든 창 보기", ""),
+                    ],
+                ),
+                group(
+                    "화면 모서리",
+                    vec![
+                        corner("hot_corner_tl", "왼쪽 위", "포인터를 모서리에 대면 실행합니다."),
+                        corner("hot_corner_tr", "오른쪽 위", ""),
+                        corner("hot_corner_bl", "왼쪽 아래", ""),
+                        corner("hot_corner_br", "오른쪽 아래", ""),
+                    ],
+                ),
+            ]
+        }
+        Page::Display => vec![group("화면", live.display.iter().map(|(k, val)| info(k.clone(), val.clone())).collect())],
+        Page::Sound => {
+            if live.audio {
+                vec![group(
+                    "출력",
+                    vec![
+                        slider("volume", "출력 음량", 0.0, 100.0, "%", !v.on("muted")),
+                        switch("muted", "음소거", ""),
+                    ],
+                )]
+            } else {
+                vec![group("출력", vec![info("출력 장치", "사용할 수 있는 오디오 장치가 없습니다")])]
+            }
+        }
+        Page::Network => {
+            if live.adapters.is_empty() {
+                vec![group(None, vec![info("네트워크 어댑터", "찾은 어댑터가 없습니다")])]
+            } else {
+                live.adapters
+                    .iter()
+                    .map(|a| {
+                        let mut rows = vec![info("상태", if a.connected { "연결됨" } else { "연결 안 됨" })];
+                        rows.extend(a.rows.iter().map(|(k, val)| info(k.clone(), val.clone())));
+                        if let Some(index) = a.renew {
+                            rows.push(row(
+                                None,
+                                "IP 주소 자동 설정",
+                                "DHCP 서버에서 주소를 다시 받습니다.",
+                                Control::Button { label: "다시 받기", command: Command::RenewAddress(index) },
+                            ));
+                        }
+                        Group { title: Some(a.name.clone()), rows }
+                    })
+                    .collect()
+            }
+        }
+        Page::Keyboard => vec![
+            group("한글 입력", vec![info("한/영 전환", "Shift + Space"), info("자판", "두벌식")]),
             group(
-                Some(s.group_dock),
+                "파일에서 쓰는 단축키",
                 vec![
-                    slider("icon_size", s.icon_size, 24.0, 128.0, true),
-                    switch("magnification", s.magnify, s.magnify_note),
-                    slider("magnified_size", s.magnified_size, 24.0, 160.0, v.on("magnification")),
-                    switch("dock_autohide", s.autohide, s.autohide_note),
-                    switch("reserve_dock_space", s.reserve, s.reserve_note),
-                    Row {
-                        key: Some("minimize_effect"),
-                        label: s.minimize_effect,
-                        note: "",
-                        control: Control::Popup(vec![("genie", s.effect_genie), ("scale", s.effect_scale)]),
-                        enabled: true,
-                    },
-                    switch("minimize_to_app", s.minimize_to_app, s.minimize_to_app_note),
-                    switch("apps_in_dock", s.apps_in_dock, s.apps_in_dock_note),
-                    switch("animate_opening", s.launch_bounce, s.launch_bounce_note),
-                ],
-            ),
-            group(
-                Some(s.group_windows),
-                vec![
-                    switch("app_switcher", s.switcher, s.switcher_note),
-                    switch("mission_control_keys", s.mission, s.mission_note),
-                    switch("hide_taskbar", s.taskbar, s.taskbar_note),
+                    info("복사 · 잘라내기 · 붙여넣기", "Ctrl+C · Ctrl+X · Ctrl+V"),
+                    info("휴지통으로 · 완전히 삭제", "Delete · Shift+Delete"),
+                    info("이름 바꾸기 · 정보 보기", "F2 · Alt+Enter"),
+                    info("미리 보기 · 실행 취소", "Space · Ctrl+Z"),
+                    info("경로 입력 · 검색", "Ctrl+L · Ctrl+F"),
                 ],
             ),
         ],
-        Page::MenuBar => vec![group(
+        Page::Files => vec![group(
             None,
             vec![
-                switch("tray_icons", s.tray, s.tray_note),
-                switch("volume_hud", s.volume, s.volume_note),
-                switch("show_desktop_button", s.desktop_button, s.desktop_button_note),
+                switch("files_folders_first", "폴더를 위에 두기", ""),
+                switch("files_show_pathbar", "경로 막대 보이기", ""),
+                switch("files_show_hidden", "숨긴 파일 보이기", ""),
             ],
         )],
-        Page::Corners => {
-            let actions = vec![
-                ("none", s.act_none),
-                ("mission", s.act_mission),
-                ("app_windows", s.act_app_windows),
-                ("desktop", s.act_desktop),
-                ("lock", s.act_lock),
-                ("notifications", s.act_notifications),
-            ];
-            let corner = |key, label, note| Row { key: Some(key), label, note, control: Control::Popup(actions.clone()), enabled: true };
-            vec![group(
+        Page::Users => match &live.account {
+            Some(a) => vec![group(
                 None,
                 vec![
-                    corner("hot_corner_tl", s.top_left, s.corners_note),
-                    corner("hot_corner_tr", s.top_right, ""),
-                    corner("hot_corner_bl", s.bottom_left, ""),
-                    corner("hot_corner_br", s.bottom_right, ""),
+                    info("로그인한 사용자", a.user.clone()),
+                    info("계정 종류", if a.admin { "관리자" } else { "일반 사용자" }),
+                    info("이 컴퓨터의 계정 수", format!("{}개", a.count)),
                 ],
-            )]
+            )],
+            None => vec![group(None, vec![info("사용자", "계정 정보를 읽을 수 없습니다")])],
+        },
+        Page::Storage => {
+            if live.drives.is_empty() {
+                vec![group(None, vec![info("디스크", "찾은 드라이브가 없습니다")])]
+            } else {
+                vec![group(
+                    None,
+                    live.drives
+                        .iter()
+                        .map(|d| {
+                            let used = if d.total == 0 { 0.0 } else { (d.total - d.free.min(d.total)) as f32 / d.total as f32 };
+                            let text = format!(
+                                "{} 중 {} 사용 가능",
+                                format::size(d.total, Lang::Ko),
+                                format::size(d.free, Lang::Ko)
+                            );
+                            row(None, d.name.clone(), d.detail.clone(), Control::Usage { used, text })
+                        })
+                        .collect(),
+                )]
+            }
         }
-        Page::Finder => vec![group(
-            None,
-            vec![
-                Row {
-                    key: Some("file_manager"),
-                    label: s.folders,
-                    note: s.folders_note,
-                    control: Control::Popup(vec![("macrust", s.finder), ("explorer", s.explorer)]),
-                    enabled: true,
-                },
-                switch("window_opening", s.window_opening, s.window_opening_note),
-            ],
-        )],
-        Page::Notifications => vec![group(
-            None,
-            vec![
-                switch("banners", s.banners, s.banners_note),
-                switch("focus", s.focus, s.focus_note),
-                switch("follow_windows_focus", s.follow_windows_focus, s.follow_windows_focus_note),
-            ],
-        )],
-        Page::Updates => vec![group(None, vec![switch("auto_update", s.auto_update, s.auto_update_note)])],
-        Page::About => {
-            let row = |label, note, control| Row { key: None, label, note, control, enabled: true };
-            vec![group(
-                None,
-                vec![
-                    row(s.version, "", Control::Info(version.to_string())),
-                    row(s.settings_file, s.settings_file_note, Control::Button(Command::SettingsFile)),
-                    row(s.windows_settings, s.windows_settings_note, Control::Button(Command::WindowsSettings)),
-                ],
-            )]
-        }
+        Page::About => vec![group(None, live.about.iter().map(|(k, val)| info(k.clone(), val.clone())).collect())],
+    };
+    if let Some((p, text)) = &live.notice
+        && *p == page
+    {
+        out.push(group(None, vec![info("알림", text.clone())]));
     }
+    out
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -330,8 +522,7 @@ impl Rect {
     }
 }
 
-/// A row placed on the page. Coordinates are window pixels with the scroll
-/// applied.
+/// A row placed on the page, in window pixels with the scroll applied.
 pub struct Placed {
     pub row: Row,
     pub rect: Rect,
@@ -341,7 +532,7 @@ pub struct Placed {
 }
 
 struct Card {
-    title: Option<(&'static str, f32)>,
+    title: Option<(String, f32)>,
     rect: Rect,
     rows: std::ops::Range<usize>,
 }
@@ -349,7 +540,6 @@ struct Card {
 pub struct PageLayout {
     cards: Vec<Card>,
     pub rows: Vec<Placed>,
-    /// Height of the whole page, for scrolling.
     height: f32,
 }
 
@@ -362,7 +552,7 @@ pub enum Hit {
     Page(usize),
     Back,
     Forward,
-    /// Control of a row; the segment index for a segmented control.
+    /// Control of a row; the segment or thumbnail index.
     Control(usize, usize),
 }
 
@@ -375,15 +565,17 @@ pub enum Focus {
 struct Popup {
     menu: PopupMenu,
     row: usize,
-    /// Window position of the menu's pixmap.
     at: (f32, f32),
 }
 
 pub struct SettingsWindow {
-    pub s: &'static SettingsStrings,
     pub values: Values,
-    pub version: String,
+    pub live: Live,
     pub page: Page,
+    /// The compositor blurs what is behind the sidebar; draw it translucent.
+    pub glass: bool,
+    /// Rounded corners drawn by alpha (off when maximized).
+    pub rounded: bool,
     back: Vec<Page>,
     forward: Vec<Page>,
     scroll: f32,
@@ -391,10 +583,8 @@ pub struct SettingsWindow {
     h: f32,
     scale: f32,
     hover: Hit,
-    /// Keyboard focus, drawn only after the keyboard was used.
     focus: Focus,
     keyboard: bool,
-    /// Row of the slider being dragged.
     drag: Option<usize>,
     pressed: Hit,
     popup: Option<Popup>,
@@ -404,12 +594,14 @@ pub struct SettingsWindow {
 }
 
 impl SettingsWindow {
-    pub fn new(s: &'static SettingsStrings, values: Values, version: &str) -> Self {
+    pub fn new(mut values: Values, live: Live) -> Self {
+        defaults(&mut values);
         Self {
-            s,
             values,
-            version: version.to_string(),
+            live,
             page: Page::Appearance,
+            glass: false,
+            rounded: true,
             back: Vec::new(),
             forward: Vec::new(),
             scroll: 0.0,
@@ -436,6 +628,10 @@ impl SettingsWindow {
 
     /// Fresh values from the file. A slider in the hand keeps its value.
     pub fn set_values(&mut self, mut values: Values) {
+        defaults(&mut values);
+        for k in ["volume", "muted"] {
+            values.default_to(k, self.values.get(k));
+        }
         if let Some(key) = self.dragging_key() {
             values.set(key, self.values.get(key));
         }
@@ -446,17 +642,23 @@ impl SettingsWindow {
         }
     }
 
+    pub fn set_live(&mut self, live: Live) {
+        self.live = live;
+        self.popup = None;
+        self.dirty = true;
+    }
+
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
     }
 
     fn dragging_key(&self) -> Option<&'static str> {
         let i = self.drag?;
-        self.layout_plain().get(i)?.key
+        self.rows().get(i)?.key
     }
 
-    fn layout_plain(&self) -> Vec<Row> {
-        groups(self.page, &self.values, self.s, &self.version).into_iter().flat_map(|g| g.rows).collect()
+    fn rows(&self) -> Vec<Row> {
+        groups(self.page, &self.values, &self.live).into_iter().flat_map(|g| g.rows).collect()
     }
 
     // -- geometry -------------------------------------------------------
@@ -465,9 +667,14 @@ impl SettingsWindow {
         v * self.scale
     }
 
-    fn sidebar(&self) -> Rect {
+    /// The glass sidebar, for the compositor.
+    pub fn sidebar(&self) -> Rect {
         let i = self.px(INSET);
         Rect::new(i, i, self.px(SIDEBAR_W), (self.h - 2.0 * i).max(0.0))
+    }
+
+    pub fn sidebar_radius(&self) -> f32 {
+        self.px(SIDEBAR_R)
     }
 
     pub fn light(&self, i: usize) -> Rect {
@@ -475,14 +682,22 @@ impl SettingsWindow {
         Rect::new(self.px(LIGHT_X + LIGHT_PITCH * i as f32), self.px(LIGHT_CY) - d / 2.0, d, d)
     }
 
-    pub fn page_row(&self, i: usize) -> Rect {
-        let gaps = PAGES.iter().take(i + 1).filter(|&&p| starts_group(p)).count();
-        let y = SB_TOP + SB_ROW * i as f32 + SB_GAP * gaps as f32;
-        let sb = self.sidebar();
-        Rect::new(sb.x + self.px(9.0), self.px(y + (SB_ROW - SB_PILL) / 2.0), sb.w - self.px(18.0), self.px(SB_PILL))
+    fn row_step(&self) -> f32 {
+        // Short windows pack the sidebar so that every page stays reachable.
+        let gaps = PAGES.iter().filter(|&&p| starts_group(p)).count() as f32;
+        let room = self.h / self.scale - SB_TOP - 2.0 * INSET - gaps * SB_GAP;
+        (room / PAGES.len() as f32).min(SB_ROW).max(24.0)
     }
 
-    /// Where the page is drawn: right of the sidebar, under the toolbar.
+    pub fn page_row(&self, i: usize) -> Rect {
+        let gaps = PAGES.iter().take(i + 1).filter(|&&p| starts_group(p)).count();
+        let step = self.row_step();
+        let pill = SB_PILL.min(step - 1.0);
+        let y = SB_TOP + step * i as f32 + SB_GAP * gaps as f32;
+        let sb = self.sidebar();
+        Rect::new(sb.x + self.px(8.0), self.px(y + (step - pill) / 2.0), sb.w - self.px(16.0), self.px(pill))
+    }
+
     fn viewport(&self) -> Rect {
         let x = self.sidebar().x + self.sidebar().w;
         let y = self.px(TOOLBAR_H);
@@ -490,7 +705,24 @@ impl SettingsWindow {
     }
 
     fn nav(&self) -> Rect {
-        Rect::new(self.viewport().x + self.px(9.0), self.px(LIGHT_CY - 17.0), self.px(72.0), self.px(34.0))
+        Rect::new(self.viewport().x + self.px(12.0), self.px(LIGHT_CY - 15.0), self.px(68.0), self.px(30.0))
+    }
+
+    fn gallery_columns(&self, cw: f32) -> usize {
+        (((cw - self.px(2.0 * PAD) + self.px(THUMB_GAP)) / self.px(THUMB_W + THUMB_GAP)).floor() as usize).max(1)
+    }
+
+    /// Thumbnail `n` of a gallery row.
+    pub fn thumb(&self, rect: Rect, n: usize) -> Rect {
+        let cols = self.gallery_columns(rect.w);
+        let used = cols as f32 * self.px(THUMB_W + THUMB_GAP) - self.px(THUMB_GAP);
+        let x0 = rect.x + (rect.w - used) / 2.0;
+        Rect::new(
+            (x0 + (n % cols) as f32 * self.px(THUMB_W + THUMB_GAP)).round(),
+            (rect.y + self.px(PAD) + (n / cols) as f32 * self.px(THUMB_H + THUMB_LABEL + THUMB_GAP)).round(),
+            self.px(THUMB_W).round(),
+            self.px(THUMB_H).round(),
+        )
     }
 
     pub fn layout(&self, text: &Text) -> PageLayout {
@@ -501,7 +733,7 @@ impl SettingsWindow {
         let top = y;
         let mut cards = Vec::new();
         let mut rows = Vec::new();
-        for (gi, g) in groups(self.page, &self.values, self.s, &self.version).into_iter().enumerate() {
+        for (gi, g) in groups(self.page, &self.values, &self.live).into_iter().enumerate() {
             if gi > 0 {
                 y += self.px(GROUP_GAP);
             }
@@ -513,12 +745,23 @@ impl SettingsWindow {
             let card_top = y;
             let first = rows.len();
             for row in g.rows {
-                let control_w = self.control_width(&row, text);
+                if row.control == Control::Gallery {
+                    let cols = self.gallery_columns(cw);
+                    let lines = self.live.wallpapers.len().div_ceil(cols).max(1);
+                    let h = (self.px(2.0 * PAD) + lines as f32 * self.px(THUMB_H + THUMB_LABEL + THUMB_GAP)
+                        - self.px(THUMB_GAP))
+                    .round();
+                    let rect = Rect::new(cx, y, cw, h);
+                    rows.push(Placed { row, rect, control: rect, note: Vec::new() });
+                    y += h;
+                    continue;
+                }
+                let control_w = self.control_width(&row, text).min((cw - self.px(3.0 * PAD + 90.0)).max(0.0));
                 let text_w = (cw - self.px(3.0 * PAD) - control_w).max(self.px(80.0));
                 let note = if row.note.is_empty() {
                     Vec::new()
                 } else {
-                    text.wrap(row.note, self.px(NOTE_FONT), Weight::Regular, text_w, 4)
+                    text.wrap(&row.note, self.px(NOTE_FONT), Weight::Regular, text_w, 4)
                 };
                 let extra = if note.is_empty() { 0.0 } else { note.len() as f32 * NOTE_LINE + 2.0 };
                 let h = self.px(ROW_H + extra).round();
@@ -527,8 +770,8 @@ impl SettingsWindow {
                     Control::Switch => SWITCH_H,
                     Control::Segmented(_) | Control::Popup(_) => SEG_H,
                     Control::Slider { .. } => 20.0,
-                    Control::Button(_) => BUTTON_H,
-                    Control::Info(_) => ROW_H,
+                    Control::Button { .. } => BUTTON_H,
+                    Control::Info(_) | Control::Usage { .. } | Control::Gallery => ROW_H,
                 });
                 let control =
                     Rect::new(cx + cw - self.px(PAD) - control_w, (y + (h - ch) / 2.0).round(), control_w, ch.round());
@@ -554,8 +797,10 @@ impl SettingsWindow {
                 w.ceil() + self.px(8.0 + CHEVRON_D)
             }
             Control::Slider { .. } => self.px(SLIDER_W + VALUE_W),
-            Control::Button(_) => wide(self.s.open).ceil() + self.px(24.0),
+            Control::Button { label, .. } => wide(label).ceil() + self.px(24.0),
             Control::Info(t) => wide(t).ceil(),
+            Control::Usage { text: t, .. } => wide(t).ceil().max(self.px(200.0)),
+            Control::Gallery => 0.0,
         }
     }
 
@@ -563,7 +808,6 @@ impl SettingsWindow {
         (self.layout(text).height - self.viewport().h).max(0.0)
     }
 
-    /// The slider's groove inside its control box.
     pub fn track(&self, control: Rect) -> Rect {
         let x = control.x + self.px(VALUE_W);
         let h = self.px(4.0);
@@ -601,16 +845,22 @@ impl SettingsWindow {
             let c = p.control;
             let grow = Rect::new(c.x - pad, c.y - 2.0 * pad, c.w + 2.0 * pad, c.h + 4.0 * pad);
             match &p.row.control {
-                // The whole row flips a switch.
                 Control::Switch if p.rect.contains(x, y) => return Hit::Control(i, 0),
                 Control::Segmented(o) if grow.contains(x, y) => {
                     let n = o.len().max(1);
                     let seg = ((x - c.x) / (c.w / n as f32)).floor().max(0.0) as usize;
                     return Hit::Control(i, seg.min(n - 1));
                 }
-                Control::Popup(_) | Control::Button(_) if grow.contains(x, y) => return Hit::Control(i, 0),
+                Control::Popup(_) | Control::Button { .. } if grow.contains(x, y) => return Hit::Control(i, 0),
                 Control::Slider { .. } if grow.contains(x, y) && x >= self.track(c).x - self.px(10.0) => {
                     return Hit::Control(i, 0);
+                }
+                Control::Gallery if p.rect.contains(x, y) => {
+                    let n = (0..self.live.wallpapers.len()).find(|&n| {
+                        let t = self.thumb(p.rect, n);
+                        Rect::new(t.x, t.y, t.w, t.h + self.px(THUMB_LABEL)).contains(x, y)
+                    });
+                    return n.map_or(Hit::None, |n| Hit::Control(i, n));
                 }
                 _ => {}
             }
@@ -662,7 +912,7 @@ impl SettingsWindow {
     fn slide(&mut self, row: usize, x: f32, text: &Text) {
         let layout = self.layout(text);
         let Some(p) = layout.rows.get(row) else { return };
-        let (Some(key), Control::Slider { min, max }) = (p.row.key, &p.row.control) else { return };
+        let (Some(key), Control::Slider { min, max, .. }) = (p.row.key, &p.row.control) else { return };
         let t = self.track(p.control);
         let knob = self.px(20.0);
         let f = ((x - t.x - knob / 2.0) / (t.w - knob).max(1.0)).clamp(0.0, 1.0);
@@ -687,7 +937,13 @@ impl SettingsWindow {
                 }
             }
             (Control::Popup(o), Some(key)) => self.open_popup(row, p.control, o, self.values.get(key).to_string(), ctx),
-            (Control::Button(c), _) => self.events.push(Event::Run(*c)),
+            (Control::Gallery, Some(key)) => {
+                if let Some(w) = self.live.wallpapers.get(segment) {
+                    let v = w.value.clone();
+                    self.change(key, v);
+                }
+            }
+            (Control::Button { command, .. }, _) => self.events.push(Event::Run(*command)),
             _ => {}
         }
         self.dirty = true;
@@ -701,7 +957,6 @@ impl SettingsWindow {
         let (bw, bh) = menu.body_size();
         let (ox, oy) = menu.body_offset();
         let selected = options.iter().position(|c| c.0 == current).unwrap_or(0) as f32;
-        // As on a Mac, the current choice opens over the button.
         let x = (control.x + control.w - bw).clamp(self.px(8.0), (self.w - bw - self.px(8.0)).max(self.px(8.0)));
         let y = (control.center().1 - self.px(5.0 + 11.0 + 22.0 * selected))
             .clamp(self.px(8.0), (self.h - bh - self.px(8.0)).max(self.px(8.0)));
@@ -727,10 +982,11 @@ impl SettingsWindow {
     fn pump_menu(&mut self) {
         let Some(p) = &mut self.popup else { return };
         let row = p.row;
-        let picks: Vec<u32> = p.menu.events.drain(..).filter_map(|e| if let MenuEvent::Pick(t) = e { Some(t) } else { None }).collect();
+        let picks: Vec<u32> =
+            p.menu.events.drain(..).filter_map(|e| if let MenuEvent::Pick(t) = e { Some(t) } else { None }).collect();
         let done = p.menu.finished();
         for t in picks {
-            if let Some(r) = self.layout_plain().get(row)
+            if let Some(r) = self.rows().get(row)
                 && let (Control::Popup(o), Some(key)) = (&r.control, r.key)
                 && let Some(c) = o.get(t as usize)
             {
@@ -784,7 +1040,7 @@ impl SettingsWindow {
         self.pressed = self.hit(x, y, &ctx.text);
         if let Hit::Control(row, _) = self.pressed {
             self.focus = Focus::Row(row);
-            if self.layout_plain().get(row).is_some_and(|r| matches!(r.control, Control::Slider { .. })) {
+            if self.rows().get(row).is_some_and(|r| matches!(r.control, Control::Slider { .. })) {
                 self.drag = Some(row);
                 self.slide(row, x, &ctx.text);
             }
@@ -795,6 +1051,7 @@ impl SettingsWindow {
         self.dirty = true;
         if let Some(p) = &mut self.popup {
             p.menu.mouse_up(x - p.at.0, y - p.at.1);
+            self.pump_menu();
             return;
         }
         let pressed = std::mem::replace(&mut self.pressed, Hit::None);
@@ -841,9 +1098,14 @@ impl SettingsWindow {
     // -- keyboard -------------------------------------------------------
 
     fn focusable(&self) -> Vec<Focus> {
-        let rows = self.layout_plain();
+        let rows = self.rows();
         std::iter::once(Focus::Sidebar)
-            .chain(rows.iter().enumerate().filter(|(_, r)| r.enabled && !matches!(r.control, Control::Info(_))).map(|(i, _)| Focus::Row(i)))
+            .chain(
+                rows.iter()
+                    .enumerate()
+                    .filter(|(_, r)| r.enabled && !matches!(r.control, Control::Info(_) | Control::Usage { .. }))
+                    .map(|(i, _)| Focus::Row(i)),
+            )
             .collect()
     }
 
@@ -909,11 +1171,11 @@ impl SettingsWindow {
                     }
                     return;
                 };
-                let Some(r) = self.layout_plain().into_iter().nth(i) else { return };
+                let Some(r) = self.rows().into_iter().nth(i) else { return };
                 let Some(k) = r.key else { return };
                 match r.control {
-                    Control::Slider { min, max } => {
-                        let by = if mods.shift { 8.0 } else { 1.0 };
+                    Control::Slider { min, max, .. } => {
+                        let by = if mods.shift { 10.0 } else { 2.0 };
                         let v = self.values.number(k, min, max).round() + if forward { by } else { -by };
                         self.change(k, format!("{}", v.clamp(min, max)));
                     }
@@ -922,16 +1184,28 @@ impl SettingsWindow {
                         let next = if forward { (at + 1).min(o.len() - 1) } else { at.saturating_sub(1) };
                         self.change(k, o[next].0.to_string());
                     }
+                    Control::Gallery => {
+                        let n = self.live.wallpapers.len();
+                        if n > 0 {
+                            let at = self.live.wallpapers.iter().position(|w| w.value == self.values.get(k)).unwrap_or(0);
+                            let next = if forward { (at + 1).min(n - 1) } else { at.saturating_sub(1) };
+                            let v = self.live.wallpapers[next].value.clone();
+                            self.change(k, v);
+                        }
+                    }
                     Control::Switch => self.change(k, forward.to_string()),
                     _ => {}
                 }
             }
             Key::Enter => {
                 if let Focus::Row(i) = self.focus {
-                    // Enter on a segmented control moves to the next choice.
-                    let seg = self.layout_plain().get(i).map_or(0, |r| match (&r.control, r.key) {
+                    let seg = self.rows().get(i).map_or(0, |r| match (&r.control, r.key) {
                         (Control::Segmented(o), Some(k)) => {
                             (o.iter().position(|c| c.0 == self.values.get(k)).unwrap_or(0) + 1) % o.len().max(1)
+                        }
+                        (Control::Gallery, Some(k)) => {
+                            let n = self.live.wallpapers.len().max(1);
+                            (self.live.wallpapers.iter().position(|w| w.value == self.values.get(k)).unwrap_or(0) + 1) % n
                         }
                         _ => 0,
                     });
@@ -958,7 +1232,6 @@ impl SettingsWindow {
         if let Some(popup) = &mut self.popup {
             let (w, h) = popup.menu.window_size();
             if let Some(mut sheet) = Pixmap::new(w.max(1) as u32, h.max(1) as u32) {
-                // The menu is glass over what the window shows behind it.
                 let mut behind = sheet.clone();
                 behind.fill(p.window);
                 let paint = PixmapPaint::default();
@@ -968,6 +1241,9 @@ impl SettingsWindow {
                 pm.draw_pixmap(popup.at.0 as i32, popup.at.1 as i32, sheet.as_ref(), &paint, Transform::identity(), None);
             }
         }
+        if self.rounded {
+            round_corners(pm, self.px(WINDOW_R), if ctx.theme.dark { 0.16 } else { 0.10 }, self.scale);
+        }
         self.dirty = false;
     }
 
@@ -975,28 +1251,33 @@ impl SettingsWindow {
         let s = self.scale;
         let sb = self.sidebar();
         let r = SIDEBAR_R * s;
-        ctx.shadow(r, 5.0 * s).draw(pm, sb.x, sb.y + s, sb.w, sb.h, p.shadow);
-        rounded(pm, sb, r, p.sidebar);
+        if self.glass {
+            // Replace, not blend: the compositor's glass shows through.
+            replace(pm, sb, r, p.glass);
+        } else {
+            ctx.shadow(r, 5.0 * s).draw(pm, sb.x, sb.y + s, sb.w, sb.h, p.shadow);
+            rounded(pm, sb, r, p.sidebar);
+        }
         stroke(pm, sb, r, p.edge, (0.75 * s).max(0.75));
         let fs = self.px(FONT);
         for (i, &page) in PAGES.iter().enumerate() {
             let row = self.page_row(i);
             let current = page == self.page;
             if current {
-                rounded(pm, row, SB_PILL_R * s, if self.active { p.accent } else { p.inactive_pill });
+                rounded(pm, row, 8.0 * s, if self.active { p.accent } else { p.inactive_pill });
             } else if self.hover == Hit::Page(i) {
-                rounded(pm, row, SB_PILL_R * s, p.hover);
+                rounded(pm, row, 8.0 * s, p.hover);
             }
             if current && self.keyboard && self.focus == Focus::Sidebar {
-                stroke(pm, grow(row, 2.0 * s), (SB_PILL_R + 2.0) * s, fade(p.accent, 0.55), 2.5 * s);
+                stroke(pm, grow(row, 2.0 * s), 10.0 * s, fade(p.accent, 0.55), 2.5 * s);
             }
             let cy = row.center().1;
-            let d = (SB_TILE * s).round();
-            let tile = Rect::new(row.x + self.px(7.0), (cy - d / 2.0).round(), d, d);
+            let d = (SB_TILE * s).round().min(row.h - 4.0 * s);
+            let tile = Rect::new(row.x + self.px(6.0), (cy - d / 2.0).round(), d, d);
             rounded(pm, tile, 5.0 * s, page.tile());
             tile_glyph(pm, page, tile);
-            let tx = tile.x + tile.w + self.px(6.0);
-            let name = ctx.text.ellipsize(page.title(self.s), fs, Weight::Regular, row.x + row.w - tx - self.px(4.0));
+            let tx = tile.x + tile.w + self.px(8.0);
+            let name = ctx.text.ellipsize(page.title(), fs, Weight::Regular, row.x + row.w - tx - self.px(4.0));
             let color = if current && self.active { rgba(255, 255, 255, 1.0) } else { p.label };
             ctx.text.draw(pm, &name, tx.round(), baseline(&ctx.text, cy, fs), fs, Weight::Regular, color, None);
         }
@@ -1015,16 +1296,16 @@ impl SettingsWindow {
             let cx = nav.x + nav.w * if left { 0.25 } else { 0.75 };
             let cy = nav.center().1;
             if enabled && self.hover == hit {
-                rounded(pm, Rect::new(cx - 16.0 * s, cy - 14.0 * s, 32.0 * s, 28.0 * s), 14.0 * s, p.hover);
+                rounded(pm, Rect::new(cx - 15.0 * s, cy - 12.0 * s, 30.0 * s, 24.0 * s), 12.0 * s, p.hover);
             }
             let d = if left { -1.0 } else { 1.0 };
             let color = if enabled { p.label } else { p.tertiary };
-            polyline(pm, &[(cx - 3.0 * s * d, cy - 6.0 * s), (cx + 3.0 * s * d, cy), (cx - 3.0 * s * d, cy + 6.0 * s)], color, 1.8 * s);
+            polyline(pm, &[(cx - 3.0 * s * d, cy - 5.5 * s), (cx + 3.0 * s * d, cy), (cx - 3.0 * s * d, cy + 5.5 * s)], color, 1.7 * s);
         }
-        gfx::fill_rect(pm, nav.x + nav.w / 2.0, nav.y + 8.0 * s, s.max(1.0), nav.h - 16.0 * s, p.separator);
-        let fs = self.px(15.0);
+        gfx::fill_rect(pm, nav.x + nav.w / 2.0, nav.y + 7.0 * s, s.max(1.0), nav.h - 14.0 * s, p.separator);
+        let fs = self.px(16.0);
         let x = nav.x + nav.w + self.px(14.0);
-        let title = ctx.text.ellipsize(self.page.title(self.s), fs, Weight::Bold, self.w - x - self.px(MARGIN));
+        let title = ctx.text.ellipsize(self.page.title(), fs, Weight::Bold, self.w - x - self.px(MARGIN));
         ctx.text.draw(pm, &title, x.round(), baseline(&ctx.text, self.px(LIGHT_CY), fs), fs, Weight::Bold, p.label, None);
     }
 
@@ -1051,8 +1332,8 @@ impl SettingsWindow {
         let s = self.scale;
         let fs = self.px(FONT);
         for card in &layout.cards {
-            if let Some((title, cy)) = card.title {
-                ctx.text.draw(pm, title, card.rect.x + self.px(PAD), baseline(&ctx.text, cy, fs), fs, Weight::Bold, p.label, None);
+            if let Some((title, cy)) = &card.title {
+                ctx.text.draw(pm, title, card.rect.x + self.px(PAD), baseline(&ctx.text, *cy, fs), fs, Weight::Bold, p.label, None);
             }
             rounded(pm, card.rect, CARD_R * s, p.card);
             stroke(pm, card.rect, CARD_R * s, p.card_edge, s.max(1.0));
@@ -1073,22 +1354,57 @@ impl SettingsWindow {
         }
     }
 
+    fn draw_gallery(&self, pm: &mut Pixmap, ctx: &Ctx, p: &Pal, i: usize, rect: Rect) {
+        let s = self.scale;
+        let fs = self.px(11.5);
+        let current = self.values.get("wallpaper");
+        for (n, w) in self.live.wallpapers.iter().enumerate() {
+            let t = self.thumb(rect, n);
+            if t.y > self.h || t.y + t.h + self.px(THUMB_LABEL) < 0.0 {
+                continue;
+            }
+            let chosen = w.value == current;
+            if let Some(img) = &w.thumb {
+                cover(pm, img.base(), t);
+                // Round the thumbnail's corners by repainting them in the card colour.
+                mask_corners(pm, t, 9.0 * s, p.card);
+            } else {
+                rounded(pm, t, 9.0 * s, p.button);
+            }
+            stroke(pm, t, 9.0 * s, p.edge, s.max(1.0));
+            if chosen {
+                stroke(pm, grow(t, 3.5 * s), 12.0 * s, p.accent, 2.5 * s);
+            } else if self.hover == Hit::Control(i, n) {
+                stroke(pm, grow(t, 2.5 * s), 11.0 * s, fade(p.accent, 0.4), 2.0 * s);
+            }
+            let name = ctx.text.ellipsize(&w.label, fs, Weight::Regular, t.w);
+            let tw = ctx.text.measure(&name, fs, Weight::Regular);
+            let cy = t.y + t.h + self.px(THUMB_LABEL / 2.0 + 2.0);
+            let color = if chosen { p.label } else { p.secondary };
+            ctx.text.draw(pm, &name, t.x + (t.w - tw) / 2.0, baseline(&ctx.text, cy, fs), fs, Weight::Regular, color, None);
+        }
+    }
+
     fn draw_row(&self, pm: &mut Pixmap, ctx: &Ctx, p: &Pal, i: usize, placed: &Placed) {
         let s = self.scale;
         let fs = self.px(FONT);
         let Placed { row, rect, control, note } = placed;
+        if row.control == Control::Gallery {
+            self.draw_gallery(pm, ctx, p, i, *rect);
+            return;
+        }
         let ink = if row.enabled { p.label } else { p.tertiary };
         let x = rect.x + self.px(PAD);
-        // The label stays level with the control of a one-line row.
         let block = if note.is_empty() { 0.0 } else { 3.0 + NOTE_LINE * note.len() as f32 };
         let label_cy = rect.center().1 - self.px(block / 2.0);
         let max = (control.x - x - self.px(PAD)).max(0.0);
-        let label = ctx.text.ellipsize(row.label, fs, Weight::Regular, max);
+        let label = ctx.text.ellipsize(&row.label, fs, Weight::Regular, max);
         ctx.text.draw(pm, &label, x, baseline(&ctx.text, label_cy, fs), fs, Weight::Regular, ink, None);
         let nf = self.px(NOTE_FONT);
         for (n, line) in note.iter().enumerate() {
             let cy = label_cy + self.px(17.0 + NOTE_LINE * n as f32);
-            ctx.text.draw(pm, line, x, baseline(&ctx.text, cy, nf), nf, Weight::Regular, if row.enabled { p.secondary } else { p.tertiary }, None);
+            let color = if row.enabled { p.secondary } else { p.tertiary };
+            ctx.text.draw(pm, line, x, baseline(&ctx.text, cy, nf), nf, Weight::Regular, color, None);
         }
         let c = *control;
         let cy = c.center().1;
@@ -1099,10 +1415,10 @@ impl SettingsWindow {
                 let on = value == "true";
                 let track = if on { p.accent } else { p.switch_off };
                 rounded(pm, c, c.h / 2.0, if row.enabled { track } else { fade(track, 0.45) });
-                let (kw, kh) = (self.px(22.0), self.px(13.0));
-                let kx = if on { c.x + c.w - kw - self.px(1.5) } else { c.x + self.px(1.5) };
+                let (kw, kh) = (self.px(22.0), self.px(16.0));
+                let kx = if on { c.x + c.w - kw - self.px(2.0) } else { c.x + self.px(2.0) };
                 let knob = Rect::new(kx, c.y + (c.h - kh) / 2.0, kw, kh);
-                ctx.shadow(kh / 2.0, 1.5 * s).draw(pm, knob.x, knob.y + 0.5 * s, knob.w, knob.h, rgba(0, 0, 0, 0.14));
+                ctx.shadow(kh / 2.0, 1.5 * s).draw(pm, knob.x, knob.y + 0.5 * s, knob.w, knob.h, rgba(0, 0, 0, 0.18));
                 rounded(pm, knob, kh / 2.0, rgba(255, 255, 255, 1.0));
             }
             Control::Segmented(options) => {
@@ -1135,11 +1451,11 @@ impl SettingsWindow {
                 let tw = ctx.text.measure(name, fs, Weight::Regular);
                 ctx.text.draw(pm, name, c.x + c.w - disc - self.px(8.0) - tw, baseline(&ctx.text, cy, fs), fs, Weight::Regular, ink, None);
             }
-            Control::Slider { min, max } => {
+            Control::Slider { min, max, unit } => {
                 let t = self.track(c);
                 let v = row.key.map_or(*min, |k| self.values.number(k, *min, *max));
                 let f = (v - min) / (max - min).max(1.0);
-                let (kw, kh) = (self.px(20.0), self.px(14.0));
+                let (kw, kh) = (self.px(22.0), self.px(16.0));
                 let kx = t.x + (t.w - kw) * f;
                 rounded(pm, t, t.h / 2.0, p.switch_off);
                 let filled = Rect::new(t.x, t.y, (kx - t.x + kw / 2.0).max(t.h), t.h);
@@ -1148,18 +1464,33 @@ impl SettingsWindow {
                 ctx.shadow(kh / 2.0, 2.0 * s).draw(pm, knob.x, knob.y + s, knob.w, knob.h, rgba(0, 0, 0, 0.22));
                 rounded(pm, knob, kh / 2.0, if row.enabled { rgba(255, 255, 255, 1.0) } else { rgba(200, 200, 204, 1.0) });
                 stroke(pm, knob, kh / 2.0, rgba(0, 0, 0, 0.08), 0.75);
-                let number = format!("{} pt", v.round());
+                let number = format!("{}{}", v.round(), unit);
                 let tw = ctx.text.measure(&number, fs, Weight::Regular);
-                ctx.text.draw(pm, &number, t.x - self.px(10.0) - tw, baseline(&ctx.text, cy, fs), fs, Weight::Regular, if row.enabled { p.secondary } else { p.tertiary }, None);
+                let color = if row.enabled { p.secondary } else { p.tertiary };
+                ctx.text.draw(pm, &number, t.x - self.px(10.0) - tw, baseline(&ctx.text, cy, fs), fs, Weight::Regular, color, None);
             }
-            Control::Button(_) => {
+            Control::Button { label, .. } => {
                 rounded(pm, c, c.h / 2.0, if hovered { p.button_hover } else { p.button });
-                let tw = ctx.text.measure(self.s.open, fs, Weight::Regular);
-                ctx.text.draw(pm, self.s.open, c.x + (c.w - tw) / 2.0, baseline(&ctx.text, cy, fs), fs, Weight::Regular, ink, None);
+                let tw = ctx.text.measure(label, fs, Weight::Regular);
+                ctx.text.draw(pm, label, c.x + (c.w - tw) / 2.0, baseline(&ctx.text, cy, fs), fs, Weight::Regular, ink, None);
             }
             Control::Info(t) => {
-                ctx.text.draw(pm, t, c.x, baseline(&ctx.text, cy, fs), fs, Weight::Regular, p.secondary, None);
+                let t = ctx.text.ellipsize(t, fs, Weight::Regular, c.w);
+                let tw = ctx.text.measure(&t, fs, Weight::Regular);
+                ctx.text.draw(pm, &t, c.x + c.w - tw, baseline(&ctx.text, cy, fs), fs, Weight::Regular, p.secondary, None);
             }
+            Control::Usage { used, text } => {
+                let bar = Rect::new(c.x, cy + self.px(3.0), c.w, self.px(6.0));
+                rounded(pm, bar, bar.h / 2.0, p.switch_off);
+                if *used > 0.0 {
+                    let fill = Rect::new(bar.x, bar.y, (bar.w * used.clamp(0.0, 1.0)).max(bar.h), bar.h);
+                    rounded(pm, fill, bar.h / 2.0, if *used > 0.9 { rgba(255, 69, 58, 1.0) } else { p.accent });
+                }
+                let nf = self.px(NOTE_FONT);
+                let tw = ctx.text.measure(text, nf, Weight::Regular);
+                ctx.text.draw(pm, text, c.x + c.w - tw, baseline(&ctx.text, cy - self.px(7.0), nf), nf, Weight::Regular, p.secondary, None);
+            }
+            Control::Gallery => {}
         }
         if self.keyboard && self.focus == Focus::Row(i) {
             stroke(pm, grow(c, 3.0 * s), (c.h / 2.0).min(10.0 * s) + 3.0 * s, fade(p.accent, 0.55), 2.5 * s);
@@ -1170,6 +1501,7 @@ impl SettingsWindow {
 struct Pal {
     window: Color,
     sidebar: Color,
+    glass: Color,
     edge: Color,
     shadow: Color,
     card: Color,
@@ -1194,12 +1526,13 @@ impl Pal {
         let theme = crate::theme::Theme { dark };
         let ink = |a| if dark { rgba(255, 255, 255, a) } else { rgba(0, 0, 0, a) };
         Self {
-            window: if dark { rgba(30, 30, 32, 1.0) } else { rgba(255, 255, 255, 1.0) },
-            sidebar: if dark { rgba(43, 43, 46, 1.0) } else { rgba(236, 236, 237, 1.0) },
-            edge: if dark { rgba(255, 255, 255, 0.10) } else { rgba(0, 0, 0, 0.05) },
+            window: if dark { rgba(30, 30, 32, 1.0) } else { rgba(246, 246, 248, 1.0) },
+            sidebar: if dark { rgba(43, 43, 46, 1.0) } else { rgba(232, 232, 236, 1.0) },
+            glass: if dark { rgba(44, 44, 50, 0.45) } else { rgba(250, 250, 252, 0.45) },
+            edge: if dark { rgba(255, 255, 255, 0.12) } else { rgba(0, 0, 0, 0.06) },
             shadow: if dark { rgba(0, 0, 0, 0.35) } else { rgba(0, 0, 0, 0.07) },
-            card: if dark { rgba(39, 39, 41, 1.0) } else { rgba(250, 250, 250, 1.0) },
-            card_edge: ink(if dark { 0.07 } else { 0.035 }),
+            card: if dark { rgba(44, 44, 47, 1.0) } else { rgba(255, 255, 255, 1.0) },
+            card_edge: ink(if dark { 0.08 } else { 0.05 }),
             separator: ink(if dark { 0.09 } else { 0.07 }),
             label: theme.label(),
             secondary: theme.secondary(),
@@ -1207,8 +1540,8 @@ impl Pal {
             accent: theme.accent(),
             hover: ink(0.05),
             inactive_pill: ink(if dark { 0.12 } else { 0.09 }),
-            switch_off: if dark { rgba(74, 74, 78, 1.0) } else { rgba(227, 227, 227, 1.0) },
-            button: ink(if dark { 0.10 } else { 0.07 }),
+            switch_off: if dark { rgba(74, 74, 78, 1.0) } else { rgba(224, 224, 228, 1.0) },
+            button: ink(if dark { 0.10 } else { 0.06 }),
             button_hover: ink(if dark { 0.16 } else { 0.11 }),
             chosen: if dark { rgba(108, 108, 112, 1.0) } else { rgba(255, 255, 255, 1.0) },
             light_off: ink(if dark { 0.18 } else { 0.13 }),
@@ -1229,6 +1562,64 @@ fn rounded(pm: &mut Pixmap, r: Rect, radius: f32, color: Color) {
     if let Some(p) = gfx::surface(r.x, r.y, r.w, r.h, radius) {
         gfx::fill(pm, &p, color);
     }
+}
+
+/// Writes `color` over the shape, alpha included.
+fn replace(pm: &mut Pixmap, r: Rect, radius: f32, color: Color) {
+    if let Some(p) = gfx::surface(r.x, r.y, r.w, r.h, radius) {
+        let mut paint = Paint { anti_alias: true, blend_mode: BlendMode::Source, ..Paint::default() };
+        paint.set_color(color);
+        pm.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+/// Fills `r` with the middle of the picture, keeping its proportions.
+fn cover(pm: &mut Pixmap, src: &Pixmap, r: Rect) {
+    let k = (r.w / src.width() as f32).max(r.h / src.height() as f32);
+    let dx = r.x + (r.w - src.width() as f32 * k) / 2.0;
+    let dy = r.y + (r.h - src.height() as f32 * k) / 2.0;
+    let mut paint = Paint::default();
+    paint.shader = tiny_skia::Pattern::new(
+        src.as_ref(),
+        tiny_skia::SpreadMode::Pad,
+        tiny_skia::FilterQuality::Bilinear,
+        1.0,
+        Transform::from_row(k, 0.0, 0.0, k, dx, dy),
+    );
+    if let Some(area) = tiny_skia::Rect::from_xywh(r.x, r.y, r.w, r.h) {
+        pm.fill_rect(area, &paint, Transform::identity(), None);
+    }
+}
+
+/// The area of `r` outside its own rounded shape, painted `color`.
+fn mask_corners(pm: &mut Pixmap, r: Rect, radius: f32, color: Color) {
+    let Some(inner) = gfx::surface(r.x, r.y, r.w, r.h, radius) else { return };
+    let mut b = PathBuilder::new();
+    if let Some(outer) = tiny_skia::Rect::from_xywh(r.x, r.y, r.w, r.h) {
+        b.push_rect(outer);
+    }
+    b.push_path(&inner);
+    if let Some(p) = b.finish() {
+        let mut paint = Paint { anti_alias: true, ..Paint::default() };
+        paint.set_color(color);
+        pm.fill_path(&p, &paint, FillRule::EvenOdd, Transform::identity(), None);
+    }
+}
+
+/// Makes the window's corners transparent and draws its hairline edge.
+pub(crate) fn round_corners(pm: &mut Pixmap, radius: f32, edge: f32, scale: f32) {
+    let (w, h) = (pm.width() as f32, pm.height() as f32);
+    let Some(inner) = gfx::surface(0.0, 0.0, w, h, radius) else { return };
+    let mut b = PathBuilder::new();
+    if let Some(outer) = tiny_skia::Rect::from_xywh(0.0, 0.0, w, h) {
+        b.push_rect(outer);
+    }
+    b.push_path(&inner);
+    if let Some(p) = b.finish() {
+        let paint = Paint { anti_alias: true, blend_mode: BlendMode::DestinationOut, ..Paint::default() };
+        pm.fill_path(&p, &paint, FillRule::EvenOdd, Transform::identity(), None);
+    }
+    stroke(pm, Rect::new(0.0, 0.0, w, h), radius, rgba(128, 128, 128, edge + 0.15), scale.max(1.0));
 }
 
 fn stroke(pm: &mut Pixmap, r: Rect, radius: f32, color: Color, width: f32) {
@@ -1259,12 +1650,18 @@ fn tile_glyph(pm: &mut Pixmap, page: Page, t: Rect) {
     let at = |x: f32, y: f32| (t.x + x * u, t.y + y * u);
     let line = |pm: &mut Pixmap, pts: &[(f32, f32)]| {
         let p: Vec<_> = pts.iter().map(|&(x, y)| at(x, y)).collect();
-        polyline(pm, &p, white, 1.6 * u);
+        polyline(pm, &p, white, 1.5 * u);
     };
     let dot = |pm: &mut Pixmap, x: f32, y: f32, r: f32| {
         let (cx, cy) = at(x, y);
         if let Some(p) = gfx::circle(cx, cy, r * u) {
             gfx::fill(pm, &p, white);
+        }
+    };
+    let ring = |pm: &mut Pixmap, x: f32, y: f32, r: f32| {
+        let (cx, cy) = at(x, y);
+        if let Some(p) = gfx::circle(cx, cy, r * u) {
+            gfx::stroke(pm, &p, white, 1.4 * u);
         }
     };
     let frame = |pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32| {
@@ -1273,12 +1670,10 @@ fn tile_glyph(pm: &mut Pixmap, page: Page, t: Rect) {
     };
     match page {
         Page::Appearance => {
+            ring(pm, 10.0, 10.0, 5.8);
             let (cx, cy) = at(10.0, 10.0);
-            if let Some(p) = gfx::circle(cx, cy, 5.8 * u) {
-                gfx::stroke(pm, &p, white, 1.4 * u);
-            }
-            let k = 0.552 * 5.8 * u;
             let r = 5.8 * u;
+            let k = 0.552 * r;
             let mut b = tiny_skia::PathBuilder::new();
             b.move_to(cx, cy - r);
             b.cubic_to(cx + k, cy - r, cx + r, cy - k, cx + r, cy);
@@ -1288,34 +1683,52 @@ fn tile_glyph(pm: &mut Pixmap, page: Page, t: Rect) {
                 gfx::fill(pm, &p, white);
             }
         }
+        Page::Wallpaper => {
+            frame(pm, 3.5, 4.5, 13.0, 11.0);
+            line(pm, &[(4.5, 13.5), (8.0, 9.8), (10.5, 12.2), (12.5, 10.6), (15.5, 13.5)]);
+            dot(pm, 13.0, 7.8, 1.2);
+        }
         Page::Dock => {
             frame(pm, 3.5, 4.5, 13.0, 11.0);
             line(pm, &[(7.0, 12.4), (13.0, 12.4)]);
         }
-        Page::MenuBar => {
-            frame(pm, 3.5, 4.5, 13.0, 11.0);
-            line(pm, &[(5.5, 7.6), (14.5, 7.6)]);
+        Page::Display => {
+            frame(pm, 3.0, 4.0, 14.0, 9.5);
+            line(pm, &[(7.0, 16.0), (13.0, 16.0)]);
+            line(pm, &[(10.0, 14.0), (10.0, 16.0)]);
         }
-        Page::Corners => {
-            frame(pm, 4.0, 4.0, 12.0, 12.0);
-            for (x, y) in [(4.5, 4.5), (15.5, 4.5), (4.5, 15.5), (15.5, 15.5)] {
-                dot(pm, x, y, 2.0);
+        Page::Sound => {
+            line(pm, &[(4.0, 8.2), (6.5, 8.2), (10.0, 5.0), (10.0, 15.0), (6.5, 11.8), (4.0, 11.8), (4.0, 8.2)]);
+            line(pm, &[(12.4, 8.0), (13.4, 10.0), (12.4, 12.0)]);
+            line(pm, &[(14.4, 6.2), (16.2, 10.0), (14.4, 13.8)]);
+        }
+        Page::Network => {
+            ring(pm, 10.0, 10.0, 6.2);
+            line(pm, &[(3.8, 10.0), (16.2, 10.0)]);
+            line(pm, &[(10.0, 3.8), (7.6, 7.0), (7.6, 13.0), (10.0, 16.2), (12.4, 13.0), (12.4, 7.0), (10.0, 3.8)]);
+        }
+        Page::Keyboard => {
+            frame(pm, 2.8, 5.5, 14.4, 9.0);
+            for x in [6.0, 8.7, 11.3, 14.0] {
+                dot(pm, x, 8.5, 0.8);
             }
+            line(pm, &[(7.0, 11.8), (13.0, 11.8)]);
         }
-        Page::Finder => {
+        Page::Files => {
             line(pm, &[(3.8, 14.8), (3.8, 5.2), (8.2, 5.2), (10.0, 7.0), (16.2, 7.0), (16.2, 14.8), (3.8, 14.8)]);
         }
-        Page::Notifications => {
-            line(pm, &[(4.8, 13.4), (6.2, 11.8), (6.2, 8.6), (7.6, 5.8), (10.0, 4.8), (12.4, 5.8), (13.8, 8.6), (13.8, 11.8), (15.2, 13.4), (4.8, 13.4)]);
-            dot(pm, 10.0, 15.8, 1.5);
+        Page::Users => {
+            ring(pm, 10.0, 7.2, 2.8);
+            line(pm, &[(4.8, 16.0), (5.8, 12.8), (8.2, 11.8), (11.8, 11.8), (14.2, 12.8), (15.2, 16.0)]);
         }
-        Page::Updates => {
-            let (x, y) = at(10.0, 10.0);
-            glyphs::gear(pm, x - 7.0 * u, y - 7.0 * u, 14.0 * u, white);
+        Page::Storage => {
+            frame(pm, 3.0, 6.0, 14.0, 8.0);
+            dot(pm, 13.6, 10.0, 1.1);
+            line(pm, &[(5.8, 10.0), (9.5, 10.0)]);
         }
         Page::About => {
-            dot(pm, 10.0, 5.6, 1.5);
-            line(pm, &[(10.0, 9.2), (10.0, 15.0)]);
+            let (x, y) = at(10.0, 10.0);
+            glyphs::gear(pm, x - 7.0 * u, y - 7.0 * u, 14.0 * u, white);
         }
     }
 }
@@ -1330,192 +1743,72 @@ mod tests {
         Ctx::new(Text::bundled(), Theme { dark: false }, &Strings::EN)
     }
 
-    fn window(page: Page) -> SettingsWindow {
-        let values = Values::parse(
-            "# note = x\nappearance = auto\nmagnification = true\nicon_size = 52\nmagnified_size = 72\nhot_corner_tl = none\ndock_autohide = false\n",
-        );
-        let mut w = SettingsWindow::new(&SettingsStrings::EN, values, "1.0");
-        w.resize(WINDOW_W, WINDOW_H, 1.0);
-        w.show_page(page);
-        w
-    }
-
-    fn row(w: &SettingsWindow, key: &str) -> usize {
-        w.layout_plain().iter().position(|r| r.key == Some(key)).unwrap()
-    }
-
-    fn click(w: &mut SettingsWindow, c: &Ctx, (x, y): (f32, f32)) {
-        w.mouse_down(x, y, c);
-        w.mouse_up(x, y, c);
-    }
-
-    fn change(key: &'static str, value: &str) -> Event {
-        Event::Change { key, value: value.to_string() }
-    }
-
-    #[test]
-    fn values_skip_comments() {
-        let v = Values::parse("# hot corners: a = b\nk = 1\n  other=two words \n");
-        assert_eq!((v.get("k"), v.get("other"), v.get("# hot corners: a")), ("1", "two words", ""));
-    }
-
-    #[test]
-    fn rows_fit_and_never_overlap_their_controls() {
-        let c = ctx();
-        for s in [&SettingsStrings::EN, &SettingsStrings::RU] {
-            for scale in [1.0, 1.5, 2.0] {
-                for (w, h) in [(MIN_W, MIN_H), (WINDOW_W, WINDOW_H), (1400.0, 900.0)] {
-                    for page in PAGES {
-                        let mut win = window(page);
-                        win.s = s;
-                        win.resize(w * scale, h * scale, scale);
-                        let l = win.layout(&c.text);
-                        for p in &l.rows {
-                            assert!(p.rect.x >= win.viewport().x && p.rect.x + p.rect.w <= w * scale + 0.5);
-                            assert!(p.control.x >= p.rect.x && p.control.x + p.control.w <= p.rect.x + p.rect.w);
-                            let label = c.text.measure(p.row.label, FONT * scale, Weight::Regular);
-                            assert!(
-                                p.rect.x + 10.0 * scale + label <= p.control.x,
-                                "{:?} {} at {w}x{h} is cut",
-                                page,
-                                p.row.label
-                            );
-                        }
-                    }
-                }
-            }
+    fn live() -> Live {
+        Live {
+            wallpapers: ["drop", "dune"]
+                .iter()
+                .map(|n| Wallpaper { value: n.to_string(), label: n.to_string(), thumb: None })
+                .collect(),
+            audio: true,
+            ..Live::default()
         }
     }
 
-    #[test]
-    fn sidebar_rows_fit_the_smallest_window() {
-        let mut w = window(Page::Appearance);
-        w.resize(MIN_W, MIN_H, 1.0);
-        let last = w.page_row(PAGES.len() - 1);
-        assert!(last.y + last.h <= MIN_H - INSET);
-        for i in 0..PAGES.len() {
-            let (x, y) = w.page_row(i).center();
-            assert_eq!(w.hit(x, y, &ctx().text), Hit::Page(i));
-        }
+    fn click(w: &mut SettingsWindow, ctx: &Ctx, x: f32, y: f32) {
+        w.mouse_down(x, y, ctx);
+        w.mouse_up(x, y, ctx);
     }
 
     #[test]
-    fn clicks_change_one_key() {
-        let c = ctx();
-        let mut w = window(Page::Dock);
-        let i = row(&w, "dock_autohide");
-        let at = w.layout(&c.text).rows[i].control.center();
-        click(&mut w, &c, at);
-        assert_eq!(std::mem::take(&mut w.events), [change("dock_autohide", "true")]);
-        click(&mut w, &c, at);
-        assert_eq!(w.events, [change("dock_autohide", "false")]);
-    }
-
-    #[test]
-    fn segments_and_lights() {
-        let c = ctx();
-        let mut w = window(Page::Appearance);
-        let r = w.layout(&c.text).rows[0].control;
-        click(&mut w, &c, (r.x + r.w - 5.0, r.center().1));
-        assert_eq!(std::mem::take(&mut w.events), [change("appearance", "dark")]);
-        let at = w.light(0).center();
-        click(&mut w, &c, at);
-        assert_eq!(w.events, [Event::Close]);
-    }
-
-    #[test]
-    fn a_slider_drags_within_its_range() {
-        let c = ctx();
-        let mut w = window(Page::Dock);
-        let i = row(&w, "icon_size");
-        let r = w.layout(&c.text).rows[i].control;
-        let t = w.track(r);
-        w.mouse_down(t.x + t.w / 2.0, r.center().1, &c);
-        w.mouse_move(5000.0, 0.0, &c.text);
-        assert_eq!(w.values.get("icon_size"), "128");
-        // A reload from the file does not pull the knob out of the hand.
-        w.set_values(Values::parse("icon_size = 40\n"));
-        assert_eq!(w.values.get("icon_size"), "128");
-        w.mouse_move(-5000.0, 0.0, &c.text);
-        w.mouse_up(-5000.0, 0.0, &c);
-        assert_eq!(w.values.get("icon_size"), "24");
-        assert!(!w.dragging());
-    }
-
-    #[test]
-    fn a_disabled_slider_ignores_input() {
-        let c = ctx();
-        let mut w = window(Page::Dock);
-        w.values.set("magnification", "false");
-        let i = row(&w, "magnified_size");
-        let at = w.layout(&c.text).rows[i].control.center();
-        assert_eq!(w.hit(at.0, at.1, &c.text), Hit::None);
-        assert!(!w.focusable().contains(&Focus::Row(i)));
-    }
-
-    #[test]
-    fn popup_picks_a_value() {
-        let c = ctx();
-        let mut w = window(Page::Corners);
-        let at = w.layout(&c.text).rows[0].control.center();
-        click(&mut w, &c, at);
-        assert!(w.menu_open());
-        w.key(Key::Down, Mods::default(), &c);
-        w.key(Key::Down, Mods::default(), &c);
-        w.key(Key::Enter, Mods::default(), &c);
-        for _ in 0..30 {
-            w.update(0.05);
-        }
-        assert!(!w.menu_open());
-        assert_eq!(w.events, [change("hot_corner_tl", "mission")]);
-    }
-
-    #[test]
-    fn keyboard_walks_pages_and_controls() {
-        let c = ctx();
-        let none = Mods::default();
-        let mut w = window(Page::Appearance);
-        w.key(Key::Down, none, &c);
-        assert_eq!(w.page, Page::Dock);
-        w.key(Key::Tab, none, &c);
-        assert_eq!(w.focus(), Focus::Row(0));
-        w.key(Key::Right, none, &c);
-        assert_eq!(std::mem::take(&mut w.events), [change("icon_size", "53")]);
-        w.key(Key::Down, none, &c);
-        w.key(Key::Enter, none, &c);
-        assert_eq!(w.events, [change("magnification", "false")]);
-        w.key(Key::Left, Mods { alt: true, ..none }, &c);
-        assert_eq!(w.page, Page::Appearance);
-        w.key(Key::Tab, Mods { shift: true, ..none }, &c);
-        assert_eq!(w.focus(), Focus::Row(0));
-    }
-
-    #[test]
-    fn focus_scrolls_the_page() {
-        let c = ctx();
-        let mut w = window(Page::Dock);
-        w.resize(MIN_W, MIN_H, 1.0);
-        for _ in 0..20 {
-            w.key(Key::Tab, Mods::default(), &c);
-            if let Focus::Row(i) = w.focus() {
-                let r = w.layout(&c.text).rows[i].rect;
-                assert!(r.y >= TOOLBAR_H - 1.0 && r.y + r.h <= MIN_H + 1.0);
-            }
-        }
-        w.wheel(-100_000.0, &c.text);
-        let l = w.layout(&c.text);
-        let last = l.rows.last().unwrap().rect;
-        assert!(last.y + last.h <= MIN_H);
-    }
-
-    #[test]
-    fn draws_every_page() {
-        let c = ctx();
+    fn every_page_draws_and_fits_small_windows() {
+        let ctx = ctx();
         for page in PAGES {
-            let mut w = window(page);
-            let mut pm = Pixmap::new(WINDOW_W as u32, WINDOW_H as u32).unwrap();
-            w.draw(&mut pm, &c);
-            assert!(!w.dirty);
+            let mut w = SettingsWindow::new(Values::default(), live());
+            w.resize(MIN_W, MIN_H, 1.0);
+            w.show_page(page);
+            let mut pm = Pixmap::new(MIN_W as u32, MIN_H as u32).unwrap();
+            w.draw(&mut pm, &ctx);
+            // Every sidebar row stays inside the window.
+            let last = w.page_row(PAGES.len() - 1);
+            assert!(last.y + last.h <= MIN_H, "{last:?}");
+            // Corners are transparent.
+            assert_eq!(pm.pixel(0, 0).unwrap().alpha(), 0);
         }
+    }
+
+    #[test]
+    fn switch_changes_its_key() {
+        let ctx = ctx();
+        let mut w = SettingsWindow::new(Values::default(), live());
+        w.show_page(Page::Files);
+        let r = w.layout(&ctx.text).rows[2].rect;
+        click(&mut w, &ctx, r.x + 20.0, r.center().1);
+        assert_eq!(w.events, vec![Event::Change { key: "files_show_hidden", value: "true".into() }]);
+    }
+
+    #[test]
+    fn gallery_picks_a_wallpaper() {
+        let ctx = ctx();
+        let mut w = SettingsWindow::new(Values::default(), live());
+        w.show_page(Page::Wallpaper);
+        let rect = w.layout(&ctx.text).rows[0].rect;
+        let t = w.thumb(rect, 1);
+        click(&mut w, &ctx, t.center().0, t.center().1);
+        assert_eq!(w.events, vec![Event::Change { key: "wallpaper", value: "dune".into() }]);
+    }
+
+    #[test]
+    fn volume_slider_is_disabled_while_muted() {
+        let mut v = Values::default();
+        v.set("muted", "true");
+        v.set("volume", "40");
+        let g = groups(Page::Sound, &v, &live());
+        assert!(!g[0].rows[0].enabled);
+    }
+
+    #[test]
+    fn no_audio_device_offers_no_control() {
+        let g = groups(Page::Sound, &Values::default(), &Live::default());
+        assert!(g.iter().flat_map(|g| &g.rows).all(|r| r.key.is_none()));
     }
 }

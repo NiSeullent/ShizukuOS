@@ -88,7 +88,7 @@ fn photo(seed: u32, side: u32) -> Rc<Image> {
 }
 
 fn sections(s: &'static FileStrings) -> Vec<Section> {
-    let ru = s.ru;
+    let ru = s.lang == macrust_ui::files::format::Lang::Ru;
     let fav = [
         (if ru { "Рабочий стол" } else { "Desktop" }, "C:\\Users\\anna\\Desktop", PlaceIcon::Desktop),
         (if ru { "Загрузки" } else { "Downloads" }, "C:\\Users\\anna\\Downloads", PlaceIcon::Downloads),

@@ -1,4 +1,13 @@
-//! Sizes, dates and counts the way Finder writes them, in Russian and English.
+//! Sizes, dates and counts the way Finder writes them, in Korean, Russian and
+//! English.
+
+/// The language of dates, sizes and counts.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lang {
+    Ko,
+    Ru,
+    En,
+}
 
 /// Local wall-clock time broken down, for the date column.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -50,46 +59,57 @@ fn days_of(c: Civil) -> i64 {
 const MONTHS_RU: [&str; 12] = ["янв.", "февр.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сент.", "окт.", "нояб.", "дек."];
 const MONTHS_EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-fn time(c: Civil, ru: bool) -> String {
-    if ru {
-        format!("{}:{:02}", c.hour, c.minute)
-    } else {
-        let h = match c.hour % 12 {
-            0 => 12,
-            h => h,
-        };
-        format!("{h}:{:02}\u{202F}{}", c.minute, if c.hour < 12 { "AM" } else { "PM" })
+fn time(c: Civil, lang: Lang) -> String {
+    let h = match c.hour % 12 {
+        0 => 12,
+        h => h,
+    };
+    match lang {
+        Lang::Ru => format!("{}:{:02}", c.hour, c.minute),
+        Lang::Ko => format!("{} {h}:{:02}", if c.hour < 12 { "오전" } else { "오후" }, c.minute),
+        Lang::En => format!("{h}:{:02}\u{202F}{}", c.minute, if c.hour < 12 { "AM" } else { "PM" }),
     }
 }
 
-/// Finder's list-view date: «Сегодня, 13:24», «Вчера, 18:50»,
-/// «9 сент. 2025 г., 18:50» / "Today at 1:24 PM", "Sep 9, 2025 at 6:50 PM".
-pub fn date(filetime: u64, now: Civil, offset_secs: i64, ru: bool) -> String {
+/// Finder's list-view date: "오늘 오후 1:24", «Вчера, 18:50»,
+/// "Sep 9, 2025 at 6:50 PM".
+pub fn date(filetime: u64, now: Civil, offset_secs: i64, lang: Lang) -> String {
     if filetime == 0 {
         return "--".into();
     }
     let c = civil(filetime, offset_secs);
     let delta = days_of(now) - days_of(c);
-    let t = time(c, ru);
-    match (delta, ru) {
-        (0, true) => format!("Сегодня, {t}"),
-        (1, true) => format!("Вчера, {t}"),
-        (0, false) => format!("Today at {t}"),
-        (1, false) => format!("Yesterday at {t}"),
-        (_, true) => format!("{} {} {} г., {t}", c.day, MONTHS_RU[(c.month - 1) as usize], c.year),
-        (_, false) => format!("{} {}, {} at {t}", MONTHS_EN[(c.month - 1) as usize], c.day, c.year),
+    let t = time(c, lang);
+    match (delta, lang) {
+        (0, Lang::Ko) => format!("오늘 {t}"),
+        (1, Lang::Ko) => format!("어제 {t}"),
+        (_, Lang::Ko) => format!("{}. {}. {}. {t}", c.year, c.month, c.day),
+        (0, Lang::Ru) => format!("Сегодня, {t}"),
+        (1, Lang::Ru) => format!("Вчера, {t}"),
+        (_, Lang::Ru) => format!("{} {} {} г., {t}", c.day, MONTHS_RU[(c.month - 1) as usize], c.year),
+        (0, Lang::En) => format!("Today at {t}"),
+        (1, Lang::En) => format!("Yesterday at {t}"),
+        (_, Lang::En) => format!("{} {}, {} at {t}", MONTHS_EN[(c.month - 1) as usize], c.day, c.year),
     }
 }
 
-/// Decimal units like Finder (1 KB = 1000 bytes): «883 КБ», «1,6 МБ», «2 МБ».
-pub fn size(bytes: u64, ru: bool) -> String {
-    let (units, byte_word): ([&str; 5], &str) =
-        if ru { (["КБ", "МБ", "ГБ", "ТБ", "ПБ"], "байт") } else { (["KB", "MB", "GB", "TB", "PB"], "bytes") };
+/// Decimal units like Finder (1 KB = 1000 bytes): «883 КБ», "1.6MB", "2 MB".
+pub fn size(bytes: u64, lang: Lang) -> String {
+    let units = if lang == Lang::Ru { ["КБ", "МБ", "ГБ", "ТБ", "ПБ"] } else { ["KB", "MB", "GB", "TB", "PB"] };
     if bytes == 0 {
-        return if ru { "Ноль байт".into() } else { "Zero bytes".into() };
+        return match lang {
+            Lang::Ko => "0바이트".into(),
+            Lang::Ru => "Ноль байт".into(),
+            Lang::En => "Zero bytes".into(),
+        };
     }
     if bytes < 1000 {
-        return if !ru && bytes == 1 { "1 byte".into() } else { format!("{bytes} {byte_word}") };
+        return match lang {
+            Lang::Ko => format!("{bytes}바이트"),
+            Lang::Ru => format!("{bytes} байт"),
+            Lang::En if bytes == 1 => "1 byte".into(),
+            Lang::En => format!("{bytes} bytes"),
+        };
     }
     let mut v = bytes as f64 / 1000.0;
     let mut u = 0;
@@ -106,8 +126,9 @@ pub fn size(bytes: u64, ru: bool) -> String {
         let s = format!("{v:.decimals$}");
         if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
     };
-    let num = if ru { num.replace('.', ",") } else { num };
-    format!("{num} {}", units[u])
+    let num = if lang == Lang::Ru { num.replace('.', ",") } else { num };
+    let gap = if lang == Lang::Ko { "" } else { " " };
+    format!("{num}{gap}{}", units[u])
 }
 
 /// Russian plural form: 1 объект, 2 объекта, 5 объектов.
@@ -123,9 +144,9 @@ pub fn plural_ru(n: usize, one: &'static str, few: &'static str, many: &'static 
 }
 
 /// 2054 -> "2,054" / «2 054» (narrow no-break space, as macOS writes Russian).
-pub fn group(n: usize, ru: bool) -> String {
+pub fn group(n: usize, lang: Lang) -> String {
     let digits = n.to_string();
-    let sep = if ru { "\u{202F}" } else { "," };
+    let sep = if lang == Lang::Ru { "\u{202F}" } else { "," };
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
@@ -150,23 +171,25 @@ pub fn shorten(name: &str, max: usize) -> String {
     format!("{}…{}", head.trim_end(), end.trim_start())
 }
 
-/// Status bar: «12 объектов, 120,5 ГБ доступно», «Выбрано 2 из 12, …».
-pub fn status(total: usize, selected: usize, free: Option<u64>, ru: bool) -> String {
-    let count = if ru {
-        if selected > 0 {
-            format!("Выбрано {} из {}", group(selected, ru), group(total, ru))
-        } else {
-            format!("{} {}", group(total, ru), plural_ru(total, "объект", "объекта", "объектов"))
-        }
-    } else if selected > 0 {
-        format!("{} of {} selected", group(selected, ru), group(total, ru))
-    } else if total == 1 {
-        "1 item".into()
-    } else {
-        format!("{} items", group(total, ru))
+/// Status bar: "12개 항목, 120GB 사용 가능", "12개 중 2개 선택".
+pub fn status(total: usize, selected: usize, free: Option<u64>, lang: Lang) -> String {
+    let n = |v| group(v, lang);
+    let count = match (lang, selected) {
+        (Lang::Ko, 0) => format!("{}개 항목", n(total)),
+        (Lang::Ko, _) => format!("{}개 중 {}개 선택", n(total), n(selected)),
+        (Lang::Ru, 0) => format!("{} {}", n(total), plural_ru(total, "объект", "объекта", "объектов")),
+        (Lang::Ru, _) => format!("Выбрано {} из {}", n(selected), n(total)),
+        (Lang::En, 0) if total == 1 => "1 item".into(),
+        (Lang::En, 0) => format!("{} items", n(total)),
+        (Lang::En, _) => format!("{} of {} selected", n(selected), n(total)),
+    };
+    let available = match lang {
+        Lang::Ko => "사용 가능",
+        Lang::Ru => "доступно",
+        Lang::En => "available",
     };
     match free {
-        Some(f) => format!("{count}, {} {}", size(f, ru), if ru { "доступно" } else { "available" }),
+        Some(f) => format!("{count}, {} {available}", size(f, lang)),
         None => count,
     }
 }
@@ -193,38 +216,49 @@ mod tests {
     #[test]
     fn finder_dates() {
         let now = Civil { year: 2025, month: 9, day: 9, hour: 20, minute: 0 };
-        assert_eq!(date(T, now, 0, true), "Сегодня, 18:50");
-        assert_eq!(date(T, now, 0, false), "Today at 6:50\u{202F}PM");
+        assert_eq!(date(T, now, 0, Lang::Ru), "Сегодня, 18:50");
+        assert_eq!(date(T, now, 0, Lang::En), "Today at 6:50\u{202F}PM");
         let tomorrow = Civil { day: 10, ..now };
-        assert_eq!(date(T, tomorrow, 0, true), "Вчера, 18:50");
+        assert_eq!(date(T, tomorrow, 0, Lang::Ru), "Вчера, 18:50");
         let later = Civil { year: 2026, ..now };
-        assert_eq!(date(T, later, 0, true), "9 сент. 2025 г., 18:50");
-        assert_eq!(date(T, later, 0, false), "Sep 9, 2025 at 6:50\u{202F}PM");
-        assert_eq!(date(0, now, 0, true), "--");
+        assert_eq!(date(T, later, 0, Lang::Ru), "9 сент. 2025 г., 18:50");
+        assert_eq!(date(T, later, 0, Lang::En), "Sep 9, 2025 at 6:50\u{202F}PM");
+        assert_eq!(date(0, now, 0, Lang::Ru), "--");
     }
 
     #[test]
     fn finder_sizes() {
-        assert_eq!(size(0, true), "Ноль байт");
-        assert_eq!(size(17, true), "17 байт");
-        assert_eq!(size(17_400, true), "17 КБ");
-        assert_eq!(size(883_000, false), "883 KB");
-        assert_eq!(size(1_600_000, true), "1,6 МБ");
-        assert_eq!(size(2_000_000, false), "2 MB");
-        assert_eq!(size(15_500_000, false), "15.5 MB");
-        assert_eq!(size(999_999, false), "1 MB");
-        assert_eq!(size(1_220_000_000_000, true), "1,22 ТБ");
-        assert_eq!(size(1_604_000, true), "1,6 МБ");
+        assert_eq!(size(0, Lang::Ru), "Ноль байт");
+        assert_eq!(size(17, Lang::Ru), "17 байт");
+        assert_eq!(size(17_400, Lang::Ru), "17 КБ");
+        assert_eq!(size(883_000, Lang::En), "883 KB");
+        assert_eq!(size(1_600_000, Lang::Ru), "1,6 МБ");
+        assert_eq!(size(2_000_000, Lang::En), "2 MB");
+        assert_eq!(size(15_500_000, Lang::En), "15.5 MB");
+        assert_eq!(size(999_999, Lang::En), "1 MB");
+        assert_eq!(size(1_220_000_000_000, Lang::Ru), "1,22 ТБ");
+        assert_eq!(size(1_604_000, Lang::Ru), "1,6 МБ");
     }
 
     #[test]
     fn statuses() {
-        assert_eq!(status(1, 0, None, true), "1 объект");
-        assert_eq!(status(3, 0, None, true), "3 объекта");
-        assert_eq!(status(12, 0, Some(120_600_000_000), true), "12 объектов, 121 ГБ доступно");
-        assert_eq!(status(111, 0, None, true), "111 объектов");
-        assert_eq!(status(20_000, 0, None, true), "20\u{202F}000 объектов");
-        assert_eq!(status(12, 2, None, true), "Выбрано 2 из 12");
-        assert_eq!(status(2054, 1, Some(1_220_000_000_000), false), "1 of 2,054 selected, 1.22 TB available");
+        assert_eq!(status(1, 0, None, Lang::Ru), "1 объект");
+        assert_eq!(status(3, 0, None, Lang::Ru), "3 объекта");
+        assert_eq!(status(12, 0, Some(120_600_000_000), Lang::Ru), "12 объектов, 121 ГБ доступно");
+        assert_eq!(status(111, 0, None, Lang::Ru), "111 объектов");
+        assert_eq!(status(20_000, 0, None, Lang::Ru), "20\u{202F}000 объектов");
+        assert_eq!(status(12, 2, None, Lang::Ru), "Выбрано 2 из 12");
+        assert_eq!(status(2054, 1, Some(1_220_000_000_000), Lang::En), "1 of 2,054 selected, 1.22 TB available");
+    }
+
+    #[test]
+    fn korean() {
+        let now = Civil { year: 2025, month: 9, day: 9, hour: 20, minute: 0 };
+        assert_eq!(date(T, now, 0, Lang::Ko), "오늘 오후 6:50");
+        assert_eq!(date(T, Civil { year: 2026, ..now }, 0, Lang::Ko), "2025. 9. 9. 오후 6:50");
+        assert_eq!(size(1_600_000, Lang::Ko), "1.6MB");
+        assert_eq!(size(17, Lang::Ko), "17바이트");
+        assert_eq!(status(12, 0, Some(120_600_000_000), Lang::Ko), "12개 항목, 121GB 사용 가능");
+        assert_eq!(status(1234, 2, None, Lang::Ko), "1,234개 중 2개 선택");
     }
 }

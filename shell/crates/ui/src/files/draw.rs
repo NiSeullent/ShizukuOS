@@ -310,6 +310,10 @@ impl Browser {
         } else {
             self.quick_look_layer.borrow_mut().take();
         }
+        if self.rounded && !self.maximized {
+            let edge = if p.dark { 0.16 } else { 0.10 };
+            crate::settings::round_corners(pm, crate::settings::WINDOW_R * f.s, edge, f.s);
+        }
     }
 
     fn icon_image(&self, e: &Entry) -> Option<&Image> {
@@ -424,7 +428,7 @@ impl Browser {
         let y = (sheet.y + (sheet.h - h * k) * 0.5 + 2.0 * s).round();
         img.draw(pm, x, y, k * w.max(h), phase, false);
         let kind = self.list.kinds.of(e);
-        let info = if e.dir { kind.to_owned() } else { format!("{kind} · {}", format::size(e.size, self.strings.ru)) };
+        let info = if e.dir { kind.to_owned() } else { format!("{kind} · {}", format::size(e.size, self.strings.lang)) };
         let fs = 12.0 * s;
         let info = ctx.text.ellipsize(&info, fs, Weight::Regular, sheet.w - 40.0 * s);
         let tw = ctx.text.measure(&info, fs, Weight::Regular);
@@ -484,7 +488,7 @@ impl Browser {
         };
         let Some(e) = self.preview_entry() else {
             let n = self.list.selected_count();
-            let label = if n == 0 { self.strings.no_selection.to_owned() } else { format::status(n, 0, None, self.strings.ru) };
+            let label = if n == 0 { self.strings.no_selection.to_owned() } else { format::status(n, 0, None, self.strings.lang) };
             center(pm, &label, r.y + r.h * 0.5, 13.0 * s, Weight::Medium, p.secondary);
             return;
         };
@@ -508,7 +512,7 @@ impl Browser {
         y += 24.0 * s;
         center(pm, &e.name, y, 14.0 * s, Weight::Bold, p.label);
         let kind = self.list.kinds.of(e);
-        let detail = if e.dir { kind.to_owned() } else { format!("{kind} · {}", format::size(e.size, self.strings.ru)) };
+        let detail = if e.dir { kind.to_owned() } else { format!("{kind} · {}", format::size(e.size, self.strings.lang)) };
         center(pm, &detail, y + 21.0 * s, 12.0 * s, Weight::Regular, p.secondary);
         y += 47.0 * s;
         if r.bottom() - y < 74.0 * s {
@@ -519,8 +523,8 @@ impl Browser {
         y += 21.0 * s;
         let fs = 12.0 * s;
         ctx.text.draw(pm, self.strings.info, x, baseline(&ctx.text, y, fs), fs, Weight::Bold, p.label, clip);
-        let date = format::date(e.modified, self.now, self.tz, self.strings.ru);
-        let size = if e.dir { String::new() } else { format::size(e.size, self.strings.ru) };
+        let date = format::date(e.modified, self.now, self.tz, self.strings.lang);
+        let size = if e.dir { String::new() } else { format::size(e.size, self.strings.lang) };
         let weight = Weight::Regular;
         y += 14.0 * s;
         for (label, value) in [(self.strings.kind, kind), (self.strings.size, size.as_str()), (self.strings.modified, date.as_str())] {
@@ -676,12 +680,12 @@ impl Browser {
                         }
                     }
                     Column::Modified => {
-                        let d = format::date(e.modified, self.now, self.tz, self.strings.ru);
+                        let d = format::date(e.modified, self.now, self.tz, self.strings.lang);
                         let d = ctx.text.ellipsize(&d, fs, Weight::Regular, cw - 2.0 * layout::COL_PAD * s);
                         ctx.text.draw(pm, &d, (x0 + layout::COL_PAD * s).round(), base, fs, Weight::Regular, fg2, clip);
                     }
                     Column::Size => {
-                        let t = if e.dir { "--".to_string() } else { format::size(e.size, self.strings.ru) };
+                        let t = if e.dir { "--".to_string() } else { format::size(e.size, self.strings.lang) };
                         let tw = ctx.text.measure(&t, fs, Weight::Regular);
                         ctx.text.draw(pm, &t, (x0 + cw - layout::COL_PAD * s - tw).round(), base, fs, Weight::Regular, fg2, clip);
                     }
@@ -1124,7 +1128,7 @@ impl Browser {
             }
             gfx::fill_rect(pm, f.status.x, f.status.y.round(), f.status.w, t, p.separator);
         }
-        let status = || format::status(self.list.len(), self.list.selected_count(), self.free, self.strings.ru);
+        let status = || format::status(self.list.len(), self.list.selected_count(), self.free, self.strings.lang);
         let text = if self.searching_deep() && self.deep.running {
             format!("{} {}", self.strings.searching, status())
         } else if self.deep.truncated {
@@ -1209,6 +1213,17 @@ impl Browser {
         let s = f.s;
         let sb = snap(f.sidebar);
         let r = layout::SIDEBAR_R * s;
+        if self.glass {
+            // Write the alpha instead of blending, so the compositor's glass
+            // shows through the panel.
+            if let Some(path) = gfx::squircle(sb.x, sb.y, sb.w, sb.h, r) {
+                let mut paint = tiny_skia::Paint { anti_alias: true, blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
+                paint.set_color(fade(p.panel, 0.62));
+                pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
+            }
+            rounded_stroke(pm, sb, r, p.panel_edge, s.max(1.0).round() * 0.75);
+            return;
+        }
         let sh = ctx.shadow(r, 5.0 * s);
         sh.draw(pm, sb.x, sb.y + 1.0 * s, sb.w, sb.h, if p.dark { rgba(0, 0, 0, 0.35) } else { rgba(0, 0, 0, 0.07) });
         let bottom = if p.dark { rgba(39, 40, 46, 1.0) } else { rgba(235, 239, 246, 1.0) };
