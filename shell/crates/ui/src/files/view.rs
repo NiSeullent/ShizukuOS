@@ -192,6 +192,10 @@ pub struct Browser {
     pub scale: f32,
     pub active: bool,
     pub maximized: bool,
+    /// The compositor blurs what is behind the sidebar; draw it translucent.
+    pub glass: bool,
+    /// Rounded window corners drawn by alpha (hosts without compositor rounding).
+    pub rounded: bool,
     pub path: String,
     pub list: Listing,
     pub view: View,
@@ -257,6 +261,8 @@ impl Browser {
         list.kinds.folder = strings.folder.into();
         list.kinds.file = strings.file.into();
         Self {
+            glass: false,
+            rounded: false,
             strings,
             w,
             h,

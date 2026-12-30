@@ -99,7 +99,11 @@ pub fn items(b: &Browser) -> Vec<MenuEntry> {
         Some(e) => {
             // The label must not push the shortcuts off the menu.
             let name = format::shorten(&e.name, 32);
-            if s.ru { format!("{} «{name}»", s.compress) } else { format!("{} “{name}”", s.compress) }
+            match s.lang {
+                format::Lang::Ko => format!("“{name}” {}", s.compress),
+                format::Lang::Ru => format!("{} «{name}»", s.compress),
+                format::Lang::En => format!("{} “{name}”", s.compress),
+            }
         }
         None => s.compress.to_string(),
     };
