@@ -300,6 +300,7 @@ int syscall_dispatch(struct regs *r)
     const uint64_t a1 = r->r10, a2 = r->rdx, a3 = r->r8, a4 = r->r9;
     int32_t st;
     count_syscall();
+    thread_current()->user_streak = 0;                  /* shz.smp=user: a thread that calls the kernel stays here */
     if (!p) { r->rax = (uint64_t)(int64_t)STATUS_INVALID_SYSTEM_SERVICE; return 0; }
     sti();                                              /* SFMASK cleared IF; kernel work is preemptible */
     if (!shz_auth_syscall_allowed(p,num)) { st=STATUS_ACCESS_DENIED; goto done; }

@@ -122,6 +122,7 @@ int32_t ipc_ref_process(process_t *cur, uint64_t h, uint32_t need_access, proces
  * Uses the existing UP IRQ-atomic two-pass native retarget; keeps the reference. */
 int32_t ipc_set_process_priority_class(process_t *p, kobject_t *obj, uint32_t cls);
 void ipc_handle_opened(kobject_t *o);   /* counts handles of IPC objects (pipe ends, ports, jobs) */
+void ipc_handle_closed(process_t *p, kobject_t *o);
 int32_t ipc_open_named(process_t *p, uint32_t type, uint64_t ph, uint64_t access, uint64_t oa);
 /* Section duplication preserves previously granted rights; newly requested
  * rights are checked against the section's captured security descriptor. */
@@ -208,6 +209,14 @@ void timer_free(kobject_t *o);
 int32_t ipc_notify_syscall(process_t *p, struct regs *r, uint32_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
                            int *handled);
 void notify_handle_closed(kobject_t *o);
+
+/* ports (ipc_port.c) */
+int32_t ipc_port_syscall(process_t *p, struct regs *r, uint32_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
+                         int *handled);
+void port_handle_closed(kobject_t *o);
+void port_object_free(kobject_t *o);
+void shz_port_set_launchd(uint64_t pid);
+uint64_t shz_box_key(process_t *p);
 
 /* sections */
 void section_free(kobject_t *o);

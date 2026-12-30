@@ -35,6 +35,9 @@ static volatile uint64_t jiffies;
 static uint64_t switches;
 static uint64_t preemptions, wakeups, timeouts, ready_order;
 static k64_runqueues_t runqueues;
+static unsigned ap_user;        /* shz.smp=user: the APs run ring 3 of user threads (cpu_mask without CPU 0) */
+static uint64_t user_offloads, user_returns, user_ap_ticks, user_reported;
+#define USER_OFFLOAD_TICKS 4u   /* consecutive ring-3 ticks without a system call before a thread is worth moving */
 #ifdef SHZ_STANDALONE
 static unsigned ap_cohort_count;
 static volatile uint32_t ap_cohort_stop;
@@ -177,6 +180,7 @@ static void ready_remove(thread_t *t);
 
 int thread_set_sched_policy(thread_t *t, unsigned priority, unsigned quantum_ticks, uint64_t cpu_mask)
 {
+    if (thread_pointer_valid(t)) sched_recall(t);
     queue_guard_t g = queue_enter();
     int rc = -1;
     if (bsp_scheduler_owner() && thread_pointer_valid(t) && !restricted_slot(t) &&
@@ -193,6 +197,7 @@ int thread_set_sched_policy(thread_t *t, unsigned priority, unsigned quantum_tic
 
 int thread_get_sched_policy(thread_t *t, sched_policy_t *out)
 {
+    if (thread_pointer_valid(t)) sched_recall(t);
     queue_guard_t g = queue_enter();
     if (!bsp_scheduler_owner() || !out || !thread_pointer_valid(t) || t->state == TS_FREE || t->state == TS_ZOMBIE) {
         queue_leave(g);
@@ -391,7 +396,7 @@ static void schedule(int from_tick)
     /* Model the old enqueue-before-selection ordering without exposing the live
      * outgoing stack. Equal-priority FIFO heads precede this virtual arrival;
      * aged heads retain their independent priority override. */
-    if (prev->state == TS_READY && prev != cpu->idle) {
+    if (prev->state == TS_READY && prev != cpu->idle && (prev->cpu_mask & (1ull << id))) {
         const int prev_aged = jiffies - prev->ready_since >= SCHED_STARVATION_TICKS;
         if ((prev_aged && (!aged || prev->ready_order < next->ready_order)) ||
             (!aged && !prev_aged && (next == cpu->idle || prev->sched_priority > next->sched_priority))) {
@@ -422,7 +427,7 @@ static void schedule(int from_tick)
         if (read_cr3() != want)
             write_cr3(want);
     }
-    if (!id && (prev->teb || next->teb || ntdrv_gs_all)) { /* AP restricted contexts never consume BSP driver GS policy */
+    if (prev->teb || next->teb || (!id && ntdrv_gs_all)) { /* AP contexts never consume BSP driver GS policy */
         prev->user_gs_base = rdmsr(MSR_GS_BASE);
         wrmsr(MSR_GS_BASE, next->user_gs_base);
     }
@@ -453,8 +458,12 @@ void sched_switch_complete(void)
     const uint32_t id = sched_cpu_identity();
     KASSERT(k64_rq_online(&runqueues, id));
     const uint32_t ticket = k64_rq_lock(&runqueues);
-    KASSERT(k64_rq_complete_locked(&runqueues, id));
+    thread_t *out = k64_rq_complete_locked(&runqueues, id);
+    KASSERT(out);
+    /* A thread that moves to another CPU (shz.smp=user) starts there now, not at that CPU's next tick. */
+    const uint32_t moved = ap_user && out->ready_queued && out->ready_cpu != id ? out->ready_cpu : 0;
     k64_rq_unlock(&runqueues, ticket);
+    if (moved) kick_idle_ap(moved);
 #ifdef SHZ_STANDALONE
     if (id && ap_work_pool) shz_cpu_arch_work_complete(id);
 #endif
@@ -490,6 +499,7 @@ void sched_tick(void)
     else ++cpu->kernel_ticks;
     running->run_ticks++;
     if (cpu->tick_from_user) running->user_ticks++; else running->kernel_ticks++;
+    if (id && ap_user && running->proc) ++user_ap_ticks;
     queue_leave(accounting);
 #ifdef SHZ_STANDALONE
     if (cpu->tick_from_user) {   /* ring 3 always runs at PASSIVE_LEVEL: a raise that leaked out of a driver call must not stop preemption */
@@ -552,6 +562,80 @@ void sched_tick(void)
     }
     queue_leave(policy);
     schedule(1);
+}
+
+/* ---------------------------------------------------------------- shz.smp=user */
+/* The other CPUs only execute ring 3. A system call (SYSCALL is disabled there, so it is #UD), a fault or an INT on such a
+ * CPU is a fault at the instruction: the thread goes back to the boot CPU and executes it again there. All kernel work
+ * for programs, and every wait, stays on the boot CPU, so subsystems that rely on interrupts off are unchanged. */
+int sched_user_mode(void) { return ap_user != 0; }
+
+void sched_user_offload_check(uint64_t rflags)
+{
+    if (!ap_user) return;
+    thread_t *t = current;
+    int move = 0;
+    /* RFLAGS.TF single-stepping is a trap, not a fault: such a thread stays. */
+    if (!t || !t->proc || t->ap_kernel_cohort || (rflags & 0x100) || ++t->user_streak < USER_OFFLOAD_TICKS)
+        return;
+    const queue_guard_t g = queue_enter();
+    const uint64_t aps = runqueues.online_mask & ~1ull;
+    if (aps) {
+        const uint32_t best = k64_rq_choose_locked(&runqueues, aps);
+        if (k64_rq_load_locked(&runqueues, best) <= runqueues.cpu[0].ready_count) {
+            t->cpu_mask = aps;
+            ++user_offloads;
+            move = 1;
+        }
+    }
+    queue_leave(g);
+    if (move) {
+        t->user_streak = 0;
+        schedule(0);                    /* continues on an AP */
+    }
+}
+
+void sched_to_home(void)
+{
+    const queue_guard_t g = queue_enter();
+    thread_t *t = runqueues.cpu[sched_cpu_identity()].current;
+    KASSERT(t->proc);
+    t->cpu_mask = 1;
+    t->user_streak = 0;
+    ++user_returns;
+    k64_rq_unlock(&runqueues, g.ticket);
+    schedule(0);                        /* continues on the boot CPU */
+    irq_restore(g.flags);
+}
+
+void sched_recall(thread_t *t)
+{
+    if (!ap_user || !t || !t->proc || !bsp_scheduler_owner()) return;
+    const queue_guard_t g = queue_enter();
+    const uint32_t running = t->on_cpu;
+    t->cpu_mask = 1;
+    t->user_streak = 0;
+    if (t->ready_queued && t->ready_cpu != 0) {
+        const uint64_t since = t->ready_since, order = t->ready_order;
+        KASSERT(k64_rq_remove_locked(&runqueues, t) == 0);
+        KASSERT(k64_rq_enqueue_locked(&runqueues, t, 0, since, order) == 0);
+    }
+    queue_leave(g);
+    if (running == 0 || running == K64_CPU_NONE) return;
+#ifdef SHZ_STANDALONE
+    (void)shz_smp_send_ipi(running, SHZ_SMP_VEC_RESCHEDULE);
+#endif
+    /* The AP is in ring 3 or just past it and takes no lock the caller could hold. */
+    while (__atomic_load_n(&t->on_cpu, __ATOMIC_ACQUIRE) == running) __asm__ volatile("pause");
+}
+
+void sched_user_report(void)
+{
+    if (!ap_user || user_offloads == user_reported) return;
+    user_reported = user_offloads;
+    unsigned cpus = 0;
+    for (uint64_t m = runqueues.online_mask; m; m &= m - 1) ++cpus;
+    kprintf("K64 SMP-USER: cpus=%u offloads=%llu returns=%llu ap_ticks=%llu\n", cpus, user_offloads, user_returns, user_ap_ticks);
 }
 
 void __attribute__((weak)) thread_object_detach(thread_t *t) { (void)t; }          /* objects.c overrides */
@@ -1042,6 +1126,25 @@ int sched_ap_cohort_prepare(unsigned count)
     return ap_cohort_prepare_internal(count,ap_cohort_worker,1);
 #endif
 }
+int sched_user_prepare(unsigned count)
+{
+#ifndef SHZ_STANDALONE
+    (void)count;return -2;
+#else
+    if(!bsp_scheduler_owner() || !threads || count<2 || count>K64_CPU_MAX || ap_cohort_count ||
+       runqueues.online_mask!=1) return -1;
+    const uint64_t flags=irq_save();
+    for(unsigned cpu=1;cpu<count;cpu++) {
+        ap_cohort_idle[cpu]=thread_create_suspended("ap-idle",ap_cohort_unused_idle,0);
+        if(!ap_cohort_idle[cpu]) {
+            while(--cpu) { thread_discard(ap_cohort_idle[cpu]);ap_cohort_idle[cpu]=0; }
+            irq_restore(flags);return -1;
+        }
+        ap_cohort_idle[cpu]->ap_kernel_cohort=1;
+    }
+    ap_cohort_stop=0;ap_cohort_count=count;ap_user=1;irq_restore(flags);return 0;
+#endif
+}
 int sched_ap_cohort_resources(int (*owned)(uint64_t,uint64_t))
 {
 #ifndef SHZ_STANDALONE
@@ -1049,7 +1152,8 @@ int sched_ap_cohort_resources(int (*owned)(uint64_t,uint64_t))
 #else
     if(!bsp_scheduler_owner() || !owned || !ap_cohort_count || runqueues.online_mask!=1) return -1;
     /* BSP pre-INIT only: owner callback runs with no scheduler ticket held. */
-    for(unsigned cpu=1;cpu<ap_cohort_count;cpu++) for(unsigned i=0;i<3;i++) {
+    const unsigned per_cpu=ap_user?1:3;                  /* shz.smp=user: an idle thread only */
+    for(unsigned cpu=1;cpu<ap_cohort_count;cpu++) for(unsigned i=0;i<per_cpu;i++) {
         thread_t *t=i?ap_cohort_work[cpu][i-1].thread:ap_cohort_idle[cpu];
         if(!k64_rq_cohort_safe(t) || t->state!=TS_NEW || t->on_cpu!=K64_CPU_NONE ||
            t->ready_queued || t->stack_base<phys_base_va ||
@@ -1058,7 +1162,7 @@ int sched_ap_cohort_resources(int (*owned)(uint64_t,uint64_t))
             const uint64_t base=(uint64_t)ap_work_pool,bytes=AP_WORK_PAGES*PAGE_SIZE;
             if(t->stack_base<base+bytes && base<t->stack_base+KSTACK_BYTES) return -1;
         }
-        for(unsigned c=1;c<=cpu;c++) for(unsigned j=0;j<3;j++) {
+        for(unsigned c=1;c<=cpu;c++) for(unsigned j=0;j<per_cpu;j++) {
             if(c==cpu && j>=i) break;
             thread_t *prior=j?ap_cohort_work[c][j-1].thread:ap_cohort_idle[c];
             if(t->stack_base<prior->stack_base+KSTACK_BYTES && prior->stack_base<t->stack_base+KSTACK_BYTES) return -1;

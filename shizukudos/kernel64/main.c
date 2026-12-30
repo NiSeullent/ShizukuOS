@@ -400,6 +400,12 @@ __attribute__((no_stack_protector)) void kmain(uint64_t bootinfo_pa)
             kprintf("%s: driver bring-up: %d device(s) failed to start\n", KVER, -bound);
     }
     ds_native_control();
+    /* Services (autorun.c, docs/SERVICES.md) start before any program. The persistent AP worker profile is a test that
+     * requires a kernel with no processes at all when the workers start, so it runs without them. */
+#ifdef SHZ_STANDALONE
+    if (!shz_cpu_workers_requested())
+#endif
+    { extern void k64_launchd(void); k64_launchd(); }
     if (k64_cmdline_has("shz.setup=interactive")) {
         extern unsigned k64_desktop(void);
         /* User installation starts without the diagnostic app suite. Cancelling
