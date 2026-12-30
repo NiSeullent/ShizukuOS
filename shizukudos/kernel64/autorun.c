@@ -19,6 +19,8 @@
 #include "net.h"
 #include "vfs_mounts.h"
 #include "sfs_mount.h"
+#include "proc_internal.h"
+#include "ipc.h"
 
 extern void k64_dump_threads(process_t *p);
 extern process_t *process_slot(unsigned i);
@@ -61,6 +63,38 @@ static void copy_value(char *dst, size_t cap, const char *src, size_t n)
     size_t i;
     for (i = 0; i < n && i + 1 < cap; ++i) dst[i] = src[i];
     dst[i] = 0;
+}
+
+/* shzlaunchd (docs/SERVICES.md) runs when the image declares services; it is the only process that may create "shz."
+ * ports. Programs start once it has created every service port. */
+static int32_t launchd_prepare(process_t *p, void *unused)
+{
+    (void)unused;
+    shz_port_set_launchd((uint64_t)p->pid);
+    return STATUS_SUCCESS;
+}
+
+void k64_launchd(void)
+{
+    const char *image = "C:\\SHZ\\SYS64\\SHZLAUNCHD.EXE";
+    fsnode_t *services = fs_lookup("C:\\SHZ\\SERVICES");
+    process_t *p = 0;
+    thread_t *t = 0;
+    ldr_create_ex_t ex;
+    int32_t st;
+    unsigned waited;
+    if (k64_cmdline_has("shz.nolaunchd") || !services || !services->is_dir || !fs_lookup(image)) return;
+    memset(&ex, 0, sizeof ex);
+    ex.prepare = launchd_prepare;
+    st = ldr_create_process_ex(0, image, image, "C:\\SHZ", &ex, &p, &t);
+    if (st) { kprintf("K64 launchd: start failed, status %x\n", (uint32_t)st); return; }
+    kprintf("K64 launchd: started pid %d\n", p->pid);
+    for (waited = 0; waited < 5000 && !p->terminated; waited += 10) {
+        kobject_t *o = ob_open_named("port:shz.launchd");
+        if (o) { ob_deref(o); return; }
+        thread_sleep_ms(10);
+    }
+    kprintf("K64 launchd: not ready after %u ms\n", waited);
 }
 
 /* Production boot profile: keep the real Win64 shell alive until it exits. A

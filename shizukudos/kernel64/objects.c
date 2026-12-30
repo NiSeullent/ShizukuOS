@@ -163,6 +163,15 @@ kobject_t *ob_publish(kobject_t *o, const char *name)
     return ex ? ex : o;
 }
 
+void ob_unname(kobject_t *o)
+{
+    kobject_t **pp;
+    const ob_guard_t g = ob_lock();
+    for (pp = &named_head; *pp; pp = &(*pp)->next_named)
+        if (*pp == o) { *pp = o->next_named; o->name[0] = 0; break; }
+    ob_unlock(g);
+}
+
 /* ---------------------------------------------------------------- handles */
 int32_t handle_insert_locked(process_t *p, kobject_t *o, uint32_t access, uint32_t *h_out)
 {
