@@ -1,0 +1,625 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * ShizukuOS Media Center: the window, input and actions. Keyboard and mouse only: this OS has no game controller
+ * driver yet. It covers the whole screen while it is the active window and steps aside for the programs it starts. */
+#include <windows.h>
+#include "ui.h"
+#include "shzcrt.h"
+
+mc_ui U;
+static HWND wnd;
+static ak_canvas canvas;
+static HANDLE child;
+static UINT timer_ms;
+static POINT last_mouse = {-1, -1};
+
+static void redraw(void) { InvalidateRect(wnd, NULL, FALSE); }
+
+static void toast(const WCHAR *message)
+{
+    ak_copy(U.toast, 160, message);
+    U.toast_until = GetTickCount() + 3200;
+    redraw();
+}
+
+static void notice(const WCHAR *message)
+{
+    SYSTEMTIME t;
+    int i;
+    for (i = NOTICES - 1; i > 0; --i) {
+        ak_copy(U.notice[i], 160, U.notice[i - 1]);
+        U.notice_time[i] = U.notice_time[i - 1];
+    }
+    ak_copy(U.notice[0], 160, message);
+    GetLocalTime(&t);
+    U.notice_time[0] = (WORD)(t.wHour << 8 | t.wMinute);
+    if (U.notices < NOTICES) ++U.notices;
+    ++U.unread;
+    toast(message);
+}
+
+/* ---------------------------------------------------------------- the views */
+
+int mc_current(void)
+{
+    return U.count ? U.view[U.sel[U.tab]] : -1;
+}
+
+static int newer(int a, int b) { return mc_lib.item[a].used > mc_lib.item[b].used; }
+
+static void home_add(int index)
+{
+    int i;
+    if (U.count >= 40) return;
+    for (i = 0; i < U.count; ++i)
+        if (U.view[i] == index) return;
+    U.view[U.count++] = index;
+}
+
+static void home_sorted(int favourites)
+{
+    static int pick[MC_MAX_ITEMS];
+    int i, j, n = 0;
+    for (i = 0; i < mc_lib.count; ++i)
+        if (favourites ? mc_lib.item[i].favourite : mc_lib.item[i].used != 0) pick[n++] = i;
+    for (i = 1; i < n; ++i) {
+        int v = pick[i];
+        for (j = i; j > 0 && newer(v, pick[j - 1]); --j) pick[j] = pick[j - 1];
+        pick[j] = v;
+    }
+    for (i = 0; i < n && i < (favourites ? 24 : 12); ++i) home_add(pick[i]);
+}
+
+static void home_some(int kind, int most)
+{
+    int i, n = 0;
+    for (i = 0; i < mc_lib.count && n < most; ++i)
+        if (mc_lib.item[i].kind == kind) { home_add(i); ++n; }
+}
+
+static void build_view(void)
+{
+    static const int kind_of[TAB_COUNT] = {-1, MC_MUSIC, MC_PHOTO, MC_VIDEO, MC_GAME, MC_APP};
+    int i;
+    U.count = 0;
+    if (U.tab == TAB_HOME) {
+        home_sorted(1);
+        home_sorted(0);
+        home_some(MC_PHOTO, 4);
+        home_some(MC_MUSIC, 4);
+        home_some(MC_GAME, 4);
+        home_some(MC_APP, 6);
+    } else
+        for (i = 0; i < mc_lib.count; ++i)
+            if (mc_lib.item[i].kind == kind_of[U.tab]) U.view[U.count++] = i;
+    if (U.sel[U.tab] >= U.count) U.sel[U.tab] = U.count ? U.count - 1 : 0;
+    U.anim_from = U.sel[U.tab];
+}
+
+/* rebuild the shelf and stay on the same item if it is still there */
+static void refresh_view(void)
+{
+    int item = mc_current(), i;
+    build_view();
+    for (i = 0; i < U.count; ++i)
+        if (U.view[i] == item) U.sel[U.tab] = U.anim_from = i;
+}
+
+static void select_index(int index)
+{
+    if (!U.count) return;
+    if (index < 0) index = 0;
+    if (index >= U.count) index = U.count - 1;
+    if (index == U.sel[U.tab]) return;
+    U.anim_from = U.sel[U.tab];
+    U.sel[U.tab] = index;
+    U.anim_start = GetTickCount();
+    redraw();
+}
+
+static void set_tab(int tab)
+{
+    U.tab = (tab + TAB_COUNT) % TAB_COUNT;
+    U.top_row = 0;
+    build_view();
+    redraw();
+}
+
+static void rescan(void)
+{
+    WCHAR playing[MAX_PATH] = L"";
+    int i;
+    if (U.player_item >= 0) ak_copy(playing, MAX_PATH, mc_lib.item[U.player_item].path);
+    mc_ui_drop_caches();
+    mc_library_scan();
+    U.player_item = -1;
+    U.photo_item = -1;
+    if (U.overlay == OV_PHOTO) U.overlay = OV_NONE;
+    for (i = 0; playing[0] && i < mc_lib.count; ++i)
+        if (!lstrcmpiW(mc_lib.item[i].path, playing)) U.player_item = i;
+    if (U.player_item < 0) {
+        mc_player_stop();
+        if (U.overlay == OV_PLAYER) U.overlay = OV_NONE;
+    }
+    build_view();
+    redraw();
+}
+
+/* ---------------------------------------------------------------- actions */
+
+static void set_front(int front)
+{
+    SetWindowPos(wnd, front ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+static void play(int index)
+{
+    U.player_item = index;
+    U.player_generation = mc_player_start(wnd, mc_lib.item[index].path);
+    if (!U.player_generation) notice(L"재생을 시작할 수 없습니다");
+    else mc_library_touch(index);
+}
+
+/* the next item of the same kind, wrapping; -1 when there is none */
+static int neighbour(int index, int step)
+{
+    int i, n = mc_lib.count, at = index;
+    if (index < 0 || !n) return -1;
+    for (i = 0; i < n; ++i) {
+        at = (at + step + n) % n;
+        if (mc_lib.item[at].kind == mc_lib.item[index].kind) return at;
+    }
+    return -1;
+}
+
+static void launch(int index)
+{
+    const mc_item *it = &mc_lib.item[index];
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    WCHAR command[MAX_PATH + 4] = L"\"", message[160] = L"";
+    ak_cat(command, MAX_PATH + 4, it->path);
+    ak_cat(command, MAX_PATH + 4, L"\"");
+    ZeroMemory(&si, sizeof si);
+    si.cb = sizeof si;
+    set_front(0);
+    if (!CreateProcessW(it->path, command, NULL, NULL, FALSE, 0, NULL, L"C:\\SHZ\\SYS64", &si, &pi)) {
+        set_front(1);
+        ak_copy(message, 160, it->title);
+        ak_cat(message, 160, L"을(를) 실행할 수 없습니다 (오류 ");
+        ak_cat_u(message, 160, GetLastError(), 1);
+        ak_cat(message, 160, L")");
+        notice(message);
+        return;
+    }
+    CloseHandle(pi.hThread);
+    if (child) CloseHandle(child);
+    child = pi.hProcess;
+    ak_copy(message, 160, it->title);
+    ak_cat(message, 160, L" 여는 중");
+    toast(message);
+    mc_library_touch(index);
+}
+
+static void open_item(int index)
+{
+    if (index < 0) return;
+    switch (mc_lib.item[index].kind) {
+    case MC_MUSIC:
+        if (U.player_item != index || mc_player_state() == MC_PLAY_STOPPED) play(index);
+        U.overlay = OV_PLAYER;
+        break;
+    case MC_PHOTO:
+        U.photo_item = index;
+        U.slideshow = 0;
+        U.overlay = OV_PHOTO;
+        mc_library_touch(index);
+        break;
+    case MC_VIDEO:
+        notice(L"동영상 디코더가 아직 없어 재생할 수 없습니다");
+        break;
+    default:
+        launch(index);
+        break;
+    }
+    redraw();
+}
+
+static void toggle_favourite(void)
+{
+    int index = U.overlay == OV_PHOTO ? U.photo_item : mc_current();
+    mc_item *it;
+    if (index < 0) return;
+    it = &mc_lib.item[index];
+    it->favourite = !it->favourite;
+    mc_library_save();
+    toast(it->favourite ? L"즐겨찾기에 추가했습니다" : L"즐겨찾기에서 뺐습니다");
+}
+
+static void open_guide(int row)
+{
+    if (U.overlay == OV_PHOTO) return;
+    U.overlay = OV_GUIDE;
+    U.guide_row = row;
+    U.guide_confirm = 0;
+    if (row == GR_NOTICES) U.unread = 0;
+    redraw();
+}
+
+static void back(void)
+{
+    switch (U.overlay) {
+    case OV_GUIDE:
+        if (U.guide_confirm) U.guide_confirm = 0;
+        else U.overlay = OV_NONE;
+        break;
+    case OV_PHOTO:
+        U.overlay = OV_NONE;
+        U.slideshow = 0;
+        if (U.tab == TAB_HOME) refresh_view();
+        break;
+    case OV_PLAYER:
+        U.overlay = OV_NONE;
+        if (U.tab == TAB_HOME) refresh_view();
+        break;
+    default:
+        if (U.tab != TAB_HOME) set_tab(TAB_HOME);
+        else open_guide(GR_DESKTOP);              /* one more Enter leaves */
+        break;
+    }
+    redraw();
+}
+
+static void change_volume(int delta)
+{
+    int muted = 0, v = mc_volume_get(&muted);
+    if (v < 0) { toast(L"오디오 장치가 없습니다"); return; }
+    if (!mc_volume_set(v + delta, delta ? 0 : !muted)) toast(L"음량을 바꿀 수 없습니다");
+    redraw();
+}
+
+static void power(int restart)
+{
+    mc_library_save();
+    mc_player_stop();
+    if (!ExitWindowsEx(restart ? EWX_REBOOT : EWX_POWEROFF, 0))
+        notice(restart ? L"다시 시작할 수 없습니다" : L"컴퓨터를 끌 수 없습니다");
+}
+
+static void guide_activate(void)
+{
+    switch (U.guide_row) {
+    case GR_NOTICES:
+        U.unread = 0;
+        if (U.notices > 1) {                       /* cycle through the earlier ones */
+            WCHAR first[160];
+            WORD when = U.notice_time[0];
+            int i;
+            ak_copy(first, 160, U.notice[0]);
+            for (i = 0; i + 1 < U.notices; ++i) {
+                ak_copy(U.notice[i], 160, U.notice[i + 1]);
+                U.notice_time[i] = U.notice_time[i + 1];
+            }
+            ak_copy(U.notice[U.notices - 1], 160, first);
+            U.notice_time[U.notices - 1] = when;
+        }
+        break;
+    case GR_VOLUME: change_volume(0); break;
+    case GR_OUTPUT: toast(mc_audio_device() ? L"이 PC의 출력 장치는 하나입니다" : L"오디오 장치가 없습니다"); break;
+    case GR_PLAYING:
+        if (mc_player_state() != MC_PLAY_STOPPED) mc_player_toggle();
+        else set_tab(TAB_MUSIC), U.overlay = OV_NONE;
+        break;
+    case GR_DESKTOP: DestroyWindow(wnd); return;
+    case GR_RESTART:
+    case GR_SHUTDOWN:
+        if (!U.guide_confirm) U.guide_confirm = 1;
+        else { U.guide_confirm = 0; power(U.guide_row == GR_RESTART); }
+        break;
+    }
+    redraw();
+}
+
+static void photo_step(int step)
+{
+    int next = neighbour(U.photo_item, step);
+    if (next >= 0) U.photo_item = next;
+    U.slide_due = GetTickCount() + 5000;
+    redraw();
+}
+
+static void track_step(int step)
+{
+    int next = neighbour(U.player_item, step);
+    if (next >= 0) play(next);
+    redraw();
+}
+
+/* ---------------------------------------------------------------- input */
+
+static void key(WPARAM k)
+{
+    int cols;
+    if (k == VK_VOLUME_UP || k == VK_OEM_PLUS || k == VK_ADD) { change_volume(5); return; }
+    if (k == VK_VOLUME_DOWN || k == VK_OEM_MINUS || k == VK_SUBTRACT) { change_volume(-5); return; }
+    if (k == 'M' || k == VK_VOLUME_MUTE) { change_volume(0); return; }
+    if (U.overlay == OV_GUIDE) {
+        switch (k) {
+        case VK_UP: U.guide_row = (U.guide_row + GR_COUNT - 1) % GR_COUNT; U.guide_confirm = 0; break;
+        case VK_DOWN: case VK_TAB: U.guide_row = (U.guide_row + 1) % GR_COUNT; U.guide_confirm = 0; break;
+        case VK_LEFT:
+            if (U.guide_row == GR_VOLUME) change_volume(-5);
+            else if (U.guide_row == GR_PLAYING) mc_player_seek(-10);
+            break;
+        case VK_RIGHT:
+            if (U.guide_row == GR_VOLUME) change_volume(5);
+            else if (U.guide_row == GR_PLAYING) mc_player_seek(10);
+            break;
+        case VK_RETURN: case VK_SPACE: guide_activate(); return;
+        case VK_ESCAPE: case VK_BACK: case 'G': case VK_HOME: back(); return;
+        default: return;
+        }
+        redraw();
+        return;
+    }
+    if (U.overlay == OV_PHOTO) {
+        switch (k) {
+        case VK_LEFT: case VK_UP: case VK_PRIOR: photo_step(-1); break;
+        case VK_RIGHT: case VK_DOWN: case VK_NEXT: photo_step(1); break;
+        case VK_SPACE: case VK_RETURN: U.slideshow = !U.slideshow; U.slide_due = GetTickCount() + 5000; redraw(); break;
+        case 'F': toggle_favourite(); break;
+        case VK_ESCAPE: case VK_BACK: back(); break;
+        }
+        return;
+    }
+    if (U.overlay == OV_PLAYER) {
+        switch (k) {
+        case VK_SPACE: case VK_RETURN:
+            if (mc_player_state() == MC_PLAY_STOPPED) { if (U.player_item >= 0) play(U.player_item); }
+            else mc_player_toggle();
+            redraw();
+            break;
+        case VK_LEFT: mc_player_seek(-10); break;
+        case VK_RIGHT: mc_player_seek(10); break;
+        case VK_PRIOR: case VK_UP: track_step(-1); break;
+        case VK_NEXT: case VK_DOWN: track_step(1); break;
+        case 'G': case VK_HOME: open_guide(GR_VOLUME); break;
+        case VK_ESCAPE: case VK_BACK: back(); break;
+        }
+        return;
+    }
+    cols = U.tab == TAB_HOME ? 1 : mc_columns();
+    switch (k) {
+    case VK_LEFT: select_index(U.sel[U.tab] - 1); break;
+    case VK_RIGHT: select_index(U.sel[U.tab] + 1); break;
+    case VK_UP: if (U.tab != TAB_HOME) select_index(U.sel[U.tab] - cols); break;
+    case VK_DOWN: if (U.tab != TAB_HOME) select_index(U.sel[U.tab] + cols); break;
+    case 'Q': case VK_PRIOR: set_tab(U.tab - 1); break;
+    case 'E': case VK_NEXT: set_tab(U.tab + 1); break;
+    case VK_TAB: set_tab(U.tab + (GetKeyState(VK_SHIFT) < 0 ? -1 : 1)); break;
+    case VK_RETURN: case VK_SPACE: open_item(mc_current()); break;
+    case 'F': toggle_favourite(); if (U.tab == TAB_HOME) { refresh_view(); redraw(); } break;
+    case 'G': case VK_HOME: case VK_APPS: open_guide(GR_VOLUME); break;
+    case 'P': if (mc_player_state() != MC_PLAY_STOPPED) { mc_player_toggle(); redraw(); } break;
+    case VK_F5: rescan(); toast(L"목록을 새로 읽었습니다"); break;
+    case VK_ESCAPE: case VK_BACK: back(); break;
+    }
+}
+
+static const mc_hit *hit_at(int x, int y)
+{
+    POINT p = {x, y};
+    int i;
+    for (i = U.hits - 1; i >= 0; --i)
+        if (PtInRect(&U.hit[i].r, p)) return &U.hit[i];
+    return NULL;
+}
+
+static void click(int x, int y)
+{
+    const mc_hit *h = hit_at(x, y);
+    int width;
+    if (!h) return;
+    width = h->r.right - h->r.left;
+    switch (h->action) {
+    case ACT_TAB: U.overlay = OV_NONE; set_tab(h->arg); break;
+    case ACT_CARD:
+        if (h->arg == U.sel[U.tab]) open_item(mc_current());
+        else select_index(h->arg);
+        break;
+    case ACT_GUIDE_ROW:
+        if (U.guide_row != h->arg) U.guide_confirm = 0;
+        U.guide_row = h->arg;
+        guide_activate();
+        break;
+    case ACT_VOLUME_BAR: {
+        int v = (x - (h->r.left + S(6))) * 100 / (width - S(12) > 0 ? width - S(12) : 1);
+        U.guide_row = GR_VOLUME;
+        if (!mc_volume_set(v, 0)) toast(L"음량을 바꿀 수 없습니다");
+        redraw();
+        break;
+    }
+    case ACT_SEEK_BAR: {
+        unsigned pos, len;
+        mc_player_times(&pos, &len);
+        mc_player_seek((int)((int64_t)(x - h->r.left) * len / width / 1000) - (int)(pos / 1000));
+        break;
+    }
+    case ACT_OPEN: open_item(mc_current()); break;
+    case ACT_FAV: toggle_favourite(); if (U.tab == TAB_HOME && U.overlay == OV_NONE) refresh_view(); redraw(); break;
+    case ACT_GUIDE: open_guide(h->arg); break;
+    case ACT_BACK: back(); break;
+    case ACT_PREV: track_step(-1); break;
+    case ACT_NEXT: track_step(1); break;
+    case ACT_PLAY: key(VK_SPACE); break;
+    case ACT_NOWPLAYING: U.overlay = OV_PLAYER; redraw(); break;
+    }
+}
+
+/* ---------------------------------------------------------------- time */
+
+static void set_timer(UINT ms)
+{
+    if (timer_ms == ms) return;
+    timer_ms = ms;
+    SetTimer(wnd, 1, ms, NULL);
+}
+
+static void tick(void)
+{
+    static DWORD last_slow;
+    DWORD now = GetTickCount();
+    int i, busy = 0;
+    if (child && WaitForSingleObject(child, 0) == WAIT_OBJECT_0) {
+        CloseHandle(child);
+        child = NULL;
+        if (IsIconic(wnd)) ShowWindow(wnd, SW_RESTORE);
+        SetForegroundWindow(wnd);
+        set_front(GetForegroundWindow() == wnd);
+        redraw();
+    }
+    /* the menu bar and dock re-raise themselves when the window list changes; stay over them while in front */
+    if (GetForegroundWindow() == wnd) set_front(1);
+    if (U.overlay == OV_PHOTO && U.slideshow && (LONG)(now - U.slide_due) >= 0) photo_step(1);
+    if (mc_painting_needs_frames()) { redraw(); set_timer(15); return; }
+    /* idle: decode one cover, nearest to the selection first */
+    for (i = 0; i < 24 && i < U.count && !busy; ++i) {
+        int at = U.sel[U.tab] + ((i & 1) ? (i + 1) / 2 : -(i / 2));
+        if (at >= 0 && at < U.count && mc_library_load_cover(U.view[at])) busy = 1;
+    }
+    if (busy) { redraw(); set_timer(15); return; }
+    if (mc_player_state() == MC_PLAY_PLAYING) set_timer(250);
+    else set_timer(400);
+    if (now - last_slow >= (mc_player_state() == MC_PLAY_PLAYING ? 500u : 5000u) ||
+        (U.toast[0] && (LONG)(now - U.toast_until) >= 0)) {
+        if (U.toast[0] && (LONG)(now - U.toast_until) >= 0) U.toast[0] = 0;
+        last_slow = now;
+        if (!IsIconic(wnd)) redraw();
+    }
+}
+
+static void track_done(int generation, int completed)
+{
+    int next;
+    if (generation != U.player_generation) return;
+    mc_player_stop();
+    if (!completed) {
+        WCHAR message[160] = L"재생 실패: ";
+        ak_cat(message, 160, mc_player_error());
+        notice(message);
+        return;
+    }
+    next = neighbour(U.player_item, 1);
+    if (next > U.player_item) play(next);                /* stop after the last track instead of looping */
+    redraw();
+}
+
+static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    switch (m) {
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        RECT rc;
+        HDC dc = BeginPaint(w, &ps);
+        GetClientRect(w, &rc);
+        if (ak_canvas_size(&canvas, rc.right, rc.bottom)) {
+            int sx = rc.right * 100 / 1100, sy = rc.bottom * 100 / 720;
+            U.w = rc.right;
+            U.h = rc.bottom;
+            U.scale = sx < sy ? sx : sy;
+            if (U.scale < 50) U.scale = 50;
+            mc_paint(&canvas);
+            GdiFlush();
+            ak_present(&canvas, dc);
+        }
+        EndPaint(w, &ps);
+        if (mc_painting_needs_frames()) set_timer(15);
+        return 0;
+    }
+    case WM_KEYDOWN: key(wp); return 0;
+    case WM_MOUSEMOVE: {
+        POINT p = {(short)LOWORD(lp), (short)HIWORD(lp)};
+        const mc_hit *h;
+        if (p.x == last_mouse.x && p.y == last_mouse.y) return 0;
+        last_mouse = p;
+        h = hit_at(p.x, p.y);
+        if (!h) return 0;
+        if (h->action == ACT_GUIDE_ROW && h->arg != U.guide_row) {
+            U.guide_row = h->arg;
+            U.guide_confirm = 0;
+            redraw();
+        } else if (h->action == ACT_CARD && U.tab != TAB_HOME)
+            select_index(h->arg);                    /* the shelf moves under the pointer, so only the grid follows it */
+        return 0;
+    }
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK: click((short)LOWORD(lp), (short)HIWORD(lp)); return 0;
+    case WM_RBUTTONDOWN: {
+        const mc_hit *h = hit_at((short)LOWORD(lp), (short)HIWORD(lp));
+        if (U.overlay == OV_NONE && h && h->action == ACT_CARD) {
+            select_index(h->arg);
+            toggle_favourite();
+            if (U.tab == TAB_HOME) refresh_view();
+        } else
+            back();
+        redraw();
+        return 0;
+    }
+    case WM_MOUSEWHEEL: {
+        int step = (short)HIWORD(wp) > 0 ? -1 : 1;
+        if (U.overlay == OV_GUIDE && U.guide_row == GR_VOLUME) change_volume(-step * 5);
+        else if (U.overlay == OV_PHOTO) photo_step(step);
+        else if (U.overlay == OV_NONE) select_index(U.sel[U.tab] + step * (U.tab == TAB_HOME ? 1 : mc_columns()));
+        return 0;
+    }
+    case WM_TIMER: tick(); return 0;
+    case WM_ACTIVATE:
+        set_front(LOWORD(wp) != WA_INACTIVE);
+        redraw();
+        break;
+    case MC_WM_TRACK_DONE: track_done((int)wp, (int)lp); return 0;
+    case WM_DESTROY:
+        mc_library_save();
+        mc_player_stop();
+        if (child) CloseHandle(child);
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(w, m, wp, lp);
+}
+
+int main(void)
+{
+    WNDCLASSEXW wc;
+    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    HANDLE once = CreateMutexW(NULL, FALSE, L"Local\\ShizukuMediaCenter");
+    if (once && GetLastError() == ERROR_ALREADY_EXISTS) {
+        HWND other = FindWindowW(L"ShzMediaCenter", NULL);
+        if (other) { ShowWindow(other, SW_RESTORE); SetForegroundWindow(other); }
+        return 0;
+    }
+    ZeroMemory(&wc, sizeof wc);
+    wc.cbSize = sizeof wc;
+    wc.style = CS_DBLCLKS;
+    wc.lpfnWndProc = proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"ShzMediaCenter";
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+    if (!RegisterClassExW(&wc)) return 1;
+    U.player_item = U.photo_item = -1;
+    U.w = sw;
+    U.h = sh;
+    U.scale = 100;
+    mc_library_scan();
+    build_view();
+    wnd = CreateWindowExW(0, wc.lpszClassName, L"미디어 센터", WS_POPUP, 0, 0, sw, sh, NULL, NULL, wc.hInstance, NULL);
+    if (!wnd) return 1;
+    ShowWindow(wnd, SW_SHOW);
+    set_front(1);
+    SetForegroundWindow(wnd);
+    SetFocus(wnd);
+    UpdateWindow(wnd);
+    set_timer(15);
+    printf("MEDIACENTER READY items=%d w=%d h=%d\n", mc_lib.count, sw, sh);
+    return ak_run();
+}

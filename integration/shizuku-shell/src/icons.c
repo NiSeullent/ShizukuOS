@@ -292,6 +292,15 @@ static void Draw(PEN *p, int kind, uint32_t accent)
         Dot(p, 45.3f, 32, 3.5f, 0x0a84ff, 255);
         Dot(p, 32, 45.3f, 3.5f, 0x3a3a3c, 255);
         break; }
+    case SHZ_ICON_MEDIACENTER:
+        Tile(p, 0x3b3fd8);
+        Flat(p, 11, 15, 42, 29, 6, 0xffffff);
+        Flat(p, 23, 48, 18, 4, 2, 0xffffff);
+        Stroke(p, 27, 23, 39, 29.5f, 4, 0x3b3fd8, 255);
+        Stroke(p, 39, 29.5f, 27, 36, 4, 0x3b3fd8, 255);
+        Stroke(p, 27, 36, 27, 23, 4, 0x3b3fd8, 255);
+        Stroke(p, 30, 29.5f, 33, 29.5f, 7, 0x3b3fd8, 255);
+        break;
     case SHZ_ICON_APPS: {
         static const uint32_t c[9] = { 0xff453a, 0xff9f0a, 0xffd60a, 0x30d158, 0x64d2ff, 0x0a84ff, 0x5e5ce6, 0xbf5af2, 0xff375f };
         int i;
