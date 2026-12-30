@@ -76,6 +76,16 @@ void timer_free(kobject_t *o)
     kfree(t);
 }
 
+/* A create found `ex` under the name (referenced; consumed here). */
+static int32_t open_existing_timer(process_t *p, kobject_t *ex, uint32_t oattrs, uint64_t access, uint64_t ph)
+{
+    int32_t st;
+    if (ex->type != OB_TIMER) { ob_deref(ex); return STATUS_OBJECT_TYPE_MISMATCH; }
+    if (!(oattrs & 0x80u)) { ob_deref(ex); return STATUS_OBJECT_NAME_COLLISION; }
+    st = ipc_give_handle(p, ex, (uint32_t)access, (oattrs & OBJ_INHERIT_ATTR) != 0, ph, 0);
+    return st ? st : STATUS_OBJECT_NAME_EXISTS;
+}
+
 /* NtCreateTimer(PHANDLE, ACCESS, POBJECT_ATTRIBUTES, TIMER_TYPE: 0 notification, 1 synchronization) */
 static int32_t sys_create_timer(process_t *p, uint64_t ph, uint64_t access, uint64_t oa, uint64_t type)
 {
@@ -88,19 +98,11 @@ static int32_t sys_create_timer(process_t *p, uint64_t ph, uint64_t access, uint
     st = ipc_name_from_oa(p, oa, name, sizeof name, &oattrs);
     if (st) return st;
     if (name[0]) {
-        const uint64_t f = irq_save();
-        kobject_t *ex = ob_find_named(OB_TIMER, name);
-        if (ex) ob_ref(ex);
-        irq_restore(f);
-        if (ex) {
-            if (ex->type != OB_TIMER) { ob_deref(ex); return STATUS_OBJECT_TYPE_MISMATCH; }
-            if (!(oattrs & 0x80u)) { ob_deref(ex); return STATUS_OBJECT_NAME_COLLISION; }
-            st = ipc_give_handle(p, ex, (uint32_t)access, (oattrs & OBJ_INHERIT_ATTR) != 0, ph, 0);
-            return st ? st : STATUS_OBJECT_NAME_EXISTS;
-        }
+        kobject_t *ex = ob_open_named(name);
+        if (ex) return open_existing_timer(p, ex, oattrs, access, ph);
     }
     t = kzalloc(sizeof *t);
-    o = t ? ob_create(OB_TIMER, name) : 0;
+    o = t ? ob_create(OB_TIMER, 0) : 0;
     if (!o) { kfree(t); return STATUS_INSUFFICIENT_RESOURCES; }
     o->u.timer.manual = type == 0;
     t->obj = o;
@@ -109,6 +111,10 @@ static int32_t sys_create_timer(process_t *p, uint64_t ph, uint64_t access, uint
         t->next = g_timers;
         g_timers = t;
         irq_restore(f);
+    }
+    {
+        kobject_t *ex = ob_publish(o, name);
+        if (ex != o) { ob_deref(o); return open_existing_timer(p, ex, oattrs, access, ph); }
     }
     return ipc_give_handle(p, o, (uint32_t)access, (oattrs & OBJ_INHERIT_ATTR) != 0, ph, 0);
 }

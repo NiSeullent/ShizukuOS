@@ -20,6 +20,9 @@ static void host_restore(uint64_t f) { (void)f; }
 #include "../kernel64/sysfile.c"
 static kobject_t *named_head, *timers_head[16];
 static unsigned timer_count;
+/* One thread: the object lock only has to model the interrupt state. */
+ob_guard_t ob_lock(void) { ob_guard_t g = { irq_save(), 0 }; return g; }
+void ob_unlock(ob_guard_t g) { irq_restore(g.flags); }
 /* @PRODUCTION_OBJECT_FUNCTIONS@ */
 unsigned host_notify_count;                     /* strong fs_notify: test_file_io_failures_notify.c */
 static unsigned checks, failures, alloc_live;
