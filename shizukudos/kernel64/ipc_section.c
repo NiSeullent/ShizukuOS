@@ -99,14 +99,10 @@ static int32_t sys_open_section(process_t *p, uint64_t ph, uint64_t access, uint
     char name[48];
     uint32_t oattrs = 0, a = (uint32_t)access;
     kobject_t *o;
-    uint64_t f;
     int32_t st = ipc_name_from_oa(p, oa, name, sizeof name, &oattrs);
     if (st) return st;
     if (!name[0]) return STATUS_OBJECT_NAME_INVALID;
-    f = irq_save();
-    o = ob_find_named(OB_SECTION, name);
-    if (o) ob_ref(o);
-    irq_restore(f);
+    o = ob_open_named(name);
     if (!o) return STATUS_OBJECT_NAME_NOT_FOUND;
     if (o->type != OB_SECTION) { ob_deref(o); return STATUS_OBJECT_TYPE_MISMATCH; }
     st = ipc_section_duplicate_access(o, 0, &a);
@@ -438,6 +434,19 @@ static int32_t get_section(process_t *p, uint64_t h, kobject_t **o, uint32_t *ac
     return st == STATUS_OBJECT_TYPE_MISMATCH ? STATUS_OBJECT_TYPE_MISMATCH : st;
 }
 
+/* A create found `ex` under the name (referenced; consumed here). */
+static int32_t open_existing_section(process_t *p, kobject_t *ex, uint32_t oattrs, uint64_t access, uint64_t ph)
+{
+    uint32_t a = (uint32_t)access;
+    int32_t st;
+    if (ex->type != OB_SECTION) { ob_deref(ex); return STATUS_OBJECT_TYPE_MISMATCH; }
+    if (!(oattrs & OBJ_OPENIF_ATTR)) { ob_deref(ex); return STATUS_OBJECT_NAME_COLLISION; }
+    st = ipc_section_duplicate_access(ex, 0, &a);
+    if (st) { ob_deref(ex); return st; }
+    st = ipc_give_handle(p, ex, a, (oattrs & OBJ_INHERIT_ATTR) != 0, ph, 0);
+    return st ? st : STATUS_OBJECT_NAME_EXISTS;
+}
+
 /* NtCreateSection(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, PLARGE_INTEGER MaximumSize, ULONG SectionPageProtection,
  *                 ULONG AllocationAttributes, HANDLE FileHandle) */
 static int32_t sys_create_section(process_t *p, struct regs *r, uint64_t ph, uint64_t access, uint64_t oa, uint64_t psize)
@@ -463,19 +472,8 @@ static int32_t sys_create_section(process_t *p, struct regs *r, uint64_t ph, uin
     st = ipc_name_from_oa(p, oa, name, sizeof name, &oattrs);
     if (st) return st;
     if (name[0]) {
-        const uint64_t f = irq_save();
-        kobject_t *ex = ob_find_named(OB_SECTION, name);
-        if (ex) ob_ref(ex);
-        irq_restore(f);
-        if (ex) {
-            if (ex->type != OB_SECTION) { ob_deref(ex); return STATUS_OBJECT_TYPE_MISMATCH; }
-            if (!(oattrs & OBJ_OPENIF_ATTR)) { ob_deref(ex); return STATUS_OBJECT_NAME_COLLISION; }
-            uint32_t a = (uint32_t)access;
-            st = ipc_section_duplicate_access(ex, 0, &a);
-            if (st) { ob_deref(ex); return st; }
-            st = ipc_give_handle(p, ex, a, (oattrs & OBJ_INHERIT_ATTR) != 0, ph, 0);
-            return st ? st : STATUS_OBJECT_NAME_EXISTS;
-        }
+        kobject_t *ex = ob_open_named(name);
+        if (ex) return open_existing_section(p, ex, oattrs, access, ph);
     }
     s = kzalloc(sizeof *s);
     if (!s) return STATUS_INSUFFICIENT_RESOURCES;
@@ -521,7 +519,7 @@ static int32_t sys_create_section(process_t *p, struct regs *r, uint64_t ph, uin
     s->prot = prot;
     s->attrs = attrs | (s->node ? SEC_FILE : 0);
     s->dir = kzalloc(((s->npages + 511) / 512) * sizeof(uint64_t));
-    o = s->dir ? ob_create(OB_SECTION, name) : 0;
+    o = s->dir ? ob_create(OB_SECTION, 0) : 0;
     if (!o) {
         if (s->node) section_node_release(s->node);
         kfree(s->dir); kfree(sd); kfree(s);
@@ -530,6 +528,10 @@ static int32_t sys_create_section(process_t *p, struct regs *r, uint64_t ph, uin
     o->u.file.file = s;
     o->sd = sd; o->sd_len = sd_len;
     ++ipc_stat_sections;
+    {
+        kobject_t *ex = ob_publish(o, name);              /* only now can another thread open it */
+        if (ex != o) { ob_deref(o); return open_existing_section(p, ex, oattrs, access, ph); }
+    }
     return ipc_give_handle(p, o, shz_sec_section_access((uint32_t)access), (oattrs & OBJ_INHERIT_ATTR) != 0, ph, 0);
 }
 
