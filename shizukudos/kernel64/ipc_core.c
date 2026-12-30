@@ -83,7 +83,7 @@ void ipc_handle_opened(kobject_t *o)
         if (io) __atomic_add_fetch(&io->handles, 1, __ATOMIC_ACQ_REL);
         break;
     }
-    case OB_NPIPE: case OB_IOCP: case OB_JOB: {
+    case OB_NPIPE: case OB_IOCP: case OB_JOB: case OB_PORT: case OB_PORTRECV: case OB_REPLY: {
         uint32_t *count = o->u.file.file;               /* each private struct starts with its handle count */
         if (count) __atomic_add_fetch(count, 1, __ATOMIC_ACQ_REL);
         break;
@@ -188,14 +188,15 @@ void ipc_handle_closed(process_t *p, kobject_t *o)
         }
         return;
     }
-    if (o->type != OB_NPIPE && o->type != OB_IOCP && o->type != OB_JOB) return;
+    if (o->type != OB_NPIPE && o->type != OB_IOCP && o->type != OB_JOB && !(o->type >= OB_PORT && o->type <= OB_REPLY)) return;
     count = o->u.file.file;
     if (!count) return;
     last = handle_count_drop(count);
     if (!last) return;
     if (o->type == OB_NPIPE) npfs_handle_closed(o);
     else if (o->type == OB_IOCP) iocp_handle_closed(o);
-    else job_handle_closed(o);
+    else if (o->type == OB_JOB) job_handle_closed(o);
+    else port_handle_closed(o);
 }
 
 void ipc_object_free(kobject_t *o)
@@ -205,6 +206,7 @@ void ipc_object_free(kobject_t *o)
     case OB_NPIPE: npfs_free(o); ioctx_free(o); break;
     case OB_IOCP: iocp_free(o); break;
     case OB_JOB: job_free(o); break;
+    case OB_PORT: case OB_PORTRECV: case OB_REPLY: port_object_free(o); break;
     case OB_TIMER: timer_free(o); break;
     case OB_FILE: case OB_SOCKET: ioctx_free(o); break;
     case OB_PROCESS: {                                  /* nothing references the process any more: recycle its slot */
@@ -601,6 +603,8 @@ static int32_t route(process_t *p, struct regs *r, uint32_t num, uint64_t a1, ui
     st = ipc_timer_syscall(p, r, num, a1, a2, a3, a4, handled);
     if (*handled) return st;
     st = ipc_notify_syscall(p, r, num, a1, a2, a3, a4, handled);
+    if (*handled) return st;
+    st = ipc_port_syscall(p, r, num, a1, a2, a3, a4, handled);
     if (*handled) return st;
     return ipc_section_syscall(p, r, num, a1, a2, a3, a4, handled);
 }
