@@ -58,6 +58,7 @@ int main(void)
         DWM_TIMING_INFO t;
         LARGE_INTEGER freq;
         DEVMODEA mode;
+        UINT rate;
         RECT bounds, wr, both;
         HWND child, glassy;
         HTHUMBNAIL thumb = 0;
@@ -75,10 +76,11 @@ int main(void)
         mode.dmSize = sizeof mode;
         QueryPerformanceFrequency(&freq);
         t.cbSize = sizeof t;
-        U_CHECK("timing info follows the display", EnumDisplaySettingsA(0, ENUM_CURRENT_SETTINGS, &mode) &&
-                pDwmGetCompositionTimingInfo(0, &t) == S_OK && t.cbSize == sizeof t && t.rateRefresh.uiDenominator == 1 &&
-                t.rateRefresh.uiNumerator == mode.dmDisplayFrequency &&
-                t.qpcRefreshPeriod == (QPC_TIME)(freq.QuadPart / mode.dmDisplayFrequency));
+        /* an adapter without a refresh rate reports 1 ("hardware default"): composition timing then says 60 Hz */
+        rate = EnumDisplaySettingsA(0, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1 ? mode.dmDisplayFrequency : 60;
+        U_CHECK("timing info follows the display", pDwmGetCompositionTimingInfo(0, &t) == S_OK && t.cbSize == sizeof t &&
+                t.rateRefresh.uiDenominator == 1 && t.rateRefresh.uiNumerator == rate &&
+                t.qpcRefreshPeriod == (QPC_TIME)(freq.QuadPart / rate));
         child = CreateWindowExW(0, L"STATIC", L"c", WS_CHILD | WS_VISIBLE, 0, 0, 20, 20, w, 0, 0, 0);
         U_CHECK("extended frame bounds: handles and sizes", pDwmGetWindowAttribute(0, 9, &bounds, sizeof bounds) == E_HANDLE &&
                 pDwmGetWindowAttribute(child, 9, &bounds, sizeof bounds) == E_HANDLE &&

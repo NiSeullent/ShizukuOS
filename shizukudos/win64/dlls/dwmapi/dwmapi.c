@@ -5,7 +5,8 @@
  *                       bounds, and (layered windows only) the system backdrop. Anything else: E_INVALIDARG.
  *   Live thumbnails     DwmRegisterThumbnail family.
  *   Pacing              DwmFlush and DwmGetCompositionTimingInfo follow the display's refresh period (the compositor
- *                       itself presents damage at most every 16 ms; there is no vertical blank to wait for).
+ *                       itself presents damage at most every 16 ms; there is no vertical blank to wait for). An adapter that
+ *                       reports no refresh rate counts as 60 Hz.
  *   Blur behind         layered windows only; a blur region is taken as its bounding box.
  *   Not implemented     frame extension into the client area (only all-zero margins succeed).
  *
