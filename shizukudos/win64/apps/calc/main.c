@@ -3,7 +3,6 @@
  * list. Every result is computed from the expression text; keyboard and mouse enter the same characters. */
 #include "appkit.h"
 
-int __stdio_common_vsprintf(unsigned long long, char *, size_t, const char *, void *, va_list);
 double strtod(const char *, char **);
 double sqrt(double);
 
@@ -192,46 +191,67 @@ static void press(int id)
     } else append((char)id);
 }
 
+/* A calculator key: digits are plain, functions are tinted, operators carry the accent. */
+static void key(int x, int y, int w, int h, int id, const WCHAR *label, int kind)
+{
+    int hot = bs.hot == id, down = bs.down == id, r = (w < h ? w : h) * 2 / 5;
+    uint32_t top, bot, ink = AK_TEXT;
+    ak_hotspot(&bs, x, y, w, h, id);
+    if (kind == 3) { top = 0xFFAF42; bot = 0xF7841A; ink = 0xFFFFFF; }             /* = */
+    else if (kind == 2) {                                                          /* operators */
+        top = bot = ak_dark ? 0x23406Au : 0xDCE9FEu;
+        ink = ak_dark ? 0x8FC1FFu : SHZ_ACCENT_DOWN;
+    } else if (kind == 1) { top = bot = ak_dark ? 0x4A4A52u : 0xDFE2EAu; }         /* functions */
+    else { top = ak_dark ? 0x3C3C43u : 0xFFFFFFu; bot = ak_dark ? 0x35353Bu : 0xF8F9FBu; }
+    if (hot && !down) { top = ak_dark ? top + 0x0A0A0Au : top - (kind == 0 ? 0x050503u : 0); bot = kind == 3 ? 0xFF9326u : bot; }
+    if (down) { top = bot = kind == 3 ? 0xD96C0Cu : ak_dark ? 0x54545Du : 0xC9CDD8u; }
+    ak_shadow(&cv, x, y, w, h, r, 5, 2, down ? 12 : ak_dark ? 90 : 34);
+    ak_gradient(&cv, x, y, w, h, r, top, bot);
+    ak_text(&cv, x, y, w, h, label, label[0] >= L'0' && label[0] <= L'9' ? 23 : 21, AK_MEDIUM, ink, DT_CENTER);
+}
+
 static void paint(void)
 {
-    static const struct { int id; const WCHAR *label; int style; } keys[6][4] = {
-        {{'C', L"C", 4}, {'(', L"(", 2}, {')', L")", 2}, {'B', L"←", 2}},
-        {{'r', L"√", 2}, {'s', L"x²", 2}, {'%', L"%", 2}, {'/', L"÷", 2}},
+    static const struct { int id; const WCHAR *label; int kind; } keys[6][4] = {
+        {{'C', L"C", 1}, {'(', L"(", 1}, {')', L")", 1}, {'B', L"⌫", 1}},
+        {{'r', L"√", 1}, {'s', L"x²", 1}, {'%', L"%", 1}, {'/', L"÷", 2}},
         {{'7', L"7", 0}, {'8', L"8", 0}, {'9', L"9", 0}, {'*', L"×", 2}},
         {{'4', L"4", 0}, {'5', L"5", 0}, {'6', L"6", 0}, {'-', L"−", 2}},
         {{'1', L"1", 0}, {'2', L"2", 0}, {'3', L"3", 0}, {'+', L"+", 2}},
-        {{'n', L"±", 0}, {'0', L"0", 0}, {'.', L".", 0}, {'=', L"=", 1}},
+        {{'n', L"±", 0}, {'0', L"0", 0}, {'.', L".", 0}, {'=', L"=", 3}},
     };
     WCHAR text[EXPR_CAP + 40], preview[64] = L"";
-    int w = cv.w, h = cv.h, side = w >= 520 ? 220 : 0, pad_w = w - side, row, col, i, y;
-    int top = 128, bw = (pad_w - 24 - 3 * 6) / 4, bh = (h - top - 12 - 5 * 6) / 6;
+    int w = cv.w, h = cv.h, side = w >= 560 ? 236 : 0, pad_w = w - side, row, col, i, y, px;
+    int top = 148, gap = 9, bw = (pad_w - 28 - 3 * gap) / 4, bh = (h - top - 14 - 5 * gap) / 6;
     double v;
     ak_clear(&cv, AK_BG);
     ak_buttons_reset(&bs);
-    ak_rect(&cv, 12, 12, pad_w - 24, 104, 10, AK_SURFACE);
     display(expr[0] ? expr : "0", text, EXPR_CAP);
-    ak_text(&cv, 24, 22, pad_w - 48, 52, text, ak_len(text) > 18 ? 22 : 34, 1, AK_TEXT, DT_RIGHT);
-    if (error_text[0]) ak_text(&cv, 24, 78, pad_w - 48, 28, error_text, 14, 0, AK_DANGER, DT_RIGHT);
+    for (px = 52; px > 20 && ak_text_width(text, px, AK_SEMIBOLD) > pad_w - 44; px -= 2) {}
+    ak_text(&cv, 22, 34, pad_w - 44, 66, text, px, AK_SEMIBOLD, AK_TEXT, DT_RIGHT);
+    if (error_text[0]) ak_text(&cv, 22, 106, pad_w - 44, 26, error_text, 15, 0, AK_DANGER, DT_RIGHT);
     else if (expr[0] && !just_evaluated && !evaluate(expr, &v)) {
         char r[40];
         format_number(r, sizeof r, v);
         ak_copy(preview, 64, L"= ");
         display(r, preview + 2, 60);
-        ak_text(&cv, 24, 78, pad_w - 48, 28, preview, 16, 0, AK_MUTED, DT_RIGHT);
+        ak_text(&cv, 22, 106, pad_w - 44, 26, preview, 17, 0, AK_MUTED, DT_RIGHT);
     }
     for (row = 0; row < 6; ++row)
         for (col = 0; col < 4; ++col)
-            ak_button_add(&cv, &bs, 12 + col * (bw + 6), top + row * (bh + 6), bw, bh, keys[row][col].id,
-                          keys[row][col].label, keys[row][col].style, 20);
+            key(14 + col * (bw + gap), top + row * (bh + gap), bw, bh, keys[row][col].id, keys[row][col].label,
+                keys[row][col].kind);
     if (side) {
-        ak_rect(&cv, pad_w, 12, side - 12, h - 24, 10, AK_SURFACE);
-        ak_text(&cv, pad_w + 12, 18, 100, 26, L"계산 기록", 14, 1, AK_TEXT, DT_LEFT);
-        ak_button_add(&cv, &bs, w - 76, 18, 52, 26, 'H', L"지우기", 0, 12);
-        y = 52;
-        if (!hist_n) ak_text(&cv, pad_w + 12, y, side - 36, 26, L"아직 기록이 없습니다", 13, 0, AK_MUTED, DT_LEFT);
-        for (i = hist_n - 1; i >= 0 && y + 26 < h - 12; --i, y += 28) {
+        ak_card(&cv, pad_w, 14, side - 14, h - 28, SHZ_RADIUS_CARD);
+        ak_text(&cv, pad_w + 16, 22, 100, 28, L"계산 기록", 14, AK_SEMIBOLD, AK_TEXT, DT_LEFT);
+        ak_tool(&cv, &bs, w - 58, 21, 30, 30, 'H', AK_SYM_TRASH, NULL, AK_FLAT);
+        y = 62;
+        if (!hist_n) ak_text(&cv, pad_w, h / 2 - 14, side - 14, 28, L"아직 기록이 없습니다", 13, 0, AK_FAINT, DT_CENTER);
+        for (i = hist_n - 1; i >= 0 && y + 30 < h - 20; --i, y += 32) {
             display(history[i], text, EXPR_CAP + 40);
-            ak_text(&cv, pad_w + 12, y, side - 36, 26, text, 13, 0, AK_TEXT, DT_RIGHT | DT_END_ELLIPSIS);
+            ak_text(&cv, pad_w + 14, y, side - 42, 30, text, 14, 0, i == hist_n - 1 ? AK_TEXT : AK_MUTED,
+                    DT_RIGHT | DT_END_ELLIPSIS);
+            ak_rect(&cv, pad_w + 14, y + 31, side - 42, 1, 0, AK_LINE);
         }
     }
 }
@@ -251,7 +271,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         EndPaint(w, &ps);
         return 0;
     }
-    case WM_MOUSEMOVE: case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
+    case WM_MOUSEMOVE: case WM_MOUSELEAVE: case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
         id = ak_mouse(&bs, w, m == WM_LBUTTONDBLCLK ? WM_LBUTTONDOWN : m, lp);
         if (id) { press(id); InvalidateRect(w, NULL, FALSE); }
         return 0;
@@ -275,6 +295,6 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 
 int main(void)
 {
-    if (!ak_window(L"ShzCalc", L"계산기", proc, 560, 520, WS_OVERLAPPEDWINDOW)) return 1;
+    if (!ak_window(L"ShzCalc", L"계산기", proc, 600, 560, WS_OVERLAPPEDWINDOW)) return 1;
     return ak_run();
 }

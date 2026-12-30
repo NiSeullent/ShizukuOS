@@ -7,28 +7,38 @@
 #include <windows.h>
 #include <plutovg.h>
 #include <stdint.h>
+#include "shzdesign.h"
+#include "appkit_text.h"
+#include "appkit_symbols.h"
 
 /* The palette follows the desktop's appearance. ak_dark is refreshed on every paint (ak_canvas_size) from
- * ShizukuOS user32; on another Windows the export is absent and the light palette stays. */
+ * ShizukuOS user32; on another Windows the export is absent and the light palette stays. Values: shzdesign.h. */
 static int ak_dark;
 static inline void ak_look(void)
 {
     typedef DWORD (WINAPI *get_look)(void);
     HMODULE u = GetModuleHandleW(L"user32.dll");
     get_look get = u ? (get_look)(void *)GetProcAddress(u, "ShzGetDesktopAppearance") : NULL;
-    ak_dark = get && (get() & 1u /* SHZ_LOOK_DARK */);
+    ak_dark = get && (get() & SHZ_LOOK_DARK);
 }
 
-#define AK_BG       (ak_dark ? 0x1E1E20u : 0xF4F5F7u)
-#define AK_SURFACE  (ak_dark ? 0x2A2A2Du : 0xFFFFFFu)
-#define AK_TEXT     (ak_dark ? 0xF2F2F4u : 0x1D2430u)
-#define AK_MUTED    (ak_dark ? 0xA1A1A8u : 0x6B7383u)
-#define AK_LINE     (ak_dark ? 0x45454Bu : 0xDDE1E8u)
-#define AK_ACCENT   (ak_dark ? 0x0A84FFu : 0x2F6FEDu)
-#define AK_ACCENT_D (ak_dark ? 0x409CFFu : 0x2457C5u)
-#define AK_HOVER    (ak_dark ? 0x36363Cu : 0xE9EEF9u)
-#define AK_DANGER   (ak_dark ? 0xE5534Bu : 0xD64545u)
-#define AK_OK       0x2E9E62u
+#define AK_PICK_TOKEN(n) (ak_dark ? SHZ_DARK_##n : SHZ_##n)
+#define AK_BG        (ak_dark ? SHZ_DARK_WINDOW : SHZ_SURFACE)    /* window background */
+#define AK_SURFACE   AK_PICK_TOKEN(CARD)                          /* cards, lists, fields */
+#define AK_SIDEBAR   AK_PICK_TOKEN(SIDEBAR)
+#define AK_CONTROL   AK_PICK_TOKEN(CONTROL)
+#define AK_TEXT      AK_PICK_TOKEN(TEXT)
+#define AK_MUTED     AK_PICK_TOKEN(TEXT_DIM)
+#define AK_FAINT     AK_PICK_TOKEN(TEXT_OFF)
+#define AK_LINE      AK_PICK_TOKEN(LINE)
+#define AK_BORDER    AK_PICK_TOKEN(BORDER)
+#define AK_ACCENT    AK_PICK_TOKEN(ACCENT)
+#define AK_ACCENT_D  (ak_dark ? SHZ_DARK_ACCENT_HOVER : SHZ_ACCENT_DOWN)   /* accent-coloured text */
+#define AK_HOVER     AK_PICK_TOKEN(SELECT)                        /* soft selection of rows and cells */
+#define AK_HOVERBG   AK_PICK_TOKEN(CONTROL_HOVER)
+#define AK_DANGER    AK_PICK_TOKEN(DANGER)
+#define AK_OK        AK_PICK_TOKEN(SUCCESS)
+#define AK_WARN      AK_PICK_TOKEN(WARNING)
 #define AK_ON_ACCENT 0xFFFFFFu                /* ink on accent and danger faces */
 
 /* ---------------------------------------------------------------- text */
@@ -180,55 +190,349 @@ static inline void ak_line(ak_canvas *c, float x0, float y0, float x1, float y1,
     plutovg_canvas_stroke(c->vg);
 }
 
-static inline void ak_text(ak_canvas *c, int x, int y, int w, int h, const WCHAR *s, int px, int bold, uint32_t rgb,
+static inline int ak_text_width(const WCHAR *s, int px, int weight)
+{
+    return akt_ready() ? (akt_measure(s, ak_len(s), weight, px) + 63) >> 6 : ak_len(s) * px * 3 / 5;
+}
+
+/* One line, vertically centred (DT_LEFT/CENTER/RIGHT, DT_END_ELLIPSIS, DT_PATH_ELLIPSIS), or wrapped with
+ * DT_WORDBREAK. weight: AK_REGULAR, AK_SEMIBOLD (1), AK_MEDIUM, AK_BOLD. */
+static inline void ak_text(ak_canvas *c, int x, int y, int w, int h, const WCHAR *s, int px, int weight, uint32_t rgb,
                            UINT flags)
 {
-    RECT r = {x, y, x + w, y + h};
-    HGDIOBJ old = SelectObject(c->dc, ak_font(px, bold));
-    SetBkMode(c->dc, TRANSPARENT);
-    SetTextColor(c->dc, ak_ref(rgb));
-    DrawTextW(c->dc, s, -1, &r, flags | DT_NOPREFIX | ((flags & DT_WORDBREAK) ? 0 : DT_SINGLELINE | DT_VCENTER));
-    SelectObject(c->dc, old);
+    if (w <= 0 || !s) return;
+    if (akt_ready()) {
+        if (flags & DT_WORDBREAK) akt_block(c->px, c->w, c->h, x, y, w, h, s, weight, px, rgb, flags);
+        else akt_line(c->px, c->w, c->h, x, y, w, h, s, ak_len(s), weight, px, rgb, flags);
+    } else {                                                /* no font files: gdi32's own text */
+        RECT r = {x, y, x + w, y + h};
+        HGDIOBJ old = SelectObject(c->dc, ak_font(px, weight != AK_REGULAR));
+        SetBkMode(c->dc, TRANSPARENT);
+        SetTextColor(c->dc, ak_ref(rgb));
+        DrawTextW(c->dc, s, -1, &r, flags | DT_NOPREFIX | ((flags & DT_WORDBREAK) ? 0 : DT_SINGLELINE | DT_VCENTER));
+        SelectObject(c->dc, old);
+        GdiFlush();
+    }
 }
 
 static inline void ak_present(ak_canvas *c, HDC dst) { BitBlt(dst, 0, 0, c->w, c->h, c->dc, 0, 0, SRCCOPY); }
 
+/* ---------------------------------------------------------------- depth */
+
+/* Soft shadow of a rounded rectangle, offset dy downwards; draw it before the face. */
+static inline void ak_shadow(ak_canvas *c, int x, int y, int w, int h, int radius, int blur, int dy, int alpha)
+{
+    int px, py, x0 = x - blur, x1 = x + w + blur, y0 = y + dy - blur, y1 = y + h + dy + blur;
+    double half_w = w / 2.0, half_h = h / 2.0, r = radius;
+    if (w <= 0 || h <= 0 || blur <= 0) return;
+    if (r > half_w) r = half_w;
+    if (r > half_h) r = half_h;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > c->w) x1 = c->w;
+    if (y1 > c->h) y1 = c->h;
+    for (py = y0; py < y1; ++py) {
+        uint32_t *row = c->px + (size_t)py * c->w;
+        double qy = (py + 0.5) - (y + dy + half_h);
+        qy = (qy < 0 ? -qy : qy) - (half_h - r);
+        for (px = x0; px < x1; ++px) {
+            double qx = (px + 0.5) - (x + half_w), ax, ay, d, t;
+            uint32_t v;
+            int k;
+            qx = (qx < 0 ? -qx : qx) - (half_w - r);
+            ax = qx > 0 ? qx : 0;
+            ay = qy > 0 ? qy : 0;
+            d = (ax > 0 || ay > 0 ? sqrt(ax * ax + ay * ay) : (qx > qy ? qx : qy)) - r;
+            t = (blur - d) / (2.0 * blur);
+            if (t <= 0) continue;
+            if (t > 1) t = 1;
+            k = 256 - (int)(alpha * t * t * (3 - 2 * t));
+            v = row[px];
+            row[px] = 0xFF000000u | ((((v >> 16) & 255) * k >> 8) << 16) | ((((v >> 8) & 255) * k >> 8) << 8) |
+                      ((v & 255) * k >> 8);
+        }
+    }
+}
+
+/* Vertical two-colour fill of a rounded rectangle. */
+static inline void ak_gradient(ak_canvas *c, int x, int y, int w, int h, int radius, uint32_t top, uint32_t bottom)
+{
+    plutovg_gradient_stop_t stops[2];
+    uint32_t col[2] = {top, bottom};
+    int i;
+    if (w <= 0 || h <= 0) return;
+    for (i = 0; i < 2; ++i) {
+        stops[i].offset = (float)i;
+        stops[i].color.r = ((col[i] >> 16) & 255) / 255.0f;
+        stops[i].color.g = ((col[i] >> 8) & 255) / 255.0f;
+        stops[i].color.b = (col[i] & 255) / 255.0f;
+        stops[i].color.a = 1.0f;
+    }
+    plutovg_canvas_set_linear_gradient(c->vg, (float)x, (float)y, (float)x, (float)(y + h), PLUTOVG_SPREAD_METHOD_PAD,
+                                       stops, 2, NULL);
+    plutovg_canvas_round_rect(c->vg, (float)x, (float)y, (float)w, (float)h, (float)radius, (float)radius);
+    plutovg_canvas_fill(c->vg);
+}
+
+/* A raised surface: the card of lists, meters and panels. */
+static inline void ak_card(ak_canvas *c, int x, int y, int w, int h, int radius)
+{
+    ak_shadow(c, x, y, w, h, radius, 9, 3, ak_dark ? 80 : 28);
+    ak_rect(c, x, y, w, h, radius, AK_SURFACE);
+    ak_color(c, ak_dark ? 0xFFFFFF : 0x0A1030, ak_dark ? 0.07f : 0.07f);
+    plutovg_canvas_set_line_width(c->vg, 1.0f);
+    plutovg_canvas_round_rect(c->vg, x + 0.5f, y + 0.5f, w - 1.0f, h - 1.0f, (float)radius, (float)radius);
+    plutovg_canvas_stroke(c->vg);
+}
+
+/* The bar at the top of a window, with its hairline. */
+static inline void ak_toolbar(ak_canvas *c, int h)
+{
+    ak_gradient(c, 0, 0, c->w, h, 0, ak_dark ? 0x313136u : 0xFCFCFEu, ak_dark ? SHZ_DARK_SURFACE : 0xF1F2F6u);
+    ak_rect(c, 0, h - 1, c->w, 1, 0, ak_dark ? 0x141416u : 0xD9DBE3u);
+}
+
+/* A thin overlay scroll thumb at x, for total rows of which visible are shown from top. */
+static inline void ak_scrollbar(ak_canvas *c, int x, int y, int h, int total, int visible, int top)
+{
+    int th, ty;
+    if (total <= visible || h < 24) return;
+    th = h * visible / total;
+    if (th < 24) th = 24;
+    ty = y + (int)((long long)(h - th) * top / (total - visible));
+    ak_rect(c, x, ty, 6, th, 3, ak_dark ? 0x5A5A62u : 0xBFC3CEu);
+}
+
+/* ---------------------------------------------------------------- symbols and icons */
+
+static inline void ak_symbol(ak_canvas *c, int sym, float cx, float cy, float size, uint32_t rgb)
+{
+    plutovg_path_t *p;
+    if (sym <= AK_SYM_NONE || sym >= AK_SYM_COUNT) return;
+    p = plutovg_path_create();
+    if (!p) return;
+    if (plutovg_path_parse(p, ak_symbol_path[sym], -1)) {
+        plutovg_canvas_save(c->vg);
+        plutovg_canvas_translate(c->vg, cx - size / 2, cy - size / 2);
+        plutovg_canvas_scale(c->vg, size / 24.0f, size / 24.0f);
+        ak_color(c, rgb, 1.0f);
+        plutovg_canvas_set_line_width(c->vg, 1.8f);
+        plutovg_canvas_set_line_cap(c->vg, PLUTOVG_LINE_CAP_ROUND);
+        plutovg_canvas_set_line_join(c->vg, PLUTOVG_LINE_JOIN_ROUND);
+        if (AK_SYM_SOLID(sym)) {
+            plutovg_canvas_add_path(c->vg, p);
+            plutovg_canvas_fill_preserve(c->vg);
+            plutovg_canvas_stroke(c->vg);
+        } else
+            plutovg_canvas_stroke_path(c->vg, p);
+        plutovg_canvas_restore(c->vg);
+    }
+    plutovg_path_destroy(p);
+}
+
+typedef struct ak_icon_slot { char name[24]; int size; plutovg_surface_t *s; } ak_icon_slot;
+
+/* The desktop's icon <id> (C:\SHZ\ICONS\<id>_<size>.png), scaled into a square of `size` pixels. Draws nothing when
+ * the file is missing. */
+static inline void ak_app_icon(ak_canvas *c, const char *id, int x, int y, int size)
+{
+    static ak_icon_slot cache[24];
+    static int next;
+    int stored = size <= 32 ? 32 : size <= 64 ? 64 : size <= 128 ? 128 : 256, i, px, py, sw, sh, stride;
+    ak_icon_slot *slot = NULL;
+    const unsigned char *data;
+    if (size < 8) return;
+    for (i = 0; i < 24; ++i)
+        if (cache[i].size == stored && !lstrcmpA(cache[i].name, id)) { slot = &cache[i]; break; }
+    if (!slot) {
+        WCHAR path[96] = L"C:\\SHZ\\ICONS\\", tail[40];
+        HANDLE f;
+        DWORD bytes, got = 0;
+        unsigned char *file;
+        slot = &cache[next];
+        next = (next + 1) % 24;
+        if (slot->s) plutovg_surface_destroy(slot->s);
+        slot->s = NULL;
+        lstrcpynA(slot->name, id, sizeof slot->name);
+        slot->size = stored;
+        for (i = 0; id[i] && i < 23; ++i) tail[i] = (WCHAR)id[i];
+        tail[i] = 0;
+        ak_cat(path, 96, tail);
+        ak_cat(path, 96, L"_");
+        ak_cat_u(path, 96, (unsigned)stored, 1);
+        ak_cat(path, 96, L".png");
+        f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        if (f != INVALID_HANDLE_VALUE) {
+            bytes = GetFileSize(f, NULL);
+            file = bytes && bytes < (4u << 20) ? HeapAlloc(GetProcessHeap(), 0, bytes) : NULL;
+            if (file && ReadFile(f, file, bytes, &got, NULL) && got == bytes)
+                slot->s = plutovg_surface_load_from_image_data(file, (int)bytes);
+            if (file) HeapFree(GetProcessHeap(), 0, file);
+            CloseHandle(f);
+        }
+    }
+    if (!slot->s) return;
+    data = plutovg_surface_get_data(slot->s);
+    sw = plutovg_surface_get_width(slot->s);
+    sh = plutovg_surface_get_height(slot->s);
+    stride = plutovg_surface_get_stride(slot->s);
+    for (py = 0; py < size; ++py) {                        /* area average of premultiplied pixels */
+        int dy = y + py, y0 = py * sh / size, y1 = (py + 1) * sh / size;
+        if (dy < 0 || dy >= c->h) continue;
+        if (y1 <= y0) y1 = y0 + 1;
+        for (px = 0; px < size; ++px) {
+            int dx = x + px, x0 = px * sw / size, x1 = (px + 1) * sw / size, sx, sy;
+            unsigned a = 0, r = 0, g = 0, b = 0, n;
+            uint32_t d;
+            if (dx < 0 || dx >= c->w) continue;
+            if (x1 <= x0) x1 = x0 + 1;
+            for (sy = y0; sy < y1; ++sy) {
+                const uint32_t *row = (const uint32_t *)(data + (size_t)sy * stride);
+                for (sx = x0; sx < x1; ++sx) {
+                    uint32_t v = row[sx];
+                    a += v >> 24; r += (v >> 16) & 255; g += (v >> 8) & 255; b += v & 255;
+                }
+            }
+            n = (unsigned)((x1 - x0) * (y1 - y0));
+            a /= n; r /= n; g /= n; b /= n;
+            if (!a) continue;
+            d = c->px[(size_t)dy * c->w + dx];
+            r += ((d >> 16) & 255) * (255 - a) / 255;
+            g += ((d >> 8) & 255) * (255 - a) / 255;
+            b += (d & 255) * (255 - a) / 255;
+            c->px[(size_t)dy * c->w + dx] = 0xFF000000u | (r > 255 ? 255 : r) << 16 | (g > 255 ? 255 : g) << 8 | (b > 255 ? 255 : b);
+        }
+    }
+}
+
 /* ---------------------------------------------------------------- buttons */
+
+enum { AK_NORMAL = 0, AK_PRIMARY = 1, AK_FLAT = 2, AK_SELECTED = 3, AK_DESTRUCTIVE = 4, AK_NAV_SELECTED = 5 };
 
 typedef struct ak_button {
     RECT r;
     int id;
     const WCHAR *label;
-    int style;                     /* 0 normal, 1 accent, 2 flat (no frame), 3 selected, 4 danger */
+    int style;                     /* AK_NORMAL ... */
 } ak_button;
 
-#define AK_MAX_BUTTONS 160
+#define AK_MAX_BUTTONS 192
 typedef struct ak_buttons {
     ak_button b[AK_MAX_BUTTONS];
-    int n, hot, down;
+    int n, hot, down, focus, tracking;
 } ak_buttons;
 
 static inline void ak_buttons_reset(ak_buttons *bs) { bs->n = 0; }
 
-static inline void ak_button_add(ak_canvas *c, ak_buttons *bs, int x, int y, int w, int h, int id, const WCHAR *label,
-                                 int style, int px)
+/* A clickable area that draws nothing itself. */
+static inline void ak_hotspot(ak_buttons *bs, int x, int y, int w, int h, int id)
 {
-    uint32_t face = AK_SURFACE, ink = AK_TEXT;
     ak_button *b;
     if (bs->n >= AK_MAX_BUTTONS) return;
     b = &bs->b[bs->n++];
     b->r.left = x; b->r.top = y; b->r.right = x + w; b->r.bottom = y + h;
-    b->id = id; b->label = label; b->style = style;
-    if (style == 1) { face = AK_ACCENT; ink = AK_ON_ACCENT; }
-    if (style == 2) face = AK_BG;
-    if (style == 3) { face = AK_HOVER; ink = AK_ACCENT_D; }
-    if (style == 4) { face = AK_DANGER; ink = AK_ON_ACCENT; }
-    if (bs->hot == id && (style == 0 || style == 2)) face = AK_HOVER;
-    if (bs->hot == id && style == 1) face = AK_ACCENT_D;
-    if (bs->down == id && (style == 0 || style == 2)) face = AK_LINE;
-    ak_rect(c, x, y, w, h, 6, face);
-    if (style == 0 || style == 3) ak_frame(c, x, y, w, h, 6, style == 3 ? AK_ACCENT : AK_LINE);
-    ak_text(c, x, y, w, h, label, px, 0, ink, DT_CENTER);
+    b->id = id; b->label = NULL; b->style = AK_FLAT;
+}
+
+/* The face of a button in its current state; returns the colour to draw its content with. */
+static inline uint32_t ak_face(ak_canvas *c, ak_buttons *bs, int x, int y, int w, int h, int id, int style, int radius)
+{
+    int hot = bs->hot == id && id, down = bs->down == id && id;
+    uint32_t ink = AK_TEXT;
+    ak_hotspot(bs, x, y, w, h, id);
+    bs->b[bs->n ? bs->n - 1 : 0].style = style;
+    if (radius > h / 2) radius = h / 2;
+    switch (style) {
+    case AK_PRIMARY:
+    case AK_DESTRUCTIVE: {
+        uint32_t top = style == AK_PRIMARY ? (ak_dark ? 0x52A2FFu : 0x3389FAu) : 0xF26468u;
+        uint32_t bot = style == AK_PRIMARY ? AK_ACCENT : AK_DANGER;
+        if (down) top = bot = style == AK_PRIMARY ? SHZ_ACCENT_DOWN : 0xC9363Bu;
+        else if (hot) bot = style == AK_PRIMARY ? (ak_dark ? SHZ_DARK_ACCENT_HOVER : SHZ_ACCENT_HOVER) : 0xEE575Bu;
+        ak_shadow(c, x, y, w, h, radius, 6, 2, 56);
+        ak_gradient(c, x, y, w, h, radius, top, bot);
+        ink = AK_ON_ACCENT;
+        break;
+    }
+    case AK_FLAT:
+        if (down || hot) ak_rect(c, x, y, w, h, radius, down ? AK_PICK_TOKEN(CONTROL_DOWN) : (ak_dark ? 0x3A3A40u : 0xE6E8EFu));
+        break;
+    case AK_SELECTED:
+        ak_shadow(c, x, y, w, h, radius, 5, 2, ak_dark ? 90 : 44);
+        ak_rect(c, x, y, w, h, radius, ak_dark ? 0x55555Cu : 0xFFFFFFu);
+        break;
+    case AK_NAV_SELECTED:
+        ak_rect(c, x, y, w, h, radius, AK_HOVER);
+        ink = AK_ACCENT_D;
+        break;
+    default:
+        ak_shadow(c, x, y, w, h, radius, 4, 1, ak_dark ? 80 : 36);
+        ak_rect(c, x, y, w, h, radius, down ? AK_PICK_TOKEN(CONTROL_DOWN) : hot ? AK_HOVERBG : AK_CONTROL);
+        ak_color(c, ak_dark ? 0xFFFFFF : 0x0A1030, ak_dark ? 0.10f : 0.11f);
+        plutovg_canvas_set_line_width(c->vg, 1.0f);
+        plutovg_canvas_round_rect(c->vg, x + 0.5f, y + 0.5f, w - 1.0f, h - 1.0f, (float)radius, (float)radius);
+        plutovg_canvas_stroke(c->vg);
+        break;
+    }
+    if (bs->focus == id && id) {
+        ak_color(c, AK_ACCENT, 0.75f);
+        plutovg_canvas_set_line_width(c->vg, 2.0f);
+        plutovg_canvas_round_rect(c->vg, x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f, radius + 2.0f, radius + 2.0f);
+        plutovg_canvas_stroke(c->vg);
+    }
+    return ink;
+}
+
+static inline void ak_button_add(ak_canvas *c, ak_buttons *bs, int x, int y, int w, int h, int id, const WCHAR *label,
+                                 int style, int px)
+{
+    uint32_t ink;
+    if (bs->n >= AK_MAX_BUTTONS) return;
+    ink = ak_face(c, bs, x, y, w, h, id, style, h > 36 ? SHZ_RADIUS_CARD : SHZ_RADIUS_CONTROL);
+    bs->b[bs->n - 1].label = label;
+    ak_text(c, x, y, w, h, label, px, AK_MEDIUM, ink, DT_CENTER);
+}
+
+/* A button showing a symbol, with an optional caption to its right. */
+static inline void ak_tool(ak_canvas *c, ak_buttons *bs, int x, int y, int w, int h, int id, int sym, const WCHAR *label,
+                           int style)
+{
+    uint32_t ink;
+    if (bs->n >= AK_MAX_BUTTONS) return;
+    ink = ak_face(c, bs, x, y, w, h, id, style, SHZ_RADIUS_CONTROL);
+    if (label) {
+        int tw = ak_text_width(label, 13, AK_MEDIUM), left = x + (w - tw - 24) / 2;
+        ak_symbol(c, sym, left + 9.0f, y + h / 2.0f, 18, ink);
+        ak_text(c, left + 24, y, tw + 8, h, label, 13, AK_MEDIUM, ink, DT_LEFT);
+    } else
+        ak_symbol(c, sym, x + w / 2.0f, y + h / 2.0f, 19, ink);
+}
+
+/* A segmented control: one capsule track, the chosen segment raised. ids[i] is reported on click. */
+static inline void ak_segmented(ak_canvas *c, ak_buttons *bs, int x, int y, int w, int h, int n, const int *ids,
+                                const WCHAR *const *labels, int chosen_id)
+{
+    int i, seg = (w - 6) / (n > 0 ? n : 1);
+    ak_rect(c, x, y, seg * n + 6, h, h / 2, ak_dark ? 0x3A3A40u : 0xE4E6EDu);
+    for (i = 0; i < n; ++i) {
+        uint32_t ink;
+        if (bs->n >= AK_MAX_BUTTONS) return;
+        ink = ak_face(c, bs, x + 3 + i * seg, y + 3, seg, h - 6, ids[i], ids[i] == chosen_id ? AK_SELECTED : AK_FLAT, h);
+        ak_text(c, x + 3 + i * seg, y + 3, seg, h - 6, labels[i], 13, ids[i] == chosen_id ? AK_SEMIBOLD : AK_MEDIUM,
+                ids[i] == chosen_id ? ink : AK_MUTED, DT_CENTER);
+    }
+}
+
+/* A sidebar entry: symbol and label, filled when selected. */
+static inline void ak_nav(ak_canvas *c, ak_buttons *bs, int x, int y, int w, int h, int id, int sym, const WCHAR *label,
+                          int selected)
+{
+    uint32_t ink;
+    if (bs->n >= AK_MAX_BUTTONS) return;
+    ink = ak_face(c, bs, x, y, w, h, id, selected ? AK_NAV_SELECTED : AK_FLAT, SHZ_RADIUS_CONTROL);
+    if (sym) ak_symbol(c, sym, x + 18.0f, y + h / 2.0f, 17, selected ? ink : AK_MUTED);
+    ak_text(c, x + (sym ? 34 : 12), y, w - (sym ? 40 : 16), h, label, 13, selected ? AK_SEMIBOLD : AK_REGULAR, ink,
+            DT_LEFT | DT_END_ELLIPSIS);
 }
 
 static inline int ak_hit(const ak_buttons *bs, int x, int y)
@@ -240,14 +544,23 @@ static inline int ak_hit(const ak_buttons *bs, int x, int y)
     return 0;
 }
 
-/* Mouse handling for the button list: returns the id of a clicked button (press and release on it), else 0. */
+/* Mouse handling for the button list: returns the id of a clicked button (press and release on it), else 0.
+ * Forward WM_MOUSELEAVE as well so that hover ends with the pointer. */
 static inline int ak_mouse(ak_buttons *bs, HWND w, UINT m, LPARAM lp)
 {
     int x = (short)LOWORD(lp), y = (short)HIWORD(lp), id, hit;
     if (m == WM_MOUSEMOVE) {
+        if (!bs->tracking) {
+            TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, w, 0};
+            bs->tracking = TrackMouseEvent(&t) != 0;
+        }
         hit = ak_hit(bs, x, y);
         if (hit != bs->hot) { bs->hot = hit; InvalidateRect(w, NULL, FALSE); }
+    } else if (m == WM_MOUSELEAVE) {
+        bs->tracking = 0;
+        if (bs->hot) { bs->hot = 0; InvalidateRect(w, NULL, FALSE); }
     } else if (m == WM_LBUTTONDOWN) {
+        bs->focus = 0;
         bs->down = ak_hit(bs, x, y);
         if (bs->down) { SetCapture(w); InvalidateRect(w, NULL, FALSE); }
     } else if (m == WM_LBUTTONUP && bs->down) {
@@ -256,6 +569,29 @@ static inline int ak_mouse(ak_buttons *bs, HWND w, UINT m, LPARAM lp)
         ReleaseCapture();
         InvalidateRect(w, NULL, FALSE);
         if (ak_hit(bs, x, y) == id) return id;
+    }
+    return 0;
+}
+
+/* Keyboard handling for WM_KEYDOWN: Tab and Shift+Tab move the focus ring, Space or Enter returns the focused id. */
+static inline int ak_key(ak_buttons *bs, HWND w, WPARAM vk)
+{
+    int i, at = -1, step;
+    if (vk == VK_TAB && bs->n) {
+        step = GetKeyState(VK_SHIFT) < 0 ? -1 : 1;
+        for (i = 0; i < bs->n; ++i)
+            if (bs->b[i].id == bs->focus) { at = i; break; }
+        for (i = 0; i < bs->n; ++i) {
+            at = at < 0 ? (step > 0 ? 0 : bs->n - 1) : (at + step + bs->n) % bs->n;
+            if (bs->b[at].id) break;
+        }
+        bs->focus = bs->b[at].id;
+        InvalidateRect(w, NULL, FALSE);
+    } else if ((vk == VK_SPACE || vk == VK_RETURN) && bs->focus) {
+        return bs->focus;
+    } else if (vk == VK_ESCAPE && bs->focus) {
+        bs->focus = 0;
+        InvalidateRect(w, NULL, FALSE);
     }
     return 0;
 }
@@ -391,34 +727,56 @@ static inline void ak_pick_scan(ak_picker *p)
     p->sel = -1;
 }
 
-static inline int ak_pick_rows(const ak_picker *p) { return (p->cv.h - 150) / 28; }
+#define AK_PICK_SIDE 156
+#define AK_PICK_TOP 56
+#define AK_PICK_ROW 32
+
+static inline int ak_pick_rows(const ak_picker *p) { int n = (p->cv.h - AK_PICK_TOP - 72) / AK_PICK_ROW; return n < 1 ? 1 : n; }
+
+/* The desktop icon of a file, by its extension. */
+static inline const char *ak_file_icon(const WCHAR *name, int is_dir)
+{
+    if (is_dir) return "folder";
+    if (ak_ext_match(name, L";.png;.jpg;.jpeg;.bmp;.gif;.webp;.svg;.qoi;.tga;.psd;")) return "file-image";
+    if (ak_ext_match(name, L";.wav;.mp3;.ogg;.flac;")) return "file-audio";
+    if (ak_ext_match(name, L";.mp4;.avi;.mkv;.webm;.mov;")) return "file-video";
+    if (ak_ext_match(name, L";.zip;.7z;.rar;.gz;.cab;")) return "file-archive";
+    if (ak_ext_match(name, L";.txt;.md;.log;.ini;.c;.h;.py;.json;.xml;.htm;.html;")) return "file-text";
+    if (ak_ext_match(name, L";.exe;")) return "app";
+    return "file";
+}
 
 static inline void ak_pick_paint(ak_picker *p)
 {
-    int i, y = 84, rows = ak_pick_rows(p), w = p->cv.w;
+    int i, y = AK_PICK_TOP, rows = ak_pick_rows(p), w = p->cv.w, list_x = AK_PICK_SIDE + 8, list_w = w - list_x - 10;
     ak_clear(&p->cv, AK_BG);
     ak_buttons_reset(&p->bs);
-    ak_button_add(&p->cv, &p->bs, 12, 12, 72, 30, 1, L"↑ 위로", 0, 14);
-    ak_button_add(&p->cv, &p->bs, 90, 12, 44, 30, 4, L"C:", 0, 14);
-    ak_button_add(&p->cv, &p->bs, 140, 12, 44, 30, 5, L"D:", 0, 14);
-    ak_text(&p->cv, 194, 12, w - 206, 30, p->dir, 14, 0, AK_MUTED, DT_LEFT | DT_END_ELLIPSIS);
-    ak_rect(&p->cv, 12, 52, w - 24, rows * 28 + 38, 8, AK_SURFACE);
-    ak_text(&p->cv, 24, 54, w - 48, 28, p->count ? L"이름" : L"(파일이 없습니다)", 13, 0, AK_MUTED, DT_LEFT);
-    for (i = p->top; i < p->count && i < p->top + rows; ++i, y += 28) {
+    ak_rect(&p->cv, 0, 0, AK_PICK_SIDE, p->cv.h, 0, AK_SIDEBAR);
+    ak_rect(&p->cv, AK_PICK_SIDE, 0, 1, p->cv.h, 0, AK_LINE);
+    ak_text(&p->cv, 18, 12, AK_PICK_SIDE - 24, 22, L"위치", 11, AK_SEMIBOLD, AK_MUTED, DT_LEFT);
+    ak_nav(&p->cv, &p->bs, 8, 38, AK_PICK_SIDE - 16, 30, 4, AK_SYM_DRIVE, L"시스템 (C:)", p->dir[0] == L'C');
+    ak_nav(&p->cv, &p->bs, 8, 70, AK_PICK_SIDE - 16, 30, 5, AK_SYM_DRIVE, L"데이터 (D:)", p->dir[0] == L'D');
+    ak_tool(&p->cv, &p->bs, list_x, 12, 34, 32, 1, AK_SYM_UP, NULL, AK_NORMAL);
+    ak_text(&p->cv, list_x + 46, 12, list_w - 46, 32, p->dir, 14, AK_SEMIBOLD, AK_TEXT, DT_LEFT | DT_PATH_ELLIPSIS);
+    ak_card(&p->cv, list_x, AK_PICK_TOP - 4, list_w, rows * AK_PICK_ROW + 8, SHZ_RADIUS_CARD);
+    if (!p->count)
+        ak_text(&p->cv, list_x, AK_PICK_TOP + 20, list_w, 24, L"이 폴더는 비어 있습니다", 13, 0, AK_MUTED, DT_CENTER);
+    for (i = p->top; i < p->count && i < p->top + rows; ++i, y += AK_PICK_ROW) {
         WCHAR size[32] = L"";
-        if (i == p->sel) ak_rect(&p->cv, 16, y, w - 32, 28, 5, AK_HOVER);
-        ak_text(&p->cv, 24, y, 30, 28, p->row[i].is_dir ? L"▸" : L"·", 15, 1, p->row[i].is_dir ? AK_ACCENT : AK_MUTED, DT_LEFT);
-        ak_text(&p->cv, 44, y, w - 180, 28, p->row[i].name, 14, 0, AK_TEXT, DT_LEFT | DT_END_ELLIPSIS);
+        if (i == p->sel) ak_rect(&p->cv, list_x + 4, y, list_w - 8, AK_PICK_ROW, SHZ_RADIUS_CONTROL, AK_HOVER);
+        ak_app_icon(&p->cv, ak_file_icon(p->row[i].name, p->row[i].is_dir), list_x + 12, y + 4, 24);
+        ak_text(&p->cv, list_x + 44, y, list_w - 160, AK_PICK_ROW, p->row[i].name, 14, 0, AK_TEXT, DT_LEFT | DT_END_ELLIPSIS);
         if (!p->row[i].is_dir) ak_cat_size(size, 32, p->row[i].size);
-        ak_text(&p->cv, w - 130, y, 106, 28, size, 13, 0, AK_MUTED, DT_RIGHT);
+        ak_text(&p->cv, list_x + list_w - 112, y, 96, AK_PICK_ROW, size, 12, 0, AK_MUTED, DT_RIGHT);
     }
-    y = p->cv.h - 52;
-    ak_rect(&p->cv, 12, y, w - 204, 36, 6, AK_SURFACE);
-    ak_frame(&p->cv, 12, y, w - 204, 36, 6, p->save ? AK_ACCENT : AK_LINE);
-    ak_text(&p->cv, 22, y, w - 224, 36, p->name[0] ? p->name : (p->save ? L"파일 이름 입력" : L"파일 선택"), 14, 0,
-            p->name[0] ? AK_TEXT : AK_MUTED, DT_LEFT);
-    ak_button_add(&p->cv, &p->bs, w - 180, y, 80, 36, 2, p->save ? L"저장" : L"열기", 1, 14);
-    ak_button_add(&p->cv, &p->bs, w - 92, y, 80, 36, 3, L"취소", 0, 14);
+    ak_scrollbar(&p->cv, list_x + list_w - 9, AK_PICK_TOP, rows * AK_PICK_ROW, p->count, rows, p->top);
+    y = p->cv.h - 50;
+    ak_rect(&p->cv, list_x, y, list_w - 196, 36, SHZ_RADIUS_CONTROL, AK_SURFACE);
+    ak_frame(&p->cv, list_x, y, list_w - 196, 36, SHZ_RADIUS_CONTROL, p->save ? AK_ACCENT : AK_BORDER);
+    ak_text(&p->cv, list_x + 12, y, list_w - 220, 36, p->name[0] ? p->name : (p->save ? L"파일 이름 입력" : L"파일 선택"), 14,
+            0, p->name[0] ? AK_TEXT : AK_FAINT, DT_LEFT | DT_END_ELLIPSIS);
+    ak_button_add(&p->cv, &p->bs, w - 188, y + 1, 84, 34, 3, L"취소", AK_NORMAL, 14);
+    ak_button_add(&p->cv, &p->bs, w - 94, y + 1, 84, 34, 2, p->save ? L"저장" : L"열기", AK_PRIMARY, 14);
 }
 
 static inline void ak_pick_accept(ak_picker *p, HWND w)
@@ -464,7 +822,7 @@ static inline LRESULT CALLBACK ak_pick_proc(HWND w, UINT m, WPARAM wp, LPARAM lp
         return 0;
     case WM_LBUTTONDOWN:
     case WM_LBUTTONDBLCLK:
-        row = (short)HIWORD(lp) >= 84 ? ((short)HIWORD(lp) - 84) / 28 : -1;
+        row = (short)HIWORD(lp) >= AK_PICK_TOP && (short)LOWORD(lp) > AK_PICK_SIDE ? ((short)HIWORD(lp) - AK_PICK_TOP) / AK_PICK_ROW : -1;
         if (row >= 0 && row < ak_pick_rows(p) && p->top + row < p->count) {
             p->sel = p->top + row;
             if (!p->row[p->sel].is_dir) ak_copy(p->name, MAX_PATH, p->row[p->sel].name);
@@ -474,6 +832,7 @@ static inline LRESULT CALLBACK ak_pick_proc(HWND w, UINT m, WPARAM wp, LPARAM lp
         }
         __attribute__((fallthrough));                        /* the click was on a button */
     case WM_MOUSEMOVE:
+    case WM_MOUSELEAVE:
     case WM_LBUTTONUP:
         id = ak_mouse(&p->bs, w, m == WM_LBUTTONDBLCLK ? WM_LBUTTONDOWN : m, lp);
         if (id == 1) { ak_path_parent(p->dir); ak_pick_scan(p); }
@@ -523,7 +882,7 @@ static inline int ak_pick_file(HWND owner, const WCHAR *title, const WCHAR *exts
     ak_copy(p.name, MAX_PATH, suggest ? suggest : L"");
     ak_pick_scan(&p);
     w = CreateWindowExW(0, wc.lpszClassName, title, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-                        120, 70, 520, 460, owner, NULL, wc.hInstance, &p);
+                        120, 70, 640, 470, owner, NULL, wc.hInstance, &p);
     if (!w) return 0;
     if (owner) EnableWindow(owner, FALSE);
     ShowWindow(w, SW_SHOW);

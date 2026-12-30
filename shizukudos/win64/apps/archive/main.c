@@ -8,8 +8,8 @@
 #include <iowin32.h>
 
 #define MAX_ENTRIES 2000
-#define ROW 27
-#define TOP 92
+#define ROW 34
+#define TOP 112
 #define CHUNK 65536
 
 static struct entry {
@@ -275,7 +275,7 @@ static void write_archive(HWND w)
 }
 
 static int rows_total(void) { return creating ? input_n : entry_n; }
-static int visible(void) { int v = (cv.h - TOP - 44) / ROW; return v < 1 ? 1 : v; }
+static int visible(void) { int v = (cv.h - TOP - 46) / ROW; return v < 1 ? 1 : v; }
 
 static void clamp_scroll(void)
 {
@@ -285,29 +285,49 @@ static void clamp_scroll(void)
 
 static void paint(void)
 {
-    int i, y = TOP, w = cv.w;
+    int i, y = TOP, w = cv.w, x;
     WCHAR size[32];
     ak_clear(&cv, AK_BG);
     ak_buttons_reset(&bs);
-    ak_button_add(&cv, &bs, 12, 10, 80, 34, 1, L"열기", 0, 14);
-    ak_button_add(&cv, &bs, 98, 10, 100, 34, 2, L"모두 풀기", !creating && entry_n ? 1 : 0, 14);
-    ak_button_add(&cv, &bs, 214, 10, 90, 34, 3, L"파일 추가", 0, 14);
-    ak_button_add(&cv, &bs, 310, 10, 90, 34, 4, L"폴더 추가", 0, 14);
-    ak_button_add(&cv, &bs, 406, 10, 100, 34, 5, L"압축하기", creating && input_n ? 1 : 0, 14);
-    ak_text(&cv, 16, 50, w - 32, 24, creating ? L"새 압축 파일에 넣을 항목" : archive_path[0] ? archive_path : L"ZIP 파일을 열거나 압축할 파일을 추가하세요",
-            13, 0, AK_MUTED, DT_LEFT | DT_PATH_ELLIPSIS);
-    ak_rect(&cv, 12, 80, w - 24, cv.h - 80 - 40, 10, AK_SURFACE);
+    ak_toolbar(&cv, 56);
+    ak_tool(&cv, &bs, 12, 11, 84, 34, 1, AK_SYM_OPEN, L"열기", AK_NORMAL);
+    ak_tool(&cv, &bs, 104, 11, 112, 34, 2, AK_SYM_EXTRACT, L"모두 풀기", !creating && entry_n ? AK_PRIMARY : AK_NORMAL);
+    x = w - 362;
+    if (x < 224) x = 224;
+    ak_tool(&cv, &bs, x, 11, 112, 34, 3, AK_SYM_ADD_FILE, L"파일 추가", AK_NORMAL);
+    ak_tool(&cv, &bs, x + 120, 11, 112, 34, 4, AK_SYM_FOLDER, L"폴더 추가", AK_NORMAL);
+    ak_tool(&cv, &bs, x + 240, 11, 110, 34, 5, AK_SYM_ARCHIVE, L"압축하기", creating && input_n ? AK_PRIMARY : AK_NORMAL);
     clamp_scroll();
-    for (i = scroll; i < rows_total() && i < scroll + visible(); ++i, y += ROW) {
-        ak_text(&cv, 26, y, w - 250, ROW, creating ? inputs[i] : entries[i].name, 13, 0, AK_TEXT, DT_LEFT | DT_END_ELLIPSIS);
+    if (!rows_total()) {
+        ak_app_icon(&cv, "archive", w / 2 - 56, cv.h / 2 - 104, 112);
+        ak_text(&cv, 0, cv.h / 2 + 22, w, 30, L"압축 파일을 열거나 새로 만드세요", 17, AK_SEMIBOLD, AK_TEXT, DT_CENTER);
+        ak_text(&cv, 0, cv.h / 2 + 52, w, 24, L"ZIP 파일을 풀고, 파일과 폴더를 하나로 묶을 수 있습니다", 13, 0, AK_MUTED, DT_CENTER);
+    } else {
+        ak_text(&cv, 20, 62, w - 40, 24, creating ? L"새 압축 파일에 넣을 항목" : archive_path, 13, AK_SEMIBOLD, AK_TEXT,
+                DT_LEFT | DT_PATH_ELLIPSIS);
+        ak_card(&cv, 16, TOP - 24, w - 32, cv.h - TOP + 24 - 40, SHZ_RADIUS_CARD);
+        ak_text(&cv, 58, TOP - 22, 200, 20, L"이름", 11, AK_SEMIBOLD, AK_MUTED, DT_LEFT);
         if (!creating) {
-            size[0] = 0; ak_cat_size(size, 32, entries[i].size);
-            ak_text(&cv, w - 210, y, 90, ROW, size, 13, 0, AK_TEXT, DT_RIGHT);
-            size[0] = 0; ak_cat_size(size, 32, entries[i].packed);
-            ak_text(&cv, w - 116, y, 90, ROW, size, 13, 0, AK_MUTED, DT_RIGHT);
+            ak_text(&cv, w - 230, TOP - 22, 90, 20, L"크기", 11, AK_SEMIBOLD, AK_MUTED, DT_RIGHT);
+            ak_text(&cv, w - 130, TOP - 22, 90, 20, L"압축 크기", 11, AK_SEMIBOLD, AK_MUTED, DT_RIGHT);
         }
+        ak_rect(&cv, 17, TOP - 2, w - 34, 1, 0, AK_LINE);
+        for (i = scroll; i < rows_total() && i < scroll + visible(); ++i, y += ROW) {
+            const WCHAR *name = creating ? inputs[i] : entries[i].name;
+            int n = ak_len(name), dir = n && (name[n - 1] == L'/' || name[n - 1] == L'\\');
+            if (i & 1) ak_rect(&cv, 22, y + 1, w - 44, ROW - 2, SHZ_RADIUS_CONTROL, ak_dark ? 0x303036u : 0xF7F8FBu);
+            ak_app_icon(&cv, ak_file_icon(name, dir), 30, y + 5, 24);
+            ak_text(&cv, 62, y, w - (creating ? 90 : 300), ROW, name, 13, 0, AK_TEXT, DT_LEFT | DT_END_ELLIPSIS);
+            if (!creating) {
+                size[0] = 0; ak_cat_size(size, 32, entries[i].size);
+                ak_text(&cv, w - 230, y, 90, ROW, size, 13, 0, AK_TEXT, DT_RIGHT);
+                size[0] = 0; ak_cat_size(size, 32, entries[i].packed);
+                ak_text(&cv, w - 130, y, 90, ROW, size, 13, 0, AK_MUTED, DT_RIGHT);
+            }
+        }
+        ak_scrollbar(&cv, w - 26, TOP + 2, visible() * ROW - 4, rows_total(), visible(), scroll);
     }
-    ak_text(&cv, 16, cv.h - 34, w - 32, 28, status, 13, 0, AK_MUTED, DT_LEFT | DT_END_ELLIPSIS);
+    ak_text(&cv, 20, cv.h - 32, w - 40, 26, status, 12, 0, AK_MUTED, DT_LEFT | DT_END_ELLIPSIS);
 }
 
 static void command(HWND w, int id)
@@ -350,7 +370,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         clamp_scroll();
         InvalidateRect(w, NULL, FALSE);
         return 0;
-    case WM_MOUSEMOVE: case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
+    case WM_MOUSEMOVE: case WM_MOUSELEAVE: case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
         id = ak_mouse(&bs, w, m == WM_LBUTTONDBLCLK ? WM_LBUTTONDOWN : m, lp);
         if (id) command(w, id);
         return 0;
@@ -365,7 +385,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 int main(void)
 {
     WCHAR path[MAX_PATH];
-    HWND w = ak_window(L"ShzArchive", L"압축", proc, 640, 480, WS_OVERLAPPEDWINDOW);
+    HWND w = ak_window(L"ShzArchive", L"압축", proc, 720, 520, WS_OVERLAPPEDWINDOW);
     if (!w) return 1;
     if (ak_argument(path, MAX_PATH)) load(w, path);
     return ak_run();

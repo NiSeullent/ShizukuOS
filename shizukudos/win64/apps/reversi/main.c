@@ -136,32 +136,49 @@ static void new_game(HWND w)
     InvalidateRect(w, NULL, FALSE);
 }
 
+static void disc(float cx, float cy, float r, int black)
+{
+    int x = (int)(cx - r), y = (int)(cy - r), d = (int)(2 * r);
+    ak_shadow(&cv, x, y, d, d, d / 2, 7, 3, 120);
+    ak_gradient(&cv, x, y, d, d, d / 2, black ? 0x565D6E : 0xFFFFFF, black ? 0x0F1117 : 0xC9CFDB);
+    ak_color(&cv, 0xFFFFFF, black ? 0.14f : 0.55f);
+    plutovg_canvas_set_line_width(cv.vg, 1.2f);
+    plutovg_canvas_new_path(cv.vg);
+    plutovg_canvas_circle(cv.vg, cx, cy, r - 1.5f);
+    plutovg_canvas_stroke(cv.vg);
+}
+
 static void paint(void)
 {
     int i, bl, wh;
-    WCHAR t[64] = L"● 나 ";
+    WCHAR t[64] = L"";
     ak_clear(&cv, AK_BG);
     ak_buttons_reset(&bs);
     count(board, &bl, &wh);
+    ak_card(&cv, 12, 12, 196, 36, SHZ_RADIUS_CARD);
+    disc(30, 30, 10, 1);
     ak_cat_u(t, 64, (unsigned)bl, 1);
-    ak_cat(t, 64, L"   ○ 컴퓨터 ");
+    ak_text(&cv, 46, 12, 50, 36, t, 17, AK_BOLD, AK_TEXT, DT_LEFT);
+    ak_text(&cv, 66, 12, 40, 36, L"나", 12, 0, AK_MUTED, DT_LEFT);
+    disc(116, 30, 10, 0);
+    t[0] = 0;
     ak_cat_u(t, 64, (unsigned)wh, 1);
-    ak_text(&cv, 16, 12, 220, 34, t, 16, 1, AK_TEXT, DT_LEFT);
-    ak_button_add(&cv, &bs, cv.w - 204, 12, 88, 34, 2, level == 2 ? L"쉬움" : level == 4 ? L"보통" : L"어려움", 0, 14);
-    ak_button_add(&cv, &bs, cv.w - 108, 12, 92, 34, 1, L"새 게임", 0, 14);
-    ak_rect(&cv, BX - 4, BY - 4, 8 * CELL + 8, 8 * CELL + 8, 8, 0x1F6F4A);
+    ak_text(&cv, 132, 12, 50, 36, t, 17, AK_BOLD, AK_TEXT, DT_LEFT);
+    ak_text(&cv, 152, 12, 56, 36, L"컴퓨터", 12, 0, AK_MUTED, DT_LEFT);
+    ak_button_add(&cv, &bs, cv.w - 196, 13, 84, 34, 2, level == 2 ? L"쉬움" : level == 4 ? L"보통" : L"어려움", AK_NORMAL, 13);
+    ak_button_add(&cv, &bs, cv.w - 104, 13, 92, 34, 1, L"새 게임", AK_PRIMARY, 13);
+    ak_shadow(&cv, BX - 8, BY - 4, 8 * CELL + 16, 8 * CELL + 16, SHZ_RADIUS_CARD, 14, 5, ak_dark ? 130 : 70);
+    ak_gradient(&cv, BX - 8, BY - 4, 8 * CELL + 16, 8 * CELL + 16, SHZ_RADIUS_CARD, 0x1F7A52, 0x0E5236);
     for (i = 0; i < 64; ++i) {
-        int x = BX + (i % 8) * CELL, y = BY + (i / 8) * CELL;
-        ak_rect(&cv, x + 1, y + 1, CELL - 2, CELL - 2, 3, 0x2E8B5E);
-        if (board[i]) {
-            ak_circle(&cv, x + CELL / 2.0f, y + CELL / 2.0f + 1.5f, CELL / 2.0f - 6, 0x14432E);
-            ak_circle(&cv, x + CELL / 2.0f, y + CELL / 2.0f, CELL / 2.0f - 6, board[i] == 1 ? 0x17191D : 0xF7F7F2);
-            if (i == last_move) ak_circle(&cv, x + CELL / 2.0f, y + CELL / 2.0f, 4, 0xF25F5C);
-        } else if (!finished && turn == 1 && play(board, i, 1, 0))
-            ak_circle(&cv, x + CELL / 2.0f, y + CELL / 2.0f, 5, 0x8FD3AE);
+        int x = BX + (i % 8) * CELL, y = BY + 4 + (i / 8) * CELL;
+        float cx = x + CELL / 2.0f, cy = y + CELL / 2.0f;
+        ak_rect(&cv, x + 1, y + 1, CELL - 2, CELL - 2, 7, i == last_move ? 0x3FA874 : 0x2A8C60);
+        if (board[i]) disc(cx, cy, CELL / 2.0f - 6, board[i] == 1);
+        else if (!finished && turn == 1 && play(board, i, 1, 0)) ak_circle(&cv, cx, cy, 6, 0x8FE0B8);
     }
-    ak_text(&cv, 16, BY + 8 * CELL + 10, cv.w - 32, 30,
-            message[0] ? message : turn == 1 ? L"당신의 차례입니다" : L"컴퓨터가 생각하는 중…", 14, finished, AK_TEXT, DT_CENTER);
+    ak_text(&cv, 16, BY + 8 * CELL + 18, cv.w - 32, 28,
+            message[0] ? message : turn == 1 ? L"당신의 차례입니다" : L"컴퓨터가 생각하는 중…", 14,
+            finished ? AK_BOLD : AK_REGULAR, finished ? AK_TEXT : AK_MUTED, DT_CENTER);
 }
 
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
@@ -185,7 +202,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
     }
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK:
         x = (short)LOWORD(lp) - BX;
-        y = (short)HIWORD(lp) - BY;
+        y = (short)HIWORD(lp) - BY - 4;
         if (x >= 0 && y >= 0 && x < 8 * CELL && y < 8 * CELL) {
             int pos = y / CELL * 8 + x / CELL;
             if (turn == 1 && !finished && play(board, pos, 1, 1)) { last_move = pos; turn = 2; after_turn(w); }
@@ -193,7 +210,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         }
         ak_mouse(&bs, w, WM_LBUTTONDOWN, lp);
         return 0;
-    case WM_MOUSEMOVE: case WM_LBUTTONUP:
+    case WM_MOUSEMOVE: case WM_MOUSELEAVE: case WM_LBUTTONUP:
         id = ak_mouse(&bs, w, m, lp);
         if (id == 1) new_game(w);
         if (id == 2) { level = level == 2 ? 4 : level == 4 ? 6 : 2; InvalidateRect(w, NULL, FALSE); }
@@ -209,7 +226,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 
 int main(void)
 {
-    if (!ak_window(L"ShzReversi", L"리버시", proc, 8 * CELL + 2 * BX, BY + 8 * CELL + 48,
+    if (!ak_window(L"ShzReversi", L"리버시", proc, 8 * CELL + 2 * BX, BY + 8 * CELL + 56,
                    WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX)) return 1;
     return ak_run();
 }
