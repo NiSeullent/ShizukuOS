@@ -474,6 +474,18 @@
                                "shizukudos/win64/webkit/port/patches/0004-webcore-mingw-build.patch"],
       "shizuku_port_overlay": "shizukudos/win64/webkit/port/overlay/ (new files only: the PORT=Shizuku CMake Options/Platform files; copied over the tree by port/build_port.py after W1's patches and the port patches)"
     },
+    "pretendard": {
+      "repository": "https://github.com/orioncactus/pretendard.git",
+      "ref": "refs/tags/v1.3.9",
+      "commit": "5c41199ea0024a9e0b2cb31735265056e5472d76",
+      "sparse_paths": ["/LICENSE", "/packages/pretendard/dist/public/static/Pretendard-Regular.otf", "/packages/pretendard/dist/public/static/Pretendard-Medium.otf", "/packages/pretendard/dist/public/static/Pretendard-SemiBold.otf", "/packages/pretendard/dist/public/static/Pretendard-Bold.otf"],
+      "fetched_by": "shizukudos/win64/gfxlibs/build.py",
+      "license": "OFL-1.1",
+      "license_files": ["LICENSE"],
+      "execution_mode": "font data: the four static OTF weights packed unmodified into WIN64.IMG as \\SHZ\\FONTS\\Pretendard-*.otf",
+      "used_by": ["shizukudos/win64/gfxlibs", "shizukudos/win64/appkit"],
+      "build": "none (data files)"
+    },
     "noto-cjk": {
       "repository": "https://github.com/notofonts/noto-cjk.git",
       "ref": "refs/tags/Sans2.004",

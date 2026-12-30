@@ -307,7 +307,7 @@ def build_setup(module_libs=(), crt_obj=None):
 
 
 # windowed programs: no console is created for them
-GUI_APPS = {"calc", "paint", "taskmgr", "clock", "archive", "sysinfo", "charmap", "snake", "reversi", "sudoku"}
+GUI_APPS = {"editor", "calc", "paint", "taskmgr", "clock", "archive", "sysinfo", "charmap", "snake", "reversi", "sudoku"}
 
 
 def build_sys_apps(module_libs=(), crt_obj=None):
@@ -331,6 +331,19 @@ def build_sys_apps(module_libs=(), crt_obj=None):
         run(cmd)
         apps[d.name] = (exe, cmd)
     return apps
+
+
+def design_files():
+    """Icons and wallpapers of the desktop (win64/design; the sources and generators live there)."""
+    design = W64 / "design"
+    tokens = __import__("runpy").run_path(str(design / "gen_tokens.py"))["generate"]()
+    if (design / "shz_tokens.rs").read_text(encoding="utf-8") != tokens:
+        raise RuntimeError("design/shz_tokens.rs is out of date: run design/gen_tokens.py")
+    files = [(f"\\SHZ\\ICONS\\{p.name}", p.read_bytes()) for p in sorted((design / "icons" / "png").glob("*.png"))]
+    files += [(f"\\SHZ\\WALL\\{p.name}", p.read_bytes()) for p in sorted((design / "wallpapers").glob("*.jpg"))]
+    if not files:
+        raise RuntimeError("design assets are missing from win64/design")
+    return files
 
 
 def build_desktop(crt_obj):
@@ -565,6 +578,7 @@ def runtime_source_paths():
     return sorted({p for directory in (W64, SHZ / "install", SHZ / "abi")
                    for p in directory.rglob("*") if p.is_file() and p.suffix.lower() in suffixes}
                   | {p for p in (REPO / "integration" / "shizuku-font").glob("*.[ch]")}
+                  | {p for p in (W64 / "design").rglob("*") if p.suffix.lower() in {".png", ".jpg", ".svg", ".rs"}}
                   | {p for sub in ("src", "res", "tools", "themes", "font23-native")
                      for p in (REPO / "integration" / "shizuku-shell" / sub).rglob("*")
                      if p.is_file() and p.suffix.lower() in suffixes | {".in", ".txt"}}
@@ -615,6 +629,7 @@ def main():
     files += gfx_files
     packed = {path.upper() for path, _ in files}     # wineport may already pack NotoSans.ttf (same pinned file)
     files += [f for f in load_gfxlibs().font_files(gfx.tree) if f[0].upper() not in packed]
+    files += design_files()
     files += trust_files
     files += catalog_files
     files += __import__("runpy").run_path(str(W64 / "trident" / "build.py"))["build"](OUT)  # W2 hook: ShizukuTrident (trident/)
