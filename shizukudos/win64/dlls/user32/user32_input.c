@@ -23,6 +23,7 @@
  * matched their other form are consumed; low-level hooks and raw input do not exist.
  */
 #include "user32_int.h"
+#include "shzdesign.h"
 #include "shz_ime.h"
 #include "shzkbd.h"
 
@@ -845,6 +846,31 @@ static LRESULT CALLBACK snap_preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+/* In the composed desktop the preview is a sheet of liquid glass with rounded corners; the tint stays on top of it.
+ * A plain translucent rectangle otherwise (the calls change nothing there). */
+static void snap_glass(HWND preview, int width, int height)
+{
+    shz_winop_t o;
+    shz_glass_t g;
+    memset(&g, 0, sizeof g);
+    g.w = width;
+    g.h = height;
+    g.radius = SHZ_RADIUS_WINDOW;
+    g.material = SHZ_MAT_CLEAR;
+    memset(&o, 0, sizeof o);
+    o.hwnd = H2U(preview);
+    o.op = SHZ_WOP_SET_GLASS;
+    o.count = width > 0 && height > 0;
+    o.bits = (uint64_t)(uintptr_t)&g;
+    NtUserWindowOp(&o);
+    memset(&o, 0, sizeof o);
+    o.hwnd = H2U(preview);
+    o.op = SHZ_WOP_SET_ATTR;
+    o.key = SHZ_ATTR_CORNER;
+    o.alpha = SHZ_CORNER_PREF_ROUND;
+    NtUserWindowOp(&o);
+}
+
 /* A translucent rectangle showing where the window would land. NULL when it cannot be made: snapping still works. */
 static HWND snap_preview(HWND preview, HWND dragged, const RECT *r)
 {
@@ -861,7 +887,8 @@ static HWND snap_preview(HWND preview, HWND dragged, const RECT *r)
         SetLayeredWindowAttributes(preview, 0, 64, LWA_ALPHA);
     }
     SetWindowPos(preview, dragged, r->left + 8,                 /* just under the window being dragged */ r->top + 8, r->right - r->left - 16, r->bottom - r->top - 16,
-                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW | SHZ_SWP_ANIMATE);
+    snap_glass(preview, r->right - r->left - 16, r->bottom - r->top - 16);
     InvalidateRect(preview, 0, TRUE);
     UpdateWindow(preview);
     return preview;
@@ -901,7 +928,8 @@ static void snap_apply(HWND hwnd, int zone, const RECT *r, const RECT *orig)
         return;
     }
     SetPropW(hwnd, SNAP_PROP, (HANDLE)(LONG_PTR)(DWORD)MAKELONG(w, h));
-    SetWindowPos(hwnd, 0, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(hwnd, 0, r->left, r->top, r->right - r->left, r->bottom - r->top,
+                 SWP_NOZORDER | SWP_NOACTIVATE | SHZ_SWP_ANIMATE);
 }
 
 /* The modal move/size loop of DefWindowProc (SC_MOVE / SC_SIZE): runs with the mouse captured until the button is

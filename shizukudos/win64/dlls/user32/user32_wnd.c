@@ -86,6 +86,7 @@ DLLAPI HWND WINAPI CreateWindowExW(DWORD exstyle, LPCWSTR cls, LPCWSTR title, DW
         return 0;
     }
     if (!IsWindow(hwnd)) return 0;                                  /* the WM_CREATE handler destroyed it */
+    u32_title_art(hwnd);
     u32_winevent(EVENT_OBJECT_CREATE, hwnd, OBJID_WINDOW, CHILDID_SELF);
     u32_send_size_move(hwnd, 1, 1);
     if (style & WS_VISIBLE) ShowWindow(hwnd, SW_SHOW);

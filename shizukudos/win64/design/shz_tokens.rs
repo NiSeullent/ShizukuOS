@@ -3,6 +3,8 @@
 
 pub const LOOK_DARK: u32 = 1;
 pub const LOOK_SHADOWS: u32 = 2;
+pub const LOOK_NO_GLASS: u32 = 4;
+pub const LOOK_NO_ANIM: u32 = 8;
 pub const SHADOW_SIZE: i32 = 20;
 pub const SHADOW_DROP: i32 = 6;
 pub const SHADOW_ALPHA_ACTIVE: u32 = 84;
