@@ -107,7 +107,7 @@ impl Page {
         match self {
             Page::Appearance => "화면 모드",
             Page::Wallpaper => "배경화면",
-            Page::Dock => "Dock 및 메뉴 막대",
+            Page::Dock => "Dock",
             Page::Display => "디스플레이",
             Page::Sound => "사운드",
             Page::Network => "네트워크",
@@ -201,18 +201,6 @@ pub fn defaults(v: &mut Values) {
         ("magnification", "true"),
         ("magnified_size", "72"),
         ("dock_autohide", "false"),
-        ("reserve_dock_space", "true"),
-        ("minimize_effect", "genie"),
-        ("minimize_to_app", "false"),
-        ("apps_in_dock", "true"),
-        ("animate_opening", "true"),
-        ("app_switcher", "true"),
-        ("mission_control_keys", "true"),
-        ("show_desktop_button", "true"),
-        ("hot_corner_tl", "none"),
-        ("hot_corner_tr", "none"),
-        ("hot_corner_bl", "none"),
-        ("hot_corner_br", "none"),
         ("files_show_hidden", "false"),
         ("files_show_pathbar", "true"),
         ("files_folders_first", "true"),
@@ -355,54 +343,15 @@ pub fn groups(page: Page, v: &Values, live: &Live) -> Vec<Group> {
                 vec![group(None, vec![row(Some("wallpaper"), "", "", Control::Gallery)])]
             }
         }
-        Page::Dock => {
-            let actions = vec![
-                ("none", "없음"),
-                ("mission", "모든 창 보기"),
-                ("app_windows", "현재 앱의 창"),
-                ("desktop", "바탕화면 보기"),
-                ("notifications", "알림 센터"),
-            ];
-            let corner = |key, label: &str, note: &str| row(Some(key), label, note, Control::Popup(actions.clone()));
+        Page::Dock => vec![group(
+            None,
             vec![
-                group(
-                    "Dock",
-                    vec![
-                        slider("icon_size", "아이콘 크기", 32.0, 96.0, "pt", true),
-                        switch("magnification", "확대", "포인터 아래의 아이콘이 커집니다."),
-                        slider("magnified_size", "확대했을 때 크기", 40.0, 128.0, "pt", v.on("magnification")),
-                        switch("dock_autohide", "자동으로 가리기", "포인터를 화면 아래 끝에 두면 나타납니다."),
-                        switch("reserve_dock_space", "창이 Dock을 가리지 않기", "최대화한 창이 Dock 위에서 끝납니다."),
-                        row(
-                            Some("minimize_effect"),
-                            "최소화 효과",
-                            "",
-                            Control::Popup(vec![("genie", "지니"), ("scale", "크기 조절")]),
-                        ),
-                        switch("minimize_to_app", "최소화한 창을 앱 아이콘에 넣기", ""),
-                        switch("apps_in_dock", "Dock에 앱 목록 보이기", ""),
-                        switch("animate_opening", "실행할 때 아이콘 튀기기", ""),
-                    ],
-                ),
-                group(
-                    "메뉴 막대와 창",
-                    vec![
-                        switch("show_desktop_button", "바탕화면 보기 버튼", "메뉴 막대 오른쪽 끝에 둡니다."),
-                        switch("app_switcher", "Alt+Tab 앱 전환기", ""),
-                        switch("mission_control_keys", "Ctrl+↑로 모든 창 보기", ""),
-                    ],
-                ),
-                group(
-                    "화면 모서리",
-                    vec![
-                        corner("hot_corner_tl", "왼쪽 위", "포인터를 모서리에 대면 실행합니다."),
-                        corner("hot_corner_tr", "오른쪽 위", ""),
-                        corner("hot_corner_bl", "왼쪽 아래", ""),
-                        corner("hot_corner_br", "오른쪽 아래", ""),
-                    ],
-                ),
-            ]
-        }
+                slider("icon_size", "아이콘 크기", 32.0, 96.0, "pt", true),
+                switch("magnification", "확대", "포인터 아래의 아이콘이 커집니다."),
+                slider("magnified_size", "확대했을 때 크기", 40.0, 128.0, "pt", v.on("magnification")),
+                switch("dock_autohide", "자동으로 가리기", "포인터를 화면 아래 끝에 두면 나타납니다."),
+            ],
+        )],
         Page::Display => vec![group("화면", live.display.iter().map(|(k, val)| info(k.clone(), val.clone())).collect())],
         Page::Sound => {
             if live.audio {
