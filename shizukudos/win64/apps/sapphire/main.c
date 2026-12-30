@@ -15,15 +15,20 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include "image.h"
+#include "appkit.h"
 #include "shzcrt.h"
 #include "sapphire_img.h"
 
 #define PATH_CAP 260
-#define STATUS_H 20
+#define TOOL_H 96
+#define STATUS_H 30
+enum { B_OPEN = 1, B_SAVE, B_UNDO, B_GRAY, B_INVERT, B_FLIPH, B_FLIPV, B_THINNER, B_THICKER, B_TOOL = 10, B_COLOR = 20 };
 enum tool { T_PEN, T_LINE, T_RECT, T_ELLIPSE, T_FILL };
 
 static HINSTANCE g_inst;
 static HWND g_wnd;
+static ak_canvas g_cv;
+static ak_buttons g_bs;
 static WCHAR g_path[PATH_CAP], g_input[PATH_CAP];
 static WCHAR g_status[200] = L"Ctrl+L: type an image path (BMP, PNG, JPEG, GIF, WebP, SVG, ...), Enter to open.";
 static int g_input_mode;
@@ -259,13 +264,13 @@ static void undo(void)
 
 static void origin(const RECT *c, int *ox, int *oy)
 {
-    int cw = c->right, ch = c->bottom - STATUS_H;
+    int cw = c->right, ch = c->bottom - TOOL_H - STATUS_H;
     if (g_sx > g_w - cw) g_sx = g_w - cw;
     if (g_sy > g_h - ch) g_sy = g_h - ch;
     if (g_sx < 0) g_sx = 0;
     if (g_sy < 0) g_sy = 0;
     *ox = g_w <= cw ? (cw - g_w) / 2 : -g_sx;
-    *oy = g_h <= ch ? (ch - g_h) / 2 : -g_sy;
+    *oy = TOOL_H + (g_h <= ch ? (ch - g_h) / 2 : -g_sy);
 }
 
 static void to_image(int mx, int my, int *ix, int *iy)
@@ -375,38 +380,113 @@ static int save_bmp(void)
     return 1;
 }
 
+static void draw_toolbar(int w)
+{
+    static const int tool_sym[5] = {AK_SYM_PENCIL, AK_SYM_LINE, AK_SYM_RECT, AK_SYM_ELLIPSE, AK_SYM_FILL};
+    WCHAR t[PATH_CAP];
+    const WCHAR *name = g_path, *p;
+    int i, x;
+    ak_toolbar(&g_cv, TOOL_H);
+    ak_tool(&g_cv, &g_bs, 10, 9, 36, 32, B_OPEN, AK_SYM_OPEN, NULL, AK_FLAT);
+    ak_tool(&g_cv, &g_bs, 50, 9, 36, 32, B_SAVE, AK_SYM_SAVE, NULL, AK_FLAT);
+    ak_tool(&g_cv, &g_bs, 90, 9, 36, 32, B_UNDO, AK_SYM_UNDO, NULL, AK_FLAT);
+    ak_rect(&g_cv, 134, 13, 1, 24, 0, AK_LINE);
+    ak_tool(&g_cv, &g_bs, 143, 9, 36, 32, B_GRAY, AK_SYM_GRAYSCALE, NULL, AK_FLAT);
+    ak_tool(&g_cv, &g_bs, 183, 9, 36, 32, B_INVERT, AK_SYM_CONTRAST, NULL, AK_FLAT);
+    ak_tool(&g_cv, &g_bs, 223, 9, 36, 32, B_FLIPH, AK_SYM_FLIP_H, NULL, AK_FLAT);
+    ak_tool(&g_cv, &g_bs, 263, 9, 36, 32, B_FLIPV, AK_SYM_FLIP_V, NULL, AK_FLAT);
+    for (p = g_path; *p; ++p) if (*p == L'\\') name = p + 1;
+    ak_copy(t, PATH_CAP, g_dirty ? L"• " : L"");
+    ak_cat(t, PATH_CAP, g_path[0] ? name : L"Sapphire");
+    ak_text(&g_cv, 312, 9, w - 326, 32, t, 14, AK_SEMIBOLD, AK_TEXT, DT_RIGHT | DT_END_ELLIPSIS);
+    ak_rect(&g_cv, 10, 49, 5 * 38 + 6, 38, 19, ak_dark ? 0x3A3A40u : 0xE4E6EDu);
+    for (i = 0; i < 5; ++i)
+        ak_tool(&g_cv, &g_bs, 13 + i * 38, 52, 38, 32, B_TOOL + i, tool_sym[i], NULL, g_tool == i ? AK_SELECTED : AK_FLAT);
+    for (i = 0, x = 218; i < 8; ++i, x += 27) {
+        COLORREF c = g_palette[i];
+        float cx = x + 11.0f, cy = 68.0f;
+        ak_hotspot(&g_bs, x, 56, 24, 24, B_COLOR + i);
+        if (g_color == i) { ak_circle(&g_cv, cx, cy, 13, AK_ACCENT); ak_circle(&g_cv, cx, cy, 11, AK_SURFACE); }
+        ak_circle(&g_cv, cx, cy, 9, (uint32_t)(GetRValue(c) << 16 | GetGValue(c) << 8 | GetBValue(c)));
+        ak_color(&g_cv, ak_dark ? 0xFFFFFF : 0x000000, 0.18f);
+        plutovg_canvas_set_line_width(g_cv.vg, 1.0f);
+        plutovg_canvas_new_path(g_cv.vg);
+        plutovg_canvas_circle(g_cv.vg, cx, cy, 8.5f);
+        plutovg_canvas_stroke(g_cv.vg);
+    }
+    ak_button_add(&g_cv, &g_bs, w - 118, 53, 30, 30, B_THINNER, L"−", AK_NORMAL, 16);
+    t[0] = 0;
+    ak_cat_u(t, PATH_CAP, (unsigned)g_penw, 1);
+    ak_cat(t, PATH_CAP, L"px");
+    ak_text(&g_cv, w - 86, 53, 46, 30, t, 12, AK_MEDIUM, AK_TEXT, DT_CENTER);
+    ak_button_add(&g_cv, &g_bs, w - 40, 53, 30, 30, B_THICKER, L"+", AK_NORMAL, 16);
+}
+
 static void paint(HWND hwnd)
 {
     PAINTSTRUCT ps;
-    RECT c, bar;
-    int ox = 0, oy = 0, len = 0;
+    RECT c;
+    int ox = 0, oy = 0, top;
     HDC dc = BeginPaint(hwnd, &ps);
     GetClientRect(hwnd, &c);
+    if (!ak_canvas_size(&g_cv, c.right, c.bottom)) { EndPaint(hwnd, &ps); return; }
+    ak_buttons_reset(&g_bs);
+    ak_clear(&g_cv, ak_dark ? 0x141417u : 0xE7E9EFu);
     if (g_mem) {
-        int cw = c.right, ch = c.bottom - STATUS_H, sx = g_w <= cw ? 0 : g_sx, sy = g_h <= ch ? 0 : g_sy;
-        RECT area = {0, 0, c.right, c.bottom - STATUS_H};
+        int cw = c.right, ch = c.bottom - TOOL_H - STATUS_H, sx = g_w <= cw ? 0 : g_sx, sy = g_h <= ch ? 0 : g_sy;
+        int dx, dy, w = g_w < cw ? g_w : cw, h = g_h < ch ? g_h : ch, x, y;
         origin(&c, &ox, &oy);
-        FillRect(dc, &area, (HBRUSH)GetStockObject(GRAY_BRUSH));
-        BitBlt(dc, ox < 0 ? 0 : ox, oy < 0 ? 0 : oy, g_w < cw ? g_w : cw, g_h < ch ? g_h : ch, g_mem, sx, sy, SRCCOPY);
+        sx = g_w <= cw ? 0 : g_sx;
+        sy = g_h <= ch ? 0 : g_sy;
+        dx = ox < 0 ? 0 : ox;
+        dy = oy < TOOL_H ? TOOL_H : oy;
+        if (w > 0 && h > 0) {
+            ak_shadow(&g_cv, dx, dy, w, h, 2, 16, 6, ak_dark ? 150 : 70);
+            GdiFlush();
+            BitBlt(g_cv.dc, dx, dy, w, h, g_mem, sx, sy, SRCCOPY);
+            GdiFlush();
+            for (y = dy; y < dy + h && y < g_cv.h; ++y)
+                for (x = dx; x < dx + w && x < g_cv.w; ++x) g_cv.px[(size_t)y * g_cv.w + x] |= 0xFF000000u;
+        }
     } else {
-        RECT area = {0, 0, c.right, c.bottom - STATUS_H};
-        FillRect(dc, &area, (HBRUSH)GetStockObject(GRAY_BRUSH));
+        int cy = TOOL_H + (c.bottom - TOOL_H - STATUS_H) / 2;
+        ak_app_icon(&g_cv, "file-image", c.right / 2 - 40, cy - 70, 80);
+        ak_text(&g_cv, 0, cy + 18, c.right, 24, L"열기 단추나 Ctrl+L로 그림을 여세요", 14, AK_MEDIUM, AK_MUTED, DT_CENTER);
     }
-    bar.left = 0; bar.top = c.bottom - STATUS_H; bar.right = c.right; bar.bottom = c.bottom;
-    FillRect(dc, &bar, (HBRUSH)(COLOR_BTNFACE + 1));
-    SetBkMode(dc, TRANSPARENT);
+    draw_toolbar(c.right);
+    top = c.bottom - STATUS_H;
+    ak_rect(&g_cv, 0, top, c.right, STATUS_H, 0, ak_dark ? SHZ_DARK_SURFACE : 0xF6F7FAu);
+    ak_rect(&g_cv, 0, top, c.right, 1, 0, AK_LINE);
     if (g_input_mode) {
-        WCHAR line[PATH_CAP + 8];
-        int i = 0, j = 0;
-        line[i++] = 'P'; line[i++] = 'a'; line[i++] = 't'; line[i++] = 'h'; line[i++] = ':'; line[i++] = ' ';
-        while (g_input[j] && i < PATH_CAP + 6) line[i++] = g_input[j++];
-        line[i++] = '_'; line[i] = 0;
-        TextOutW(dc, 4, bar.top + 2, line, i);
-    } else {
-        while (g_status[len]) ++len;
-        TextOutW(dc, 4, bar.top + 2, g_status, len);
-    }
+        WCHAR line[PATH_CAP + 8] = L"경로: ";
+        ak_cat(line, PATH_CAP + 8, g_input);
+        ak_cat(line, PATH_CAP + 8, L"|");
+        ak_text(&g_cv, 12, top, c.right - 24, STATUS_H, line, 13, AK_MEDIUM, AK_TEXT, DT_LEFT | DT_PATH_ELLIPSIS);
+    } else
+        ak_text(&g_cv, 12, top, c.right - 24, STATUS_H, g_status, 12, AK_REGULAR, AK_MUTED, DT_LEFT | DT_END_ELLIPSIS);
+    ak_present(&g_cv, dc);
     EndPaint(hwnd, &ps);
+}
+
+static void command(int id)
+{
+    WCHAR path[PATH_CAP];
+    if (id == B_OPEN) {
+        if (ak_pick_file(g_wnd, L"그림 열기", L";.bmp;.png;.jpg;.jpeg;.gif;.tga;.psd;.webp;.qoi;.svg;", 0, NULL, path, PATH_CAP))
+            open_image(path);
+    } else if (!g_bits)
+        say("Open an image first (Ctrl+L).");
+    else if (id == B_SAVE) save_bmp();
+    else if (id == B_UNDO) undo();
+    else if (id == B_GRAY) filter('G');
+    else if (id == B_INVERT) filter('I');
+    else if (id == B_FLIPH) filter('H');
+    else if (id == B_FLIPV) filter('V');
+    else if (id == B_THINNER && g_penw > 1) --g_penw;
+    else if (id == B_THICKER && g_penw < 32) ++g_penw;
+    else if (id >= B_TOOL && id < B_TOOL + 5) g_tool = id - B_TOOL;
+    else if (id >= B_COLOR && id < B_COLOR + 8) g_color = id - B_COLOR;
+    InvalidateRect(g_wnd, 0, FALSE);
 }
 
 static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -440,6 +520,7 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         else if (wp == VK_RIGHT) { g_sx += 32; InvalidateRect(hwnd, 0, FALSE); }
         else if (wp == VK_UP) { g_sy -= 32; InvalidateRect(hwnd, 0, FALSE); }
         else if (wp == VK_DOWN) { g_sy += 32; InvalidateRect(hwnd, 0, FALSE); }
+        InvalidateRect(hwnd, 0, FALSE);
         return 0;
     }
     case WM_CHAR:
@@ -451,7 +532,11 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             InvalidateRect(hwnd, 0, FALSE);
         }
         return 0;
-    case WM_LBUTTONDOWN:
+    case WM_MOUSELEAVE: ak_mouse(&g_bs, hwnd, msg, lp); return 0;
+    case WM_LBUTTONDOWN: {
+        RECT c;
+        GetClientRect(hwnd, &c);
+        if ((short)HIWORD(lp) < TOOL_H || (short)HIWORD(lp) >= c.bottom - STATUS_H) { ak_mouse(&g_bs, hwnd, msg, lp); return 0; }
         if (g_bits && !g_input_mode && edit_begin()) {
             int ix, iy;
             to_image((short)LOWORD(lp), (short)HIWORD(lp), &ix, &iy);
@@ -461,7 +546,9 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             InvalidateRect(hwnd, 0, FALSE);
         }
         return 0;
+    }
     case WM_MOUSEMOVE:
+        if (!g_drag) ak_mouse(&g_bs, hwnd, msg, lp);
         if (g_drag && g_tool == T_PEN) {
             int ix, iy;
             to_image((short)LOWORD(lp), (short)HIWORD(lp), &ix, &iy);
@@ -470,6 +557,10 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_LBUTTONUP:
+        if (!g_drag) {
+            int id = ak_mouse(&g_bs, hwnd, msg, lp);
+            if (id) command(id);
+        }
         if (g_drag) {
             int ix, iy;
             to_image((short)LOWORD(lp), (short)HIWORD(lp), &ix, &iy);
@@ -482,7 +573,7 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CLOSE:
         if (g_dirty) { say("Unsaved edits: Ctrl+S saves, Ctrl+D discards, then close again."); return 0; }
         DestroyWindow(hwnd); return 0;
-    case WM_DESTROY: release_image(); PostQuitMessage(0); return 0;
+    case WM_DESTROY: release_image(); ak_canvas_free(&g_cv); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -522,7 +613,7 @@ int main(void)
     wc.cbSize = sizeof wc; wc.style = CS_HREDRAW | CS_VREDRAW; wc.lpfnWndProc = proc; wc.hInstance = g_inst;
     wc.lpszClassName = L"SapphireWindow"; wc.hCursor = LoadCursorW(0, (LPCWSTR)IDC_ARROW);
     if (!RegisterClassExW(&wc)) { printf("SAPPHIRE ERROR op=register error=%lu\n", (unsigned long)GetLastError()); return 1; }
-    g_wnd = CreateWindowExW(0, wc.lpszClassName, L"Sapphire", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40, 30, 640, 480, 0, 0, g_inst, 0);
+    g_wnd = CreateWindowExW(0, wc.lpszClassName, L"Sapphire", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40, 30, 720, 560, 0, 0, g_inst, 0);
     if (!g_wnd) { printf("SAPPHIRE ERROR op=window error=%lu\n", (unsigned long)GetLastError()); return 1; }
     SetFocus(g_wnd);
     if (arg[0]) open_image(arg);

@@ -6,8 +6,9 @@
 #include <psapi.h>
 
 #define MAX_PROCS 512
-#define ROW 28
-#define TOP 150
+#define ROW 34
+#define TOP 214
+#define HIST 60
 
 typedef struct proc_row {
     DWORD pid, ppid, threads;
@@ -21,6 +22,8 @@ static int count, scroll, selected_pid = -1, sort_by = 1, list_failed;
 static ak_canvas cv;
 static ak_buttons bs;
 static WCHAR notice[160];
+static unsigned char mem_hist[HIST];
+static int hist_n;
 
 static int before(const proc_row *a, const proc_row *b)
 {
@@ -73,7 +76,7 @@ static void refresh(void)
     count = n;
 }
 
-static int visible(void) { int v = (cv.h - TOP - 62) / ROW; return v < 1 ? 1 : v; }
+static int visible(void) { int v = (cv.h - TOP - 42) / ROW; return v < 1 ? 1 : v; }
 
 static void clamp_scroll(void)
 {
@@ -105,15 +108,52 @@ static void end_selected(HWND w)
     if (h) CloseHandle(h);
 }
 
-static void meter(int x, int w, const WCHAR *title, const WCHAR *value, unsigned percent, int show_bar)
+static void sample(void)
 {
-    ak_rect(&cv, x, 12, w, 88, 10, AK_SURFACE);
-    ak_text(&cv, x + 14, 18, w - 28, 22, title, 13, 0, AK_MUTED, DT_LEFT);
-    ak_text(&cv, x + 14, 40, w - 28, 30, value, 20, 1, AK_TEXT, DT_LEFT);
-    if (show_bar) {
-        ak_rect(&cv, x + 14, 78, w - 28, 8, 4, AK_LINE);
-        ak_rect(&cv, x + 14, 78, (int)((w - 28) * percent / 100), 8, 4, percent >= 90 ? AK_DANGER : AK_ACCENT);
+    MEMORYSTATUSEX ms;
+    int i;
+    ms.dwLength = sizeof ms;
+    if (!GlobalMemoryStatusEx(&ms)) return;
+    if (hist_n == HIST) {
+        for (i = 1; i < HIST; ++i) mem_hist[i - 1] = mem_hist[i];
+        --hist_n;
     }
+    mem_hist[hist_n++] = (unsigned char)(ms.dwMemoryLoad > 100 ? 100 : ms.dwMemoryLoad);
+}
+
+static void meter(int x, int w, int sym, uint32_t tint, const WCHAR *title, const WCHAR *value)
+{
+    ak_card(&cv, x, 66, w, 100, SHZ_RADIUS_CARD);
+    ak_rect(&cv, x + 14, 78, 28, 28, 8, tint);
+    ak_symbol(&cv, sym, x + 28.0f, 92.0f, 18, 0xFFFFFF);
+    ak_text(&cv, x + 50, 80, w - 60, 24, title, 13, AK_MEDIUM, AK_MUTED, DT_LEFT | DT_END_ELLIPSIS);
+    ak_text(&cv, x + 14, 116, w - 28, 34, value, 21, AK_SEMIBOLD, AK_TEXT, DT_LEFT | DT_END_ELLIPSIS);
+}
+
+/* The last two minutes of memory load as a filled line. */
+static void history(int x, int y, int w, int h)
+{
+    int i;
+    if (hist_n < 2 || w < 20) return;
+    ak_color(&cv, AK_ACCENT, 0.18f);
+    plutovg_canvas_new_path(cv.vg);
+    plutovg_canvas_move_to(cv.vg, (float)(x + w - (hist_n - 1) * w / (HIST - 1)), (float)(y + h));
+    for (i = 0; i < hist_n; ++i)
+        plutovg_canvas_line_to(cv.vg, (float)(x + w - (hist_n - 1 - i) * w / (HIST - 1)), y + h - mem_hist[i] * h / 100.0f);
+    plutovg_canvas_line_to(cv.vg, (float)(x + w), (float)(y + h));
+    plutovg_canvas_close_path(cv.vg);
+    plutovg_canvas_fill(cv.vg);
+    for (i = 1; i < hist_n; ++i)
+        ak_line(&cv, (float)(x + w - (hist_n - i) * w / (HIST - 1)), y + h - mem_hist[i - 1] * h / 100.0f,
+                (float)(x + w - (hist_n - 1 - i) * w / (HIST - 1)), y + h - mem_hist[i] * h / 100.0f, 2.0f, AK_ACCENT);
+}
+
+static void column(int x, int w, int id, int key, const WCHAR *label, UINT align)
+{
+    int on = sort_by == key, hot = bs.hot == id;
+    ak_hotspot(&bs, x, TOP - 30, w, 26, id);
+    if (hot) ak_rect(&cv, x, TOP - 30, w, 26, 6, AK_HOVERBG);
+    ak_text(&cv, x + 8, TOP - 30, w - 16, 26, label, 12, on ? AK_BOLD : AK_SEMIBOLD, on ? AK_ACCENT_D : AK_MUTED, align);
 }
 
 static void paint(void)
@@ -121,61 +161,75 @@ static void paint(void)
     MEMORYSTATUSEX ms;
     SYSTEM_INFO si;
     WCHAR t[96];
-    int w = cv.w, third = (w - 48) / 3, i, y, name_w = w - 24 - 380;
+    int w = cv.w, mem_w = (w - 56) / 2, other = (w - 56 - mem_w) / 2, i, y, name_w = w - 32 - 330;
     unsigned long long up = GetTickCount64() / 1000;
     ak_clear(&cv, AK_BG);
     ak_buttons_reset(&bs);
+    ak_toolbar(&cv, 52);
+    ak_text(&cv, 18, 0, 200, 52, L"작업 관리자", 17, AK_BOLD, AK_TEXT, DT_LEFT);
+    ak_tool(&cv, &bs, w - 250, 10, 116, 32, 1011, AK_SYM_REFRESH, L"새로 고침", AK_NORMAL);
+    ak_tool(&cv, &bs, w - 126, 10, 114, 32, 1010, AK_SYM_CLOSE, L"작업 끝내기", selected_pid >= 0 ? AK_DESTRUCTIVE : AK_NORMAL);
+
     ms.dwLength = sizeof ms;
+    t[0] = 0;
     if (GlobalMemoryStatusEx(&ms)) {
-        t[0] = 0;
         ak_cat_size(t, 96, ms.ullTotalPhys - ms.ullAvailPhys);
         ak_cat(t, 96, L" / ");
         ak_cat_size(t, 96, ms.ullTotalPhys);
-        meter(12, third + 40, L"메모리 사용", t, ms.dwMemoryLoad > 100 ? 100 : ms.dwMemoryLoad, 1);
-    } else meter(12, third + 40, L"메모리 사용", L"-", 0, 0);
+    } else ak_copy(t, 96, L"-");
+    meter(16, mem_w, AK_SYM_MEMORY, 0x2F7FF5, L"메모리 사용", t);
+    history(16 + mem_w - 140, 76, 128, 36);
     GetSystemInfo(&si);
     t[0] = 0;
     ak_cat_u(t, 96, si.dwNumberOfProcessors, 1);
-    ak_cat(t, 96, L"개 · 프로세스 ");
-    ak_cat_u(t, 96, (unsigned)count, 1);
-    meter(12 + third + 52, third - 20, L"논리 프로세서", t, 0, 0);
+    ak_cat(t, 96, L"개");
+    meter(28 + mem_w, other, AK_SYM_CPU, 0x8B5CF6, L"논리 프로세서", t);
     t[0] = 0;
     ak_cat_u(t, 96, up / 3600, 1);
     ak_cat(t, 96, L":");
     ak_cat_u(t, 96, up / 60 % 60, 2);
     ak_cat(t, 96, L":");
     ak_cat_u(t, 96, up % 60, 2);
-    meter(12 + 2 * third + 44, w - (12 + 2 * third + 44) - 12, L"가동 시간", t, 0, 0);
+    meter(40 + mem_w + other, w - (40 + mem_w + other) - 16, AK_SYM_CLOCK, 0x14A87A, L"가동 시간", t);
 
-    ak_rect(&cv, 12, 110, w - 24, cv.h - 110 - 56, 10, AK_SURFACE);
-    ak_button_add(&cv, &bs, 20, 116, name_w - 8, 28, 1004, L"이름", sort_by == 4 ? 3 : 0, 13);
-    ak_button_add(&cv, &bs, 12 + name_w, 116, 90, 28, 1001, L"PID", sort_by == 1 ? 3 : 0, 13);
-    ak_button_add(&cv, &bs, 106 + name_w, 116, 96, 28, 1003, L"스레드", sort_by == 3 ? 3 : 0, 13);
-    ak_button_add(&cv, &bs, 206 + name_w, 116, 162, 28, 1002, L"메모리", sort_by == 2 ? 3 : 0, 13);
-    if (list_failed) ak_text(&cv, 24, TOP, w - 48, ROW, L"프로세스 목록을 가져올 수 없습니다.", 14, 0, AK_DANGER, DT_LEFT);
+    ak_card(&cv, 16, TOP - 36, w - 32, cv.h - TOP + 36 - 36, SHZ_RADIUS_CARD);
+    column(22, name_w - 6, 1004, 4, L"이름", DT_LEFT);
+    column(16 + name_w, 80, 1001, 1, L"PID", DT_RIGHT);
+    column(16 + name_w + 90, 80, 1003, 3, L"스레드", DT_RIGHT);
+    column(16 + name_w + 180, 130, 1002, 2, L"메모리", DT_RIGHT);
+    ak_rect(&cv, 17, TOP - 2, w - 34, 1, 0, AK_LINE);
+    if (list_failed) ak_text(&cv, 30, TOP, w - 60, ROW, L"프로세스 목록을 가져올 수 없습니다.", 14, 0, AK_DANGER, DT_LEFT);
     clamp_scroll();
     for (i = scroll, y = TOP; i < count && i < scroll + visible(); ++i, y += ROW) {
         const proc_row *r = &rows[i];
-        if ((int)r->pid == selected_pid) ak_rect(&cv, 16, y, w - 32, ROW, 5, AK_HOVER);
-        ak_text(&cv, 28, y, name_w - 24, ROW, r->name, 14, 0, AK_TEXT, DT_LEFT | DT_END_ELLIPSIS);
+        int sel = (int)r->pid == selected_pid;
+        if (sel) ak_rect(&cv, 22, y + 1, w - 44, ROW - 2, SHZ_RADIUS_CONTROL, AK_HOVER);
+        else if (i & 1) ak_rect(&cv, 22, y + 1, w - 44, ROW - 2, SHZ_RADIUS_CONTROL, ak_dark ? 0x303036u : 0xF7F8FBu);
+        ak_app_icon(&cv, "app", 30, y + 6, 22);
+        ak_text(&cv, 60, y, name_w - 54, ROW, r->name, 13, AK_MEDIUM, AK_TEXT, DT_LEFT | DT_END_ELLIPSIS);
         t[0] = 0; ak_cat_u(t, 96, r->pid, 1);
-        ak_text(&cv, 12 + name_w, y, 90, ROW, t, 14, 0, AK_MUTED, DT_CENTER);
+        ak_text(&cv, 16 + name_w, y, 72, ROW, t, 13, 0, AK_MUTED, DT_RIGHT);
         t[0] = 0; ak_cat_u(t, 96, r->threads, 1);
-        ak_text(&cv, 106 + name_w, y, 96, ROW, t, 14, 0, AK_MUTED, DT_CENTER);
+        ak_text(&cv, 16 + name_w + 90, y, 72, ROW, t, 13, 0, AK_MUTED, DT_RIGHT);
         t[0] = 0;
         if (r->has_memory) ak_cat_size(t, 96, r->memory); else ak_copy(t, 96, L"-");
-        ak_text(&cv, 206 + name_w, y, 150, ROW, t, 14, 0, AK_TEXT, DT_RIGHT);
+        ak_text(&cv, 16 + name_w + 180, y, 122, ROW, t, 13, 0, AK_TEXT, DT_RIGHT);
     }
-    ak_text(&cv, 16, cv.h - 46, w - 180, 34, notice, 13, 0, AK_MUTED, DT_LEFT);
-    ak_button_add(&cv, &bs, w - 152, cv.h - 46, 140, 34, 1010, L"작업 끝내기", selected_pid >= 0 ? 4 : 0, 14);
+    ak_scrollbar(&cv, w - 24, TOP + 2, visible() * ROW - 4, count, visible(), scroll);
+    t[0] = 0;
+    ak_cat(t, 96, L"프로세스 ");
+    ak_cat_u(t, 96, (unsigned)count, 1);
+    ak_cat(t, 96, L"개");
+    ak_text(&cv, 20, cv.h - 30, 140, 24, t, 12, 0, AK_MUTED, DT_LEFT);
+    ak_text(&cv, 170, cv.h - 30, w - 190, 24, notice, 12, 0, AK_MUTED, DT_RIGHT | DT_END_ELLIPSIS);
 }
 
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     int id, i, y;
     switch (m) {
-    case WM_CREATE: refresh(); SetTimer(w, 1, 2000, NULL); return 0;
-    case WM_TIMER: refresh(); InvalidateRect(w, NULL, FALSE); return 0;
+    case WM_CREATE: refresh(); sample(); SetTimer(w, 1, 2000, NULL); return 0;
+    case WM_TIMER: refresh(); sample(); InvalidateRect(w, NULL, FALSE); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_SIZE: InvalidateRect(w, NULL, FALSE); return 0;
     case WM_PAINT: {
@@ -201,10 +255,11 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         }
         ak_mouse(&bs, w, WM_LBUTTONDOWN, lp);
         return 0;
-    case WM_MOUSEMOVE: case WM_LBUTTONUP:
+    case WM_MOUSEMOVE: case WM_MOUSELEAVE: case WM_LBUTTONUP:
         id = ak_mouse(&bs, w, m, lp);
         if (id >= 1001 && id <= 1004) { sort_by = id - 1000; scroll = 0; refresh(); }
         if (id == 1010) { end_selected(w); refresh(); }
+        if (id == 1011) refresh();
         if (id) InvalidateRect(w, NULL, FALSE);
         return 0;
     case WM_KEYDOWN:
@@ -231,6 +286,6 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 
 int main(void)
 {
-    if (!ak_window(L"ShzTaskMgr", L"작업 관리자", proc, 720, 540, WS_OVERLAPPEDWINDOW)) return 1;
+    if (!ak_window(L"ShzTaskMgr", L"작업 관리자", proc, 760, 580, WS_OVERLAPPEDWINDOW)) return 1;
     return ak_run();
 }

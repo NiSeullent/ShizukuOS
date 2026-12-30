@@ -228,7 +228,12 @@ def font_files(tree_of):
     """The reproducible Noto set the gdi32 renderer accepts (integration/shizuku-font/noto_asset_pins.h), with licences."""
     latin = tree_of("noto-fonts") / "ofl" / "notosans"
     kr = tree_of("noto-cjk") / "Sans"
-    return [("\\SHZ\\FONTS\\NotoSans.ttf", (latin / "NotoSans[wdth,wght].ttf").read_bytes()),
+    ui = tree_of("pretendard")                  # the desktop's UI face: Latin and Korean in one family
+    static = ui / "packages" / "pretendard" / "dist" / "public" / "static"
+    pretendard = [(f"\\SHZ\\FONTS\\Pretendard-{w}.otf", (static / f"Pretendard-{w}.otf").read_bytes())
+                  for w in ("Regular", "Medium", "SemiBold", "Bold")]
+    pretendard.append(("\\SHZ\\FONTS\\OFL-Pretendard.txt", (ui / "LICENSE").read_bytes()))
+    return pretendard + [("\\SHZ\\FONTS\\NotoSans.ttf", (latin / "NotoSans[wdth,wght].ttf").read_bytes()),
             ("\\SHZ\\FONTS\\NotoSansKR.otf", (kr / "SubsetOTF" / "KR" / "NotoSansKR-Regular.otf").read_bytes()),
             ("\\SHZ\\FONTS\\OFL-Latin.txt", (latin / "OFL.txt").read_bytes()),
             ("\\SHZ\\FONTS\\OFL-KR.txt", (tree_of("noto-cjk") / "LICENSE").read_bytes())]
