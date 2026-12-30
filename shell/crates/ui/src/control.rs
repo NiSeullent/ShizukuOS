@@ -34,6 +34,9 @@ pub struct ControlState {
     pub brightness: Option<f32>,
     pub playing: Option<NowPlayingView>,
     pub dark: bool,
+    /// A machine without radios, a media session or a password lock (the
+    /// ShizukuOS desktop today): those modules are left out, not greyed.
+    pub compact: bool,
     /// Do Not Disturb, ours or Windows'.
     pub focus: bool,
     /// It is Windows' Do Not Disturb, which cannot be switched from here.
@@ -204,7 +207,13 @@ impl ControlCenter {
     }
 
     fn rows(&self) -> f32 {
-        if self.display { 6.0 } else { 5.0 }
+        let all = if self.display { 6.0 } else { 5.0 };
+        all - self.lifted()
+    }
+
+    /// Rows the compact layout drops from the top.
+    fn lifted(&self) -> f32 {
+        if self.state.compact { 2.0 } else { 0.0 }
     }
 
     fn stack_h(&self) -> f32 {
@@ -285,7 +294,7 @@ impl ControlCenter {
 
     fn slider(&self, h: Hit) -> R {
         let row = match h {
-            Hit::Display | Hit::DisplayButton => 3.0,
+            Hit::Display | Hit::DisplayButton => 3.0 - self.lifted(),
             _ => self.rows() - 2.0,
         };
         self.cell(0.0, row, 4.0, 1.0)
@@ -308,7 +317,8 @@ impl ControlCenter {
     fn layout(&self) -> Vec<(Hit, R)> {
         let s = self.scale;
         let mut v = Vec::new();
-        for (row, disc, label) in [(0.0, Hit::Wifi, Hit::WifiLabel), (1.0, Hit::Bluetooth, Hit::BluetoothLabel)] {
+        let radios: &[(f32, Hit, Hit)] = if self.state.compact { &[] } else { &[(0.0, Hit::Wifi, Hit::WifiLabel), (1.0, Hit::Bluetooth, Hit::BluetoothLabel)] };
+        for &(row, disc, label) in radios {
             let m = self.cell(0.0, row, 2.0, 1.0);
             let d = (m.0 + DISC_INSET * s, m.1 + (U - DISC) / 2.0 * s, DISC * s, DISC * s);
             v.push((disc, d));
@@ -316,17 +326,21 @@ impl ControlCenter {
         }
         let np = self.cell(2.0, 0.0, 2.0, 2.0);
         let (cx, cy, b) = (np.0 + np.2 / 2.0, np.1 + 105.5 * s, 32.0 * s);
-        for (h, dx) in [(Hit::Previous, -34.0), (Hit::PlayPause, 0.0), (Hit::Next, 34.0)] {
+        let transport: &[(Hit, f32)] = if self.state.compact { &[] } else { &[(Hit::Previous, -34.0), (Hit::PlayPause, 0.0), (Hit::Next, 34.0)] };
+        for &(h, dx) in transport {
             v.push((h, (cx + dx * s - b / 2.0, cy - b / 2.0, b, b)));
         }
         // Tahoe's row: Dark Mode, screen capture, Focus. Calculator and lock
         // are Windows extras, in a row of their own under Sound.
-        v.push((Hit::Dark, self.cell(0.0, 2.0, 1.0, 1.0)));
-        v.push((Hit::Shot, self.cell(1.0, 2.0, 1.0, 1.0)));
-        v.push((Hit::Focus, self.cell(2.0, 2.0, 2.0, 1.0)));
+        let top = 2.0 - self.lifted();
+        v.push((Hit::Dark, self.cell(0.0, top, 1.0, 1.0)));
+        v.push((Hit::Shot, self.cell(1.0, top, 1.0, 1.0)));
+        v.push((Hit::Focus, self.cell(2.0, top, 2.0, 1.0)));
         let extra = self.rows() - 1.0;
         v.push((Hit::Calc, self.cell(0.0, extra, 1.0, 1.0)));
-        v.push((Hit::Lock, self.cell(1.0, extra, 1.0, 1.0)));
+        if !self.state.compact {
+            v.push((Hit::Lock, self.cell(1.0, extra, 1.0, 1.0)));
+        }
         let sliders: &[(Hit, Hit)] =
             if self.display { &[(Hit::Display, Hit::DisplayButton), (Hit::Sound, Hit::SoundButton)] } else { &[(Hit::Sound, Hit::SoundButton)] };
         for &(h, button) in sliders {
@@ -555,11 +569,14 @@ impl ControlCenter {
     /// Every glass module: the layer that fades in behind the content.
     fn draw_glass(&self, pm: &mut Pixmap, ctx: &Ctx) {
         let s = self.scale;
-        for (row, label) in [(0.0, Hit::WifiLabel), (1.0, Hit::BluetoothLabel)] {
-            self.module(pm, ctx, self.cell(0.0, row, 2.0, 1.0), RADIUS * s, self.lit(label));
+        if !self.state.compact {
+            for (row, label) in [(0.0, Hit::WifiLabel), (1.0, Hit::BluetoothLabel)] {
+                self.module(pm, ctx, self.cell(0.0, row, 2.0, 1.0), RADIUS * s, self.lit(label));
+            }
+            self.module(pm, ctx, self.cell(2.0, 0.0, 2.0, 2.0), RADIUS * s, false);
         }
-        self.module(pm, ctx, self.cell(2.0, 0.0, 2.0, 2.0), RADIUS * s, false);
-        for h in [Hit::Dark, Hit::Shot, Hit::Calc, Hit::Lock] {
+        let squares: &[Hit] = if self.state.compact { &[Hit::Dark, Hit::Shot, Hit::Calc] } else { &[Hit::Dark, Hit::Shot, Hit::Calc, Hit::Lock] };
+        for &h in squares {
             let r = self.rect(h);
             self.module(pm, ctx, r, r.2 / 2.0, self.lit(h) && h != Hit::Dark);
         }
@@ -601,10 +618,11 @@ impl ControlCenter {
         let bt_on = st.bluetooth.unwrap_or(false);
         let bt_sub = if bt_on { ctx.strings.on } else { ctx.strings.off };
         let wifi_idle = st.wifi.as_ref().is_some_and(|w| w.1.is_none());
-        for (row, disc, title, sub, on) in [
+        let radios = [
             (0.0, Hit::Wifi, ctx.strings.wifi, wifi_sub.as_str(), self.toggles[0].value),
             (1.0, Hit::Bluetooth, ctx.strings.bluetooth, bt_sub, self.toggles[1].value),
-        ] {
+        ];
+        for (row, disc, title, sub, on) in radios.into_iter().take(if st.compact { 0 } else { 2 }) {
             let m = self.cell(0.0, row, 2.0, 1.0);
             let d = rect(disc);
             let (cx, cy) = (d.0 + d.2 / 2.0, d.1 + d.3 / 2.0);
@@ -639,7 +657,9 @@ impl ControlCenter {
             }
         }
 
-        self.now_playing(pm, ctx, &rect, &lit);
+        if !st.compact {
+            self.now_playing(pm, ctx, &rect, &lit);
+        }
 
         // Do Not Disturb: a disc with the moon, a title that may wrap, its state.
         {
@@ -678,7 +698,8 @@ impl ControlCenter {
 
         // Appearance, screen capture, calculator, lock. Dark Mode on is a
         // white circle over its module.
-        for h in [Hit::Dark, Hit::Shot, Hit::Calc, Hit::Lock] {
+        let squares: &[Hit] = if st.compact { &[Hit::Dark, Hit::Shot, Hit::Calc] } else { &[Hit::Dark, Hit::Shot, Hit::Calc, Hit::Lock] };
+        for &h in squares {
             let r = rect(h);
             let on = if h == Hit::Dark { self.toggles[2].value } else { 0.0 };
             let (cx, cy) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);

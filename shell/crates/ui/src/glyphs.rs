@@ -155,48 +155,29 @@ fn capsule(x: f32, y: f32, w: f32, h: f32) -> Option<tiny_skia::Path> {
     pb.finish()
 }
 
-/// macRust's mark: a window being poured into the Dock. `dots`: the three
-/// window buttons, cut out where there are pixels for them.
+/// ShizukuOS's mark, a drop of water with a highlight. `dots` asks for the
+/// highlight, cut out where there are pixels for it.
 pub fn logo(pm: &mut Pixmap, x: f32, y: f32, s: f32, c: Color, dots: bool) {
-    const FLAT: f32 = 0.34; // the part of the window not yet drawn in
-    const FOOT: f32 = 0.90;
-    const NECK: (f32, f32) = (0.61, 0.76);
     let at = |u: f32, v: f32| (x + s * u, y + s * v);
-    let bend = |side: f32, neck: f32, v: f32| {
-        side + (neck - side) * (0.5 - 0.5 * (PI * ((v - FLAT) / (FOOT - FLAT)).clamp(0.0, 1.0)).cos())
-    };
-    let (l, r) = (0.05, 0.95);
-    let round = 0.105;
     let mut pb = PathBuilder::new();
-    arc(&mut pb, x + s * (l + round), y + s * round, s * round, PI, PI + FRAC_PI_2, true);
-    arc(&mut pb, x + s * (r - round), y + s * round, s * round, -FRAC_PI_2, 0.0, false);
-    const STEPS: usize = 40;
-    let rows = (0..=STEPS).map(|i| FLAT + (FOOT - FLAT) * i as f32 / STEPS as f32);
-    for v in rows.clone() {
-        let (px, py) = at(bend(r, NECK.1, v), v);
-        pb.line_to(px, py);
-    }
-    for v in rows.rev() {
-        let (px, py) = at(bend(l, NECK.0, v), v);
-        pb.line_to(px, py);
-    }
+    let (tx, ty) = at(0.5, 0.02);
+    pb.move_to(tx, ty);
+    let curve = |pb: &mut PathBuilder, a: (f32, f32), b: (f32, f32), p: (f32, f32)| {
+        pb.cubic_to(a.0, a.1, b.0, b.1, p.0, p.1);
+    };
+    curve(&mut pb, at(0.64, 0.22), at(0.86, 0.42), at(0.86, 0.63));
+    curve(&mut pb, at(0.86, 0.84), at(0.70, 0.98), at(0.50, 0.98));
+    curve(&mut pb, at(0.30, 0.98), at(0.14, 0.84), at(0.14, 0.63));
+    curve(&mut pb, at(0.14, 0.42), at(0.36, 0.22), at(0.5, 0.02));
     pb.close();
     if dots {
-        for i in 0..3 {
-            let (px, py) = at(0.17 + 0.115 * i as f32, 0.125);
-            pb.push_circle(px, py, s * 0.036);
-        }
+        let (px, py) = at(0.34, 0.66);
+        pb.push_circle(px, py, s * 0.085);
     }
-    let fill = |pm: &mut Pixmap, p: &tiny_skia::Path, c: Color| {
+    if let Some(p) = pb.finish() {
         let mut paint = gfx::paint(c);
         paint.anti_alias = true;
-        pm.fill_path(p, &paint, FillRule::EvenOdd, Transform::identity(), None);
-    };
-    if let Some(p) = pb.finish() {
-        fill(pm, &p, c);
-    }
-    if let Some(p) = capsule(x, y + s * 0.88, s, s * 0.12) {
-        fill(pm, &p, c);
+        pm.fill_path(&p, &paint, FillRule::EvenOdd, Transform::identity(), None);
     }
 }
 

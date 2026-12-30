@@ -1,25 +1,25 @@
-//! A layered top-level window that shows a premultiplied pixmap with per-pixel
-//! alpha. Fully transparent pixels let clicks through to what is underneath.
+//! A layered top-level window that shows a premultiplied pixmap with
+//! per-pixel alpha. Fully transparent pixels let clicks through.
 
 use macrust_ui::WinRect;
 use macrust_ui::tiny_skia::Pixmap;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, SIZE};
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, HBITMAP, HDC, HGDIOBJ, SelectObject,
-};
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, HWND_TOPMOST, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WINDOW_EX_STYLE, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    DIB_RGB_COLORS, DeleteObject, HBITMAP, HDC, HGDIOBJ, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::core::PCWSTR;
+use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, HWND_TOPMOST, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WINDOW_EX_STYLE, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+use windows::core::{HSTRING, PCWSTR, w};
 
-use super::util::wide;
-
-pub const CLASS: &str = "macRustSurface";
+pub const CLASS: PCWSTR = w!("ShzShellSurface");
+/// user32 finds the work area's edges by these class names.
+pub const MENUBAR_CLASS: PCWSTR = w!("ShizukuMenuBar");
+pub const DOCK_CLASS: PCWSTR = w!("Shell_TrayWnd");
 
 pub struct Surface {
     pub hwnd: HWND,
@@ -33,19 +33,19 @@ pub struct Surface {
     tracking: bool,
     pub dirty: bool,
     pub rect: WinRect,
-    /// Where the pixels in the DIB were last presented.
-    presented: Option<(i32, i32)>,
 }
 
 impl Surface {
-    pub fn new(extra: WINDOW_EX_STYLE, title: &str) -> Self {
-        let class = wide(CLASS);
-        let title = wide(title);
+    pub fn new(class: PCWSTR, title: &str, extra: WINDOW_EX_STYLE, topmost: bool) -> Self {
+        let mut ex = extra | WS_EX_LAYERED | WS_EX_TOOLWINDOW;
+        if topmost {
+            ex |= WS_EX_TOPMOST;
+        }
         let hwnd = unsafe {
             CreateWindowExW(
-                extra | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                PCWSTR(class.as_ptr()),
-                PCWSTR(title.as_ptr()),
+                ex,
+                class,
+                &HSTRING::from(title),
                 WS_POPUP,
                 0,
                 0,
@@ -56,10 +56,11 @@ impl Surface {
                 GetModuleHandleW(PCWSTR::null()).ok().map(Into::into),
                 None,
             )
-            .expect("create layered window")
-        };
-        // Our glass samples the screen; it must not sample itself.
-        super::capture::exclude_from_capture(hwnd);
+        }
+        .unwrap_or_default();
+        if hwnd.is_invalid() {
+            super::sys::log(format!("window \"{title}\" was not created"));
+        }
         let dc = unsafe { CreateCompatibleDC(None) };
         Self {
             hwnd,
@@ -73,92 +74,76 @@ impl Surface {
             tracking: false,
             dirty: true,
             rect: WinRect::default(),
-            presented: None,
         }
     }
 
-    /// Sizes the pixmap (and the DIB behind it) for the next frame.
+    /// Sizes the pixmap (and the DIB behind it) for the next frame and clears it.
     pub fn prepare(&mut self, r: WinRect) {
         self.rect = r;
         let (w, h) = (r.w.max(1), r.h.max(1));
         if self.size == (w, h) {
+            self.pm.data_mut().fill(0);
             return;
         }
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         unsafe {
             if !self.bmp.is_invalid() {
                 SelectObject(self.dc, self.old);
                 let _ = DeleteObject(self.bmp.into());
+                self.bits = std::ptr::null_mut();
             }
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w,
-                    biHeight: -h,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
             let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-            self.bmp = CreateDIBSection(Some(self.dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).expect("DIB section");
-            self.old = SelectObject(self.dc, self.bmp.into());
-            self.bits = bits as *mut u32;
+            match CreateDIBSection(Some(self.dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+                Ok(bmp) => {
+                    self.bmp = bmp;
+                    self.old = SelectObject(self.dc, bmp.into());
+                    self.bits = bits as *mut u32;
+                }
+                Err(e) => {
+                    self.bmp = HBITMAP::default();
+                    super::sys::log(format!("no {w}x{h} bitmap: {e}"));
+                }
+            }
         }
         self.size = (w, h);
-        self.presented = None;
         self.pm = Pixmap::new(w as u32, h as u32).expect("surface pixmap");
     }
 
     /// Copies the pixmap to the window and moves it to `self.rect`.
     pub fn present(&mut self) {
         let (w, h) = self.size;
+        self.dirty = false;
         if self.bits.is_null() {
             return;
         }
+        // SAFETY: the DIB section holds exactly w * h 32-bit pixels.
         let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, (w * h) as usize) };
-        let mut changed = false;
         for (d, s) in dst.iter_mut().zip(self.pm.data().chunks_exact(4)) {
             // Premultiplied RGBA -> premultiplied BGRA.
-            let v = u32::from_le_bytes([s[2], s[1], s[0], s[3]]);
-            changed |= *d != v;
-            *d = v;
-        }
-        // The same picture in the same place: nothing for DWM to recompose.
-        let at = (self.rect.x, self.rect.y);
-        if !changed && self.shown && self.presented == Some(at) {
-            self.dirty = false;
-            return;
+            *d = u32::from_le_bytes([s[2], s[1], s[0], s[3]]);
         }
         let pt = POINT { x: self.rect.x, y: self.rect.y };
         let size = SIZE { cx: w, cy: h };
         let src = POINT::default();
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
         unsafe {
-            let sent = UpdateLayeredWindow(
-                self.hwnd,
-                None,
-                Some(&pt),
-                Some(&size),
-                Some(self.dc),
-                Some(&src),
-                COLORREF(0),
-                Some(&blend),
-                ULW_ALPHA,
-            );
-            self.presented = sent.is_ok().then_some(at);
+            let _ = UpdateLayeredWindow(self.hwnd, None, Some(&pt), Some(&size), Some(self.dc), Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA);
             if !self.shown {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                 self.shown = true;
             }
         }
-        self.dirty = false;
     }
 
     pub fn raise(&self) {
@@ -176,38 +161,19 @@ impl Surface {
         }
     }
 
-    /// Asks for WM_MOUSELEAVE; returns true if the cursor just entered.
-    pub fn track_leave(&mut self) -> bool {
+    /// Asks for WM_MOUSELEAVE once per entry.
+    pub fn track_leave(&mut self) {
         if self.tracking {
-            return false;
+            return;
         }
-        let mut t = TRACKMOUSEEVENT {
-            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-            dwFlags: TME_LEAVE,
-            hwndTrack: self.hwnd,
-            dwHoverTime: 0,
-        };
+        let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
         unsafe {
             let _ = TrackMouseEvent(&mut t);
         }
         self.tracking = true;
-        true
     }
 
     pub fn left(&mut self) {
         self.tracking = false;
-    }
-}
-
-impl Drop for Surface {
-    fn drop(&mut self) {
-        unsafe {
-            if !self.bmp.is_invalid() {
-                SelectObject(self.dc, self.old);
-                let _ = DeleteObject(self.bmp.into());
-            }
-            let _ = DeleteDC(self.dc);
-            let _ = DestroyWindow(self.hwnd);
-        }
     }
 }

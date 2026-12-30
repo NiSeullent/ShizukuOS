@@ -365,7 +365,7 @@ fn panels(sc: &Scene, out: &str, name: &str) {
     bar.draw(&mut bpm, &sc.ctx);
     blit(&mut screen, &bpm, br);
 
-    let state = ControlState {
+    let state = ControlState { compact: false,
         wifi: Some((true, Some("Keenetic-5G".into()))),
         bluetooth: Some(false),
         volume: Some(0.62),
@@ -1348,23 +1348,23 @@ fn cc_scene(out: &str, name: &str, kind: &str, s: f32, strings: &'static Strings
 
 fn control_scenes(out: &str) {
     let art = Some(fake_icon(rgba(40, 140, 250, 1.0), rgba(10, 70, 200, 1.0), 0));
-    let base = ControlState { wifi: Some((true, None)), bluetooth: Some(true), volume: Some(0.25), brightness: Some(0.4), dark: true, ..Default::default() };
+    let base = ControlState { compact: false, wifi: Some((true, None)), bluetooth: Some(true), volume: Some(0.25), brightness: Some(0.4), dark: true, ..Default::default() };
     let playing = NowPlayingView { title: "macOS 26 Tahoe is".into(), artist: "zollotech".into(), playing: true, art };
-    cc_scene(out, "dark-bb", "bb", 2.0, &Strings::EN, ControlState { playing: Some(playing), ..base.clone() });
+    cc_scene(out, "dark-bb", "bb", 2.0, &Strings::EN, ControlState { compact: false, playing: Some(playing), ..base.clone() });
     cc_scene(
         out,
         "light-blue",
         "blue",
         2.0,
         &Strings::EN,
-        ControlState { wifi: Some((true, Some("Tita".into()))), volume: Some(0.55), dark: false, ..base.clone() },
+        ControlState { compact: false, wifi: Some((true, Some("Tita".into()))), volume: Some(0.55), dark: false, ..base.clone() },
     );
     // The owner's PC: black desktop, Wi-Fi off, no brightness control, nothing playing.
-    let owner = ControlState { wifi: Some((false, None)), bluetooth: Some(true), volume: Some(1.0), brightness: None, dark: true, ..Default::default() };
+    let owner = ControlState { compact: false, wifi: Some((false, None)), bluetooth: Some(true), volume: Some(1.0), brightness: None, dark: true, ..Default::default() };
     cc_scene(out, "black-ru", "black", 2.0, &Strings::RU, owner.clone());
     cc_scene(out, "black-ru-1x", "black", 1.0, &Strings::RU, owner);
     // Do Not Disturb on: ours, and Windows' own.
-    let quiet = ControlState { focus: true, ..base.clone() };
-    cc_scene(out, "focus-ru-1x", "blue", 1.0, &Strings::RU, ControlState { dark: false, ..quiet.clone() });
-    cc_scene(out, "focus-en", "bb", 2.0, &Strings::EN, ControlState { focus_windows: true, ..quiet });
+    let quiet = ControlState { compact: false, focus: true, ..base.clone() };
+    cc_scene(out, "focus-ru-1x", "blue", 1.0, &Strings::RU, ControlState { compact: false, dark: false, ..quiet.clone() });
+    cc_scene(out, "focus-en", "bb", 2.0, &Strings::EN, ControlState { compact: false, focus_windows: true, ..quiet });
 }

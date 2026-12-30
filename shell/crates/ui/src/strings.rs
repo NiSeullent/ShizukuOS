@@ -1,4 +1,4 @@
-//! UI copy in Russian and English.
+//! UI copy in Korean, Russian and English.
 
 pub struct Strings {
     pub about: &'static str,
@@ -355,15 +355,141 @@ impl Strings {
         week_start: 0,
     };
 
+    pub const KO: Strings = Strings {
+        about: "이 컴퓨터에 관하여",
+        settings: "설정…",
+        windows_settings: "시스템 정보…",
+        store: "앱 모두 보기…",
+        force_quit: "작업 관리자…",
+        sleep: "잠자기",
+        restart: "다시 시작…",
+        restart_now: "지금 다시 시작",
+        shut_down: "시스템 종료…",
+        shut_down_now: "지금 종료",
+        lock: "화면 잠금",
+        log_out: "로그아웃…",
+        log_out_now: "지금 로그아웃",
+        cancel: "취소",
+        hide: "가리기",
+        hide_others: "기타 가리기",
+        show_all: "모두 보기",
+        quit: "종료",
+        window: "윈도우",
+        minimize: "최소화",
+        zoom: "확대/축소",
+        move_resize: "이동 및 크기 조절",
+        halves: "절반",
+        quarters: "4분할",
+        tile_left: "왼쪽",
+        tile_right: "오른쪽",
+        tile_top: "위쪽",
+        tile_bottom: "아래쪽",
+        tile_top_left: "왼쪽 위",
+        tile_top_right: "오른쪽 위",
+        tile_bottom_left: "왼쪽 아래",
+        tile_bottom_right: "오른쪽 아래",
+        center: "가운데로",
+        bring_all: "모두 앞으로 가져오기",
+        app_windows: "앱 윈도우",
+        desktop: "바탕화면 보기",
+        open: "열기",
+        keep_in_dock: "Dock에 고정",
+        remove_from_dock: "Dock에서 제거",
+        show_in_folder: "폴더에서 보기",
+        new_window: "새 윈도우",
+        trash: "휴지통",
+        empty_trash: "휴지통 비우기",
+        downloads: "다운로드",
+        remove: "제거",
+        close_window: "닫기",
+        hiding_on: "Dock 자동 숨기기 켜기",
+        hiding_off: "Dock 자동 숨기기 끄기",
+        magnification_on: "확대 효과 켜기",
+        magnification_off: "확대 효과 끄기",
+        open_in_finder: "파일에서 열기",
+        search_placeholder: "검색",
+        apps: "앱",
+        apps_placeholder: "앱 검색",
+        apps_recent: "최근 사용",
+        apps_loading: "앱을 불러오는 중…",
+        apps_grid: "격자",
+        apps_list: "목록",
+        show_in_finder: "파일에서 보기",
+        kind_app: "앱",
+        kind_setting: "설정",
+        kind_folder: "폴더",
+        kind_file: "문서",
+        kind_calc: "계산기",
+        kind_web: "웹",
+        web_search: "웹에서 검색",
+        copied: "복사됨",
+        no_results: "결과 없음",
+        quit_shell: "데스크톱 다시 시작",
+        report: "진단 보고서",
+        check_updates: "업데이트 확인…",
+        checking_updates: "업데이트 확인 중…",
+        downloading_update: "업데이트 받는 중",
+        up_to_date: "최신 상태입니다",
+        update_failed: "업데이트 확인 실패",
+        install_update: "업데이트 설치",
+        calc_hint: "Enter를 눌러 결과 복사",
+        days: ["일", "월", "화", "수", "목", "금", "토"],
+        months: ["1월", "2월", "3월", "4월", "5월", "6월", "7월", "8월", "9월", "10월", "11월", "12월"],
+        wifi: "Wi‑Fi",
+        wifi_known_one: "알려진 네트워크",
+        wifi_known: "알려진 네트워크",
+        wifi_other_networks: "기타 네트워크",
+        wifi_hidden: "기타…",
+        wifi_settings: "네트워크 설정…",
+        wifi_searching: "네트워크 검색 중…",
+        wifi_none: "네트워크 없음",
+        wifi_no_adapter: "Wi‑Fi 어댑터 없음",
+        wifi_unavailable: "Wi‑Fi를 사용할 수 없음",
+        wifi_needs_location: "네트워크 목록이 숨겨져 있음",
+        wifi_allow_location: "위치 접근 허용…",
+        bluetooth: "Bluetooth",
+        on: "켬",
+        off: "끔",
+        not_connected: "연결 안 됨",
+        not_playing: "재생 중 아님",
+        dark_mode: "다크 모드",
+        screenshot: "스크린샷",
+        display: "디스플레이",
+        sound: "사운드",
+        control_settings: "설정…",
+        no_notifications: "알림 없음",
+        do_not_disturb: "방해금지 모드",
+        clear_all: "지우기",
+        show_less: "간략히 보기",
+        now: "지금",
+        min_ago: "분 전",
+        days_full: ["일요일", "월요일", "화요일", "수요일", "목요일", "금요일", "토요일"],
+        months_full: ["1월", "2월", "3월", "4월", "5월", "6월", "7월", "8월", "9월", "10월", "11월", "12월"],
+        week_letters: ["일", "월", "화", "수", "목", "금", "토"],
+        week_start: 0,
+    };
+
     /// Age of a notification: «сейчас», «5 мин назад», «3 ч назад», «2 дн. назад».
     pub fn ago(&self, minutes: u64) -> String {
         let ru = self.is_ru();
+        if self.is_ko() {
+            return match minutes {
+                0 => self.now.to_string(),
+                m if m < 60 => format!("{m}분 전"),
+                m if m < 24 * 60 => format!("{}시간 전", m / 60),
+                m => format!("{}일 전", m / (24 * 60)),
+            };
+        }
         match minutes {
             0 => self.now.to_string(),
             m if m < 60 => format!("{m} {}", self.min_ago),
             m if m < 24 * 60 => format!("{} {}", m / 60, if ru { "ч назад" } else { "h ago" }),
             m => format!("{} {}", m / (24 * 60), if ru { "дн. назад" } else { "d ago" }),
         }
+    }
+
+    pub fn is_ko(&self) -> bool {
+        self.days[0] == "일"
     }
 
     pub fn is_ru(&self) -> bool {
@@ -379,6 +505,8 @@ impl Strings {
     pub fn with_app(&self, label: &str, app: &str) -> String {
         if app.is_empty() {
             label.to_string()
+        } else if self.is_ko() {
+            format!("{app} {label}")
         } else if self.is_ru() {
             format!("{label} «{app}»")
         } else {
@@ -392,7 +520,9 @@ impl Strings {
     pub fn clock(&self, weekday: usize, day: u32, month: usize, hour: u32, minute: u32) -> String {
         let wd = self.days[weekday % 7];
         let mo = self.months[month.min(11)];
-        if !self.is_ru() {
+        if self.is_ko() {
+            format!("{mo} {day}일 ({wd})  {hour:02}:{minute:02}")
+        } else if !self.is_ru() {
             format!("{wd} {mo} {day}  {hour:02}:{minute:02}")
         } else {
             format!("{wd}, {day} {mo}  {hour:02}:{minute:02}")
@@ -644,5 +774,6 @@ mod tests {
     fn clock_matches_tahoe() {
         assert_eq!(Strings::RU.clock(6, 21, 10, 14, 36), "Сб, 21 нояб.  14:36");
         assert_eq!(Strings::EN.clock(6, 21, 10, 14, 36), "Sat Nov 21  14:36");
+        assert_eq!(Strings::KO.clock(3, 30, 11, 9, 5), "12월 30일 (수)  09:05");
     }
 }
