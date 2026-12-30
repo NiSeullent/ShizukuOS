@@ -1517,7 +1517,12 @@ impl Browser {
         self.select_when_seen = None;
         self.menu_target = None;
         self.dirty = true;
-        match self.hit(x, y, text) {
+        let hit = self.hit(x, y, text);
+        // Keys that follow the menu (Delete, F2, Space) are for the files.
+        if !matches!(hit, Hit::Search | Hit::SearchClear) {
+            self.search_focus = false;
+        }
+        match hit {
             Hit::Item(pos) => {
                 if !self.list.is_selected(pos) {
                     self.list.select_only(pos);
@@ -2235,6 +2240,19 @@ mod tests {
             let acts = b.mouse_down(x, y2, Mods::default(), true, m);
             assert_eq!(acts.len(), 1);
             assert!(matches!(&acts[0], Action::OpenFiles(p) if p.len() == 4));
+        })
+    }
+
+    #[test]
+    fn right_click_takes_focus_from_search() {
+        with_text(|m| {
+            let mut b = browser();
+            let _ = b.set_view(View::List);
+            b.search_focus = true;
+            let f = b.frame();
+            let y = f.content.y + layout::row_y(3, 1.0) + 5.0;
+            b.right_click(f.content.x + 300.0, y, m);
+            assert!(!b.search_focus);
         })
     }
 
