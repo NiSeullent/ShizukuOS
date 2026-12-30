@@ -37,6 +37,7 @@ int ShzIconForWindow(HWND hwnd)
         { L"ShzClock", SHZ_ICON_CLOCK }, { L"ShzCharMap", SHZ_ICON_CHARMAP }, { L"ShzTaskMgr", SHZ_ICON_TASKS },
         { L"ShzSysInfo", SHZ_ICON_INFO }, { L"ShzSnake", SHZ_ICON_SNAKE }, { L"ShzReversi", SHZ_ICON_REVERSI },
         { L"ShzSudoku", SHZ_ICON_SUDOKU }, { L"SapphireWindow", SHZ_ICON_IMAGE }, { L"SHZ_MINES", SHZ_ICON_GAME },
+        { L"ShzMediaCenter", SHZ_ICON_MEDIACENTER },
     };
     WCHAR name[96];
     unsigned i;
