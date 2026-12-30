@@ -488,10 +488,14 @@ impl ControlCenter {
         let dark = ctx.theme.dark;
         let Some(path) = rrect(r.0, r.1, r.2, r.3, radius) else { return };
         if ctx.pane(r.0, r.1, r.2, r.3, radius.min(r.2 / 2.0).min(r.3 / 2.0), crate::Material::Regular) {
-            // A wash keeps the module's ink readable and shows a press.
-            let wash = if dark { 0.18 } else { 0.22 };
-            let (ink, a) = if pressed { (0, 0.16) } else if dark { (0, wash) } else { (90, wash) };
-            gfx::fill(pm, &path, rgba(ink, ink, ink, a));
+            // The module's labels are white: a darkening wash keeps them
+            // readable over a white window, and deepens to show a press.
+            let a = match (pressed, dark) {
+                (true, _) => 0.44,
+                (false, true) => 0.24,
+                (false, false) => 0.30,
+            };
+            gfx::fill(pm, &path, rgba(20, 24, 36, a));
             return;
         }
         match self.material.borrow().as_ref() {
