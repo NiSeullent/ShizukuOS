@@ -1,5 +1,8 @@
 {
+  "libs": ["user32"],
   "sources": [
+    "mci.c",
+    "mci_media.c",
     "playsnd.c",
     "wavefile.c",
     "wavout.c",
