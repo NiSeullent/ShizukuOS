@@ -487,6 +487,13 @@ impl ControlCenter {
     fn module(&self, pm: &mut Pixmap, ctx: &Ctx, r: R, radius: f32, pressed: bool) {
         let dark = ctx.theme.dark;
         let Some(path) = rrect(r.0, r.1, r.2, r.3, radius) else { return };
+        if ctx.pane(r.0, r.1, r.2, r.3, radius.min(r.2 / 2.0).min(r.3 / 2.0), crate::Material::Regular) {
+            // A wash keeps the module's ink readable and shows a press.
+            let wash = if dark { 0.18 } else { 0.22 };
+            let (ink, a) = if pressed { (0, 0.16) } else if dark { (0, wash) } else { (90, wash) };
+            gfx::fill(pm, &path, rgba(ink, ink, ink, a));
+            return;
+        }
         match self.material.borrow().as_ref() {
             Some((_, m)) => gfx::fill_from(pm, &path, m),
             None => gfx::fill(pm, &path, if dark { rgba(52, 52, 56, 1.0) } else { rgba(120, 122, 130, 1.0) }),
@@ -535,7 +542,11 @@ impl ControlCenter {
         let tw = ctx.text.measure(ctx.strings.control_settings, fs, Weight::Medium);
         self.pill_w.set((tw + 21.0 * self.scale).round());
         let (glass_a, content_a) = self.reveal();
-        self.draw_halo(pm);
+        if ctx.compositor {
+            pm.data_mut().fill(0);
+        } else {
+            self.draw_halo(pm);
+        }
         self.draw_glass(pm, ctx);
         crate::panel::fade_all(pm, glass_a);
         if content_a >= 0.999 {

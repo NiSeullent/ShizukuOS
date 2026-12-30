@@ -288,6 +288,8 @@ impl Shell {
 
     pub fn start(&mut self) {
         sys::set_appearance(self.settings.dark);
+        self.ctx.compositor = sys::glass_available();
+        sys::log(format!("glass={}", u8::from(self.ctx.compositor)));
         shz_apps::sound::restore();
         let registered = self.desktop.show();
         self.load_wallpaper();
@@ -865,6 +867,7 @@ impl Shell {
         if look {
             self.ctx.theme.dark = self.settings.dark;
             sys::set_appearance(self.settings.dark);
+            self.ctx.compositor = sys::glass_available();
             self.load_wallpaper();
         }
         if autohide {
@@ -1518,22 +1521,26 @@ impl Shell {
         if !self.fullscreen && self.bar_s.dirty {
             self.bar_s.prepare(self.bar.window_rect());
             self.bar.draw(&mut self.bar_s.pm, &self.ctx);
+            self.bar_s.glass(self.ctx.take_panes());
             self.bar_s.present();
         }
         if !self.fullscreen && self.dock_s.dirty {
             self.dock_s.prepare(self.dock.window_rect());
             self.dock.draw(&mut self.dock_s.pm, &self.ctx);
+            self.dock_s.glass(self.ctx.take_panes());
             self.dock_s.present();
         }
         if self.spot_s.dirty && self.spot.shown() {
             self.spot_s.prepare(self.spot.window_rect());
             self.spot.draw(&mut self.spot_s.pm, &self.ctx);
+            self.spot_s.glass(self.ctx.take_panes());
             self.spot_s.present();
         }
         if self.apps_s.dirty && self.apps.shown() {
             self.apps_s.prepare(self.apps.window_rect());
             let (list, icons) = (&self.apps_list, &self.icons);
             self.apps.draw(&mut self.apps_s.pm, &self.ctx, &|i| list.get(i).and_then(|p| icons.get(p.id).or_else(|| icons.get("app"))));
+            self.apps_s.glass(self.ctx.take_panes());
             self.apps_s.present();
         }
         if self.menu_s.dirty
@@ -1542,6 +1549,7 @@ impl Shell {
             let r = self.menu_s.rect;
             self.menu_s.prepare(r);
             m.draw(&mut self.menu_s.pm, &self.ctx);
+            self.menu_s.glass(self.ctx.take_panes());
             self.menu_s.present();
         }
         if self.control_s.dirty
@@ -1549,12 +1557,14 @@ impl Shell {
         {
             self.control_s.prepare(c.window_rect(self.screen.0, self.bar.height_px()));
             c.draw(&mut self.control_s.pm, &self.ctx);
+            self.control_s.glass(self.ctx.take_panes());
             self.control_s.present();
         }
         if self.center_s.dirty && self.center.is_some() {
             let c = self.center.take().expect("checked");
             self.place_center(&c);
             c.draw(&mut self.center_s.pm, &self.ctx);
+            self.center_s.glass(self.ctx.take_panes());
             self.center_s.present();
             self.center = Some(c);
         }
@@ -1564,6 +1574,7 @@ impl Shell {
             let r = self.banner_s.rect;
             self.banner_s.prepare(r);
             b.draw(&mut self.banner_s.pm, &self.ctx);
+            self.banner_s.glass(self.ctx.take_panes());
             self.banner_s.present();
         }
         if self.switcher_s.dirty
@@ -1572,6 +1583,7 @@ impl Shell {
             let r = self.switcher_s.rect;
             self.switcher_s.prepare(r);
             s.draw(&mut self.switcher_s.pm, &self.ctx);
+            self.switcher_s.glass(self.ctx.take_panes());
             self.switcher_s.present();
         }
         self.overview.render(&self.ctx, self.scale);

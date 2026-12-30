@@ -459,6 +459,7 @@ impl MenuBar {
         // As in macOS 26 the bar has no material at all; alpha 1 only keeps
         // the whole strip clickable.
         gfx::put_rect(pm, 0.0, 0.0, w, h, [0, 0, 0, 1]);
+        ctx.pane(0.0, 0.0, w, h, 0.0, crate::Material::MenuBar);
         let fg = if self.dark_text { rgba(0, 0, 0, 0.86) } else { rgba(255, 255, 255, 0.96) };
         // A white wash over the wallpaper, as the measured capsule (25,125,175) -> (117,200,243).
         let lit_bg = if self.dark_text { rgba(0, 0, 0, 0.11) } else { rgba(255, 255, 255, 0.4) };

@@ -138,8 +138,12 @@ impl Switcher {
         let (s, dark) = (self.s, ctx.theme.dark);
         let (o, (w, h)) = (self.origin(), self.body_size());
         let shape = Shape { x: o, y: o, w, h, r: RADIUS * s };
-        ctx.shadow(shape.r, 16.0 * s).draw(pm, o, o + 10.0 * s, w, h, gfx::fade(ctx.theme.shadow(), 0.8));
+        let composed = ctx.pane(o, o, w, h, shape.r, crate::Material::Regular);
+        if !composed {
+            ctx.shadow(shape.r, 16.0 * s).draw(pm, o, o + 10.0 * s, w, h, gfx::fade(ctx.theme.shadow(), 0.8));
+        }
         match &self.backdrop {
+            _ if composed => {}
             Some(b) => {
                 // More tint than a Control Center module: the name must read over any window.
                 let tint = if dark { rgba(28, 28, 32, 0.62) } else { rgba(246, 246, 248, 0.58) };
@@ -151,9 +155,11 @@ impl Switcher {
                 }
             }
         }
-        glass::lit_rim(pm, shape, Rim::module(dark), s);
-        let ring = if dark { rgba(0, 0, 0, 0.45) } else { rgba(0, 0, 0, 0.12) };
-        glass::hairline(pm, shape, -1.0, 0.0, ring, ring);
+        if !composed {
+            glass::lit_rim(pm, shape, Rim::module(dark), s);
+            let ring = if dark { rgba(0, 0, 0, 0.45) } else { rgba(0, 0, 0, 0.12) };
+            glass::hairline(pm, shape, -1.0, 0.0, ring, ring);
+        }
 
         for (i, item) in self.items.iter().enumerate() {
             let x = o + (PAD + i as f32 * CELL) * s;
