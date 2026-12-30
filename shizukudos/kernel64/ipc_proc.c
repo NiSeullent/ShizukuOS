@@ -88,19 +88,18 @@ static uint32_t handle_flags_of(process_t *p, uint64_t h)
 /* Inserts `o` at a given handle value (inheritance keeps handle values). The caller keeps its own reference. */
 static int32_t handle_insert_at(process_t *p, uint64_t value, kobject_t *o, uint32_t access, uint32_t flags)
 {
-    uint64_t f;
     handle_entry_t *e;
     if (!value || (value & 3) || value > (uint64_t)p->handle_cap * 4ull) return STATUS_INVALID_HANDLE;
-    f = irq_save();
+    const ob_guard_t g = ob_lock();
     e = &p->handles[value / 4 - 1];
-    if (e->obj) { irq_restore(f); return STATUS_OBJECT_NAME_COLLISION; }
+    if (e->obj) { ob_unlock(g); return STATUS_OBJECT_NAME_COLLISION; }
     e->obj = o;
     e->access = access;
     e->inherit = flags;
-    ++o->refs;
+    ob_ref(o);
     ++p->handle_count;
     ipc_handle_opened(o);                               /* inherited table entry and ioctx count have one publication */
-    irq_restore(f);
+    ob_unlock(g);
     return STATUS_SUCCESS;
 }
 
@@ -231,16 +230,10 @@ int32_t job_inherit(process_t *parent, process_t *child)
     return job_assign(j->obj, child);
 }
 
-static int32_t named_open_or_collide(process_t *p, uint32_t type, const char *name, uint32_t oattrs, uint64_t access,
-                                     uint64_t ph, int *done)
+/* A create found `ex` under the name (referenced; consumed here). */
+static int32_t open_or_collide(process_t *p, kobject_t *ex, uint32_t type, uint32_t oattrs, uint64_t access, uint64_t ph)
 {
-    const uint64_t f = irq_save();
-    kobject_t *ex = ob_find_named(type, name);
     int32_t st;
-    if (ex) ob_ref(ex);
-    irq_restore(f);
-    *done = ex != 0;
-    if (!ex) return 0;
     if (ex->type != type) { ob_deref(ex); return STATUS_OBJECT_TYPE_MISMATCH; }
     if (!(oattrs & 0x80u)) { ob_deref(ex); return STATUS_OBJECT_NAME_COLLISION; }       /* OBJ_OPENIF */
     st = ipc_give_handle(p, ex, (uint32_t)access, (oattrs & OBJ_INHERIT_ATTR) != 0, ph, 0);
@@ -253,19 +246,19 @@ static int32_t sys_create_job(process_t *p, uint64_t ph, uint64_t access, uint64
     uint32_t oattrs = 0;
     kobject_t *o;
     job_t *j;
-    int done = 0;
     int32_t st = ipc_name_from_oa(p, oa, name, sizeof name, &oattrs);
     if (st) return st;
-    if (name[0]) {
-        st = named_open_or_collide(p, OB_JOB, name, oattrs, access, ph, &done);
-        if (done) return st;
-    }
+    if (name[0] && (o = ob_open_named(name)) != 0) return open_or_collide(p, o, OB_JOB, oattrs, access, ph);
     j = kzalloc(sizeof *j);
-    o = j ? ob_create(OB_JOB, name) : 0;
+    o = j ? ob_create(OB_JOB, 0) : 0;
     if (!o) { kfree(j); return STATUS_INSUFFICIENT_RESOURCES; }
     j->obj = o;
     o->u.file.file = j;
     ++ipc_stat_jobs;
+    {
+        kobject_t *named = ob_publish(o, name);
+        if (named != o) { ob_deref(o); return open_or_collide(p, named, OB_JOB, oattrs, access, ph); }
+    }
     return ipc_give_handle(p, o, (uint32_t)access, (oattrs & OBJ_INHERIT_ATTR) != 0, ph, 0);
 }
 
@@ -524,12 +517,12 @@ static int32_t cup_prepare(process_t *child, void *vctx)
             kobject_t *o;
             uint32_t access, flags;
             const uint64_t value = (i + 1) * 4ull;
-            const uint64_t f = irq_save();
+            const ob_guard_t g = ob_lock();
             o = c->from->handles[i].obj;
             access = c->from->handles[i].access;
             flags = c->from->handles[i].inherit;
             if (o) ob_ref(o);
-            irq_restore(f);
+            ob_unlock(g);
             if (!o) continue;
             if (flags & HANDLE_FLAG_INHERIT_BIT) {
                 int listed = !(c->flags & CUP_HANDLE_LIST);
@@ -1205,9 +1198,9 @@ static int32_t create_with_inherit(process_t *p, struct regs *r, uint32_t num, u
         ipc_file_created(p, h, (uint32_t)stack_arg(p, r, num == SYS_NtOpenFile ? 6 : 9));
     if (copy_from_user(p, &a, a3, sizeof a) || !(a.attributes & OBJ_INHERIT_ATTR)) return st;
     {
-        const uint64_t f = irq_save();
+        const ob_guard_t g = ob_lock();
         if (p->handles[h / 4 - 1].obj) p->handles[h / 4 - 1].inherit |= HANDLE_FLAG_INHERIT_BIT;
-        irq_restore(f);
+        ob_unlock(g);
     }
     return st;
 }

@@ -80,16 +80,12 @@ void ipc_handle_opened(kobject_t *o)
     switch (o->type) {
     case OB_FILE: case OB_SOCKET: {
         ioctx_t *io = o->u.file.io;
-        const uint64_t f = irq_save();
-        if (io) ++io->handles;
-        irq_restore(f);
+        if (io) __atomic_add_fetch(&io->handles, 1, __ATOMIC_ACQ_REL);
         break;
     }
     case OB_NPIPE: case OB_IOCP: case OB_JOB: {
         uint32_t *count = o->u.file.file;               /* each private struct starts with its handle count */
-        const uint64_t f = irq_save();
-        if (count) ++*count;
-        irq_restore(f);
+        if (count) __atomic_add_fetch(count, 1, __ATOMIC_ACQ_REL);
         break;
     }
     default: break;
@@ -100,13 +96,13 @@ int32_t ipc_give_handle(process_t *p, kobject_t *o, uint32_t access, int inherit
 {
     uint32_t h;
     uint64_t v;
-    const uint64_t f = irq_save();
-    int32_t st = handle_insert(p, o, access, &h);
+    const ob_guard_t g = ob_lock();
+    int32_t st = handle_insert_locked(p, o, access, &h);
     if (!st) {
         ipc_handle_opened(o);                           /* publish handle and actual count atomically */
         if (inherit) p->handles[h / 4 - 1].inherit |= HANDLE_FLAG_INHERIT_BIT;
     }
-    irq_restore(f);
+    ob_unlock(g);
     if (st) { ob_deref(o); return st; }
     ob_deref(o);                                        /* the handle table now holds the object */
     v = h;
@@ -156,31 +152,34 @@ int32_t ipc_open_named(process_t *p, uint32_t type, uint64_t ph, uint64_t access
     char name[48];
     uint32_t oattrs = 0;
     kobject_t *o;
-    uint64_t f;
     int32_t st = ipc_name_from_oa(p, oa, name, sizeof name, &oattrs);
     if (st) return st;
     if (!name[0]) return STATUS_OBJECT_NAME_INVALID;
-    f = irq_save();
-    o = ob_find_named(type, name);
-    if (o) ob_ref(o);
-    irq_restore(f);
+    o = ob_open_named(name);
     if (!o) return STATUS_OBJECT_NAME_NOT_FOUND;
     if (o->type != type) { ob_deref(o); return STATUS_OBJECT_TYPE_MISMATCH; }
     return ipc_give_handle(p, o, (uint32_t)access, (oattrs & OBJ_INHERIT_ATTR) != 0, ph, 0);
 }
 
 /* ---------------------------------------------------------------- object / handle hooks (objects.c) */
+/* Drops one open handle from a count; nonzero when it was the last. A count that is already zero stays zero. */
+static int handle_count_drop(uint32_t *count)
+{
+    uint32_t n = __atomic_load_n(count, __ATOMIC_RELAXED);
+    while (n)
+        if (__atomic_compare_exchange_n(count, &n, n - 1, 1, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+            return n == 1;
+    return 0;
+}
+
 void ipc_handle_closed(process_t *p, kobject_t *o)
 {
     uint32_t *count;
-    uint64_t f;
     int last;
     (void)p;
     if (o->type == OB_FILE || o->type == OB_SOCKET) {     /* real handle count; pending IRP refs are separate */
         ioctx_t *io = o->u.file.io;
-        f = irq_save();
-        last = io && io->handles && --io->handles == 0;
-        irq_restore(f);
+        last = io && handle_count_drop(&io->handles);
         if (last) {
             if (o->type == OB_SOCKET) {
                 extern void net_socket_last_handle_closed(kobject_t *o);
@@ -192,9 +191,7 @@ void ipc_handle_closed(process_t *p, kobject_t *o)
     if (o->type != OB_NPIPE && o->type != OB_IOCP && o->type != OB_JOB) return;
     count = o->u.file.file;
     if (!count) return;
-    f = irq_save();
-    last = *count && --*count == 0;
-    irq_restore(f);
+    last = handle_count_drop(count);
     if (!last) return;
     if (o->type == OB_NPIPE) npfs_handle_closed(o);
     else if (o->type == OB_IOCP) iocp_handle_closed(o);
@@ -562,22 +559,22 @@ static int32_t sys_kernel_stats(process_t *p, uint64_t buf, uint64_t len)
 static int32_t handle_flags(process_t *p, uint64_t h, uint64_t buf, uint64_t len, uint64_t pret, int set)
 {
     uint8_t v[2];
-    uint64_t f;
+    ob_guard_t g;
     handle_entry_t *e;
     if (h == CURRENT_PROCESS_HANDLE || h == CURRENT_THREAD_HANDLE || (h & 3) || !h || h > (uint64_t)p->handle_cap * 4ull)
         return STATUS_INVALID_HANDLE;
     if (len < 2) return STATUS_INFO_LENGTH_MISMATCH;
     if (set && copy_from_user(p, v, buf, 2)) return STATUS_ACCESS_VIOLATION;
-    f = irq_save();
+    g = ob_lock();
     e = &p->handles[h / 4 - 1];
-    if (!e->obj) { irq_restore(f); return STATUS_INVALID_HANDLE; }
+    if (!e->obj) { ob_unlock(g); return STATUS_INVALID_HANDLE; }
     if (set) {
         e->inherit = (v[0] ? HANDLE_FLAG_INHERIT_BIT : 0) | (v[1] ? HANDLE_FLAG_PROTECT_BIT : 0);
     } else {
         v[0] = (e->inherit & HANDLE_FLAG_INHERIT_BIT) != 0;
         v[1] = (e->inherit & HANDLE_FLAG_PROTECT_BIT) != 0;
     }
-    irq_restore(f);
+    ob_unlock(g);
     if (!set) {
         const uint32_t n = 2;
         if (copy_to_user(p, buf, v, 2)) return STATUS_ACCESS_VIOLATION;

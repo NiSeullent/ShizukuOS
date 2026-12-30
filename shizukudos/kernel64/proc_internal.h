@@ -231,7 +231,13 @@ uint64_t ldr_ntdll_export(process_t *p, const char *sym);
 kobject_t *ob_create(uint32_t type, const char *name);
 void ob_ref(kobject_t *o);
 void ob_deref(kobject_t *o);
-kobject_t *ob_find_named(uint32_t type, const char *name);
+/* The object lock: named objects, handle tables, last references. A leaf lock, safe across CPUs, interrupts off. */
+typedef struct { uint64_t flags; uint32_t ticket; } ob_guard_t;
+ob_guard_t ob_lock(void);
+void ob_unlock(ob_guard_t g);
+kobject_t *ob_open_named(const char *name);             /* returns a referenced object, or 0 */
+kobject_t *ob_publish(kobject_t *o, const char *name);  /* names `o`; or returns the name's owner, referenced */
+int32_t handle_insert_locked(process_t *p, kobject_t *o, uint32_t access, uint32_t *h_out);   /* ob_lock held */
 int32_t handle_insert(process_t *p, kobject_t *o, uint32_t access, uint32_t *h_out);
 kobject_t *handle_lookup(process_t *p, uint64_t handle, uint32_t type);
 /* Looks the handle up and takes a reference on the object in one irq-atomic step (the caller ob_deref()s it). Reports
