@@ -23,6 +23,7 @@ static uint64_t next_saw_generation = 1;
 /* IPC hooks (kernel64/ipc_core.c; no-ops when it is not linked). */
 void __attribute__((weak)) ipc_thread_exit(thread_t *t) { (void)t; }               /* cancel its I/O, drop its APCs */
 void __attribute__((weak)) ipc_process_terminating(process_t *p) { (void)p; }      /* wake its blocked threads */
+void __attribute__((weak)) sched_user_report(void) {}                              /* sched.c */
 void __attribute__((weak)) ipc_process_teardown(process_t *p) { (void)p; }         /* IRPs, views, job accounting */
 void __attribute__((weak)) audio_process_teardown(process_t *p) { (void)p; }        /* stops an owned audio stream (audio.c) */
 void __attribute__((weak)) setup_native_process_teardown(process_t *p) { (void)p; } /* no native service when not linked */
@@ -306,6 +307,7 @@ void process_teardown(process_t *p)
     vm_free_space(old);
     ldr_release_modules(p);                     /* loader records (and lazily mapped image statistics) */
     p->teardown = 2;
+    sched_user_report();
     if (p->parent_pid)
         ob_deref(p->object);                    /* created by a user process: drop the creation reference (proc_wait does it
                                                    for processes the kernel itself started) */
