@@ -9,4 +9,5 @@ authors.workspace = true
 
 [dependencies]
 tiny-skia.workspace = true
-ab_glyph.workspace = true
+ttf-parser.workspace = true
+zeno.workspace = true
