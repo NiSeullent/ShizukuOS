@@ -927,6 +927,7 @@ static void win_set_title(gwin_t *w, const uint16_t *t, uint32_t n)
     if (w->title) kfree(w->title);
     w->title = nt;
     w->title_len = n;
+    fx_title_changed(w);
 }
 
 static gclass_t *class_find(uint32_t atom, uint32_t pid, uint64_t hinstance)
@@ -2056,6 +2057,7 @@ static int32_t sys_winop(process_t *cur, uint64_t arg)
     int32_t st = STATUS_SUCCESS;
     shz_rect_t *rg = 0;
     shz_glass_t glass[SHZ_GLASS_MAX];
+    uint8_t *art = 0;
     if (copy_from_user(cur, &o, arg, sizeof o)) return STATUS_ACCESS_VIOLATION;
     if (o.op == SHZ_WOP_SET_GLASS) {
         uint32_t i;
@@ -2078,6 +2080,12 @@ static int32_t sys_winop(process_t *cur, uint64_t arg)
         if (!rg) return STATUS_NO_MEMORY;
         if (copy_from_user(cur, rg, o.bits, o.count * sizeof *rg)) { kfree(rg); return STATUS_ACCESS_VIOLATION; }
     }
+    if (o.op == SHZ_WOP_SET_TITLE_ART && o.w) {
+        if (o.w < 0 || o.w > SHZ_TITLE_ART_W || o.h <= 0 || o.h > SHZ_TITLE_ART_H) return STATUS_INVALID_PARAMETER;
+        art = kmalloc((size_t)o.w * (size_t)o.h);
+        if (!art) return STATUS_NO_MEMORY;
+        if (copy_from_user(cur, art, o.bits, (uint64_t)o.w * (uint64_t)o.h)) { kfree(art); return STATUS_ACCESS_VIOLATION; }
+    }
     mutex_lock(&gfx_lock);
     w = wm_lookup(o.hwnd);
     if (!w) { st = STATUS_INVALID_HANDLE; goto done; }
@@ -2088,6 +2096,10 @@ static int32_t sys_winop(process_t *cur, uint64_t arg)
         goto done;
     }
     switch (o.op) {
+    case SHZ_WOP_SET_TITLE_ART:
+        fx_title_art(w, art, (uint32_t)o.w, (uint32_t)o.h);
+        art = 0;
+        break;
     case SHZ_WOP_SET_LAYERED:
         if (!(w->exstyle & WS_EX_LAYERED_) || w->lmode == 2) { st = STATUS_INVALID_PARAMETER; break; }
         w->lmode = 1;
@@ -2133,6 +2145,7 @@ static int32_t sys_winop(process_t *cur, uint64_t arg)
 done:
     mutex_unlock(&gfx_lock);
     if (rg) kfree(rg);
+    if (art) kfree(art);
     if (!st && copy_to_user(cur, arg, &o, sizeof o)) return STATUS_ACCESS_VIOLATION;
     return st;
 }

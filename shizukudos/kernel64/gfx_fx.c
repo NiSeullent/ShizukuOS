@@ -50,6 +50,8 @@ typedef struct {                            /* what the effects keep for one win
     uint8_t corner, dark, backdrop, cloak, no_anim, has_min_rect;
     uint32_t caption_color, text_color, border_color;
     shz_rect_t min_rect;
+    uint8_t *title_art;                             /* the caption text as coverage, drawn by user32 */
+    uint16_t art_w, art_h;
 } fxwin_t;
 
 typedef struct {
@@ -971,17 +973,29 @@ void fx_frame_chrome(gwin_t *w, int ox, int oy, const shz_rect_t *clip)
             }
         }
         if (w->title_len) {
-            const int tw = gfx_text_width(w->title, w->title_len), ty = ct + (SHZ_CAPTION_H - GFX_FONT_H) / 2;
+            const int art = x && x->title_art;
+            const int tw = art ? x->art_w : gfx_text_width(w->title, w->title_len), th = art ? x->art_h : GFX_FONT_H;
+            const int ty = ct + (SHZ_CAPTION_H - th) / 2;
             int tx = (cl + cr - tw) / 2;                        /* centred, clear of the buttons */
             shz_rect_t cap, o;
-            uint32_t colour = dark ? (active ? SHZ_DARK_TEXT : 0x008a8a92u) : (active ? SHZ_TEXT : 0x008a8e99u);
+            uint32_t colour = dark ? (active ? SHZ_DARK_TEXT : 0x008a8a92u) : (active ? SHZ_TEXT : 0x006e727du);
             if (x && x->text_color != COLOR_DEFAULT && x->text_color != COLOR_NONE) colour = x->text_color & 0x00ffffffu;
             if (tx < left) tx = left;
-            cap.left = tx; cap.top = ty; cap.right = cr - 10; cap.bottom = ty + GFX_FONT_H;
+            cap.left = tx; cap.top = ty; cap.right = cr - 10; cap.bottom = ty + th;
             if (tx + tw < cap.right) cap.right = tx + tw;
-            if (isect(&cap, clip, &o))
+            if (!isect(&cap, clip, &o)) return;
+            if (!art) {
                 gfx_text(img.px, img.stride, img.w, img.h, tx, ty, w->title, w->title_len, colour,
                          o.left, o.top, o.right, o.bottom);
+            } else {
+                int px, py;
+                for (py = o.top; py < o.bottom; ++py) {
+                    const uint8_t *cov = x->title_art + (size_t)(py - ty) * x->art_w;
+                    uint32_t *row = img.px + (size_t)py * (size_t)img.stride;
+                    for (px = o.left; px < o.right; ++px)
+                        if (cov[px - tx]) row[px] = gl_mix(row[px], colour, cov[px - tx] + (cov[px - tx] >> 7));
+                }
+            }
         }
     }
 }
@@ -1047,6 +1061,34 @@ void fx_pointer(int32_t px, int32_t py)
 }
 
 /* ---------------------------------------------------------------- lifetime */
+static void title_repaint(gwin_t *w)
+{
+    if (fx_modern() && wm_is_visible(w)) {
+        const shz_rect_t r = win_rc(w);
+        fx_damage(&r, 0);
+    }
+}
+
+void fx_title_art(gwin_t *w, uint8_t *coverage, uint32_t cw, uint32_t ch)
+{
+    fxwin_t *x = coverage ? fx_make(w) : fx_of(w);
+    if (!x) { kfree(coverage); return; }
+    kfree(x->title_art);
+    x->title_art = coverage;
+    x->art_w = (uint16_t)(coverage ? cw : 0);
+    x->art_h = (uint16_t)(coverage ? ch : 0);
+    title_repaint(w);
+}
+
+void fx_title_changed(gwin_t *w)
+{
+    fxwin_t *x = fx_of(w);
+    if (!x || !x->title_art) return;
+    kfree(x->title_art);
+    x->title_art = 0;
+    x->art_w = x->art_h = 0;
+}
+
 void fx_window_gone(gwin_t *w)
 {
     fxwin_t *x = fx_of(w);
@@ -1066,6 +1108,7 @@ void fx_window_gone(gwin_t *w)
     if (g_hover == w->handle) g_hover = 0;
     if (!x) return;
     for (i = 0; i < FX_ITEMS; ++i) cache_drop(&x->cache[i]);
+    kfree(x->title_art);
     g_fx[slot_of(w)] = 0;
     kfree(x);
 }

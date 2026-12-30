@@ -426,6 +426,9 @@ enum {
                                            rect (window coordinates), alpha = opacity 0..255 */
     SHZ_WOP_THUMB_UNREGISTER,           /* count = id */
     SHZ_WOP_THUMB_QUERY,                /* hwnd = any window of the desktop -> w, h = its size */
+    SHZ_WOP_SET_TITLE_ART,              /* the title drawn by user32 with the outline fonts: w x h coverage bytes (rows of w) at
+                                           bits, w <= SHZ_TITLE_ART_W, h <= SHZ_TITLE_ART_H; w = 0 drops it. A new window text
+                                           drops it too */
 };
 
 /* ---- effects (kernel64/gfx_fx.c, exported to applications by dwmapi.dll) ---- */
@@ -436,6 +439,8 @@ typedef struct {
     uint32_t flags;                     /* SHZ_GLASSF_* */
 } shz_glass_t;
 #define SHZ_GLASS_MAX 16
+#define SHZ_TITLE_ART_W 640
+#define SHZ_TITLE_ART_H 28
 enum { SHZ_MAT_PANEL = 0, SHZ_MAT_CLEAR, SHZ_MAT_MENU, SHZ_MAT_THIN, SHZ_MAT_SIDEBAR, SHZ_MAT_MENUBAR, SHZ_MAT_CAPTION };
 #define SHZ_GLASSF_DARK 1u              /* always dark, always light; neither: the system appearance */
 #define SHZ_GLASSF_LIGHT 2u

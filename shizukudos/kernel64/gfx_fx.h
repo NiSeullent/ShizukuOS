@@ -55,5 +55,7 @@ void fx_window_gone(gwin_t *w);                     /* free everything kept for 
 void fx_source_changed(gwin_t *top);                /* thumbnails of it are stale */
 void fx_pointer(int32_t x, int32_t y);              /* hover state of the caption buttons */
 int fx_glass_hit(const gwin_t *w, int wx, int wy);  /* a glass region of a layered window takes input */
+void fx_title_art(gwin_t *w, uint8_t *coverage, uint32_t cw, uint32_t ch);   /* takes the kmalloc'ed pixels */
+void fx_title_changed(gwin_t *w);                   /* the window text changed: the drawn title is stale */
 int32_t fx_winop(process_t *cur, gwin_t *w, shz_winop_t *o, const shz_glass_t *glass);
 #endif
