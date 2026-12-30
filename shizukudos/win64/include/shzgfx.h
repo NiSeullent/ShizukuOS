@@ -364,7 +364,26 @@ enum {
     SHZ_IN_RAWGET,                      /* a = HRAWINPUT -> buf = shz_rawrec_t (fails once the record was overwritten) */
     SHZ_IN_RAWLIST,                     /* -> out0 = SHZ_RAW_* bits registered by this process, out1 = kbd flags | mouse flags << 32,
                                            buf (16 bytes) = the kbd and mouse target hwnds */
+    /* touch (kernel64/gfx_touch.c; structures in shztouch.h) */
+    SHZ_IN_TOUCH_INJECT,                /* buf = shz_contact_t[a], one frame (InjectTouchInput) */
+    SHZ_IN_TOUCH_WINDOW,                /* a = hwnd, b = SHZ_TW_*, c = blocked gestures; QUERY: out0 = touch | blocks << 32 */
+    SHZ_IN_TOUCH_GET,                   /* a = HTOUCHINPUT -> out0 = contacts, buf = shz_contact_t[] */
+    SHZ_IN_GESTURE_GET,                 /* a = HGESTUREINFO -> buf = shz_gesture_t */
+    SHZ_IN_POINTER_GET,                 /* a = pointer id -> buf = shz_pointer_t */
+    SHZ_IN_POINTER_PROMOTE,             /* a = pointer id: DefWindowProc wants mouse input / gestures for this contact */
+    SHZ_IN_SYSGESTURE,                  /* a = hwnd, b = message for system gestures (0: stop) */
+    SHZ_IN_TABLET,                      /* a = 1/0 set tablet mode, -1 query -> out0 = tablet | touch present << 1, out1 = max contacts */
 };
+#define SHZ_TW_REGISTER 1u
+#define SHZ_TW_UNREGISTER 2u
+#define SHZ_TW_BLOCK 3u
+#define SHZ_TW_QUERY 4u
+/* gesture blocks of SHZ_TW_BLOCK (touch_gesture.h TG_F_*) */
+#define SHZ_TB_PAN 1u
+#define SHZ_TB_ZOOM 2u
+#define SHZ_TB_ROTATE 4u
+#define SHZ_TB_TWOFINGERPAN 8u
+
 #define SHZ_RAW_KEYBOARD 1u             /* HID usage page 1, usage 6 */
 #define SHZ_RAW_MOUSE 2u                /* HID usage page 1, usage 2 */
 #define SHZ_RAW_HANDLE_KEYBOARD 1u      /* RAWINPUTHEADER.hDevice of the PS/2 devices (0 for SendInput-injected input) */

@@ -501,6 +501,10 @@ int u32_metric(int index)
     case SM_MOUSEWHEELPRESENT: return (u32_input_info() & SHZ_INFO_WHEEL) != 0;
     case SM_MOUSEHORIZONTALWHEELPRESENT: return 0;
     case SM_SWAPBUTTON: return 0;
+    case SM_TABLETPC: return u32_tablet_state(0) != 0;
+    case SM_DIGITIZER: return (u32_tablet_state(0) & 2) ? 0x80 | 0x40 | 0x01 : 0;  /* NID_READY, MULTI_INPUT, INTEGRATED_TOUCH */
+    case SM_MAXIMUMTOUCHES: { uint32_t n; u32_tablet_state(&n); return (int)n; }
+    case SM_CONVERTIBLESLATEMODE: case SM_SYSTEMDOCKED: return !(u32_tablet_state(0) & 1);   /* 0: slate, undocked */
     case SM_CXMIN: return 112;
     case SM_CYMIN: return 27;
     case SM_CXSIZE: case SM_CYSIZE: return 18;

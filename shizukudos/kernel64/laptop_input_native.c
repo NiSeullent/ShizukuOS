@@ -147,8 +147,10 @@ static void on_detached(void *c, uint32_t id)
     struct lin_controller *k = c;
     struct lin_source *s = source(k->base + id);
     if (!s) return;
-    if (s->keyboard) hidkbd_release(&s->kbd, &g_keys);
-    else if (s->buttons) {
+    if (s->keyboard) {
+        hidkbd_release(&s->kbd, &g_keys);
+        gin_hw_keyboard_gone();
+    } else if (s->buttons) {
         s->buttons = 0;
         gin_hw_pointer(0, 0, 0, all_buttons(), 0);
     }

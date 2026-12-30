@@ -30,6 +30,8 @@
 #include "gfx.h"
 #include "gfx_auth.h"
 #include "gfx_fx.h"
+#include "gfx_touch.h"
+#include "../win64/include/shztouch.h"
 #include "../dead_screen/native.h"
 #include "pci.h"
 #include "laptop_input_native.h"
@@ -115,7 +117,9 @@ static uint32_t g_buttons;                                  /* MK_ button bits p
 static shz_rect_t g_clip;
 static int g_clip_on;
 static uint64_t g_last_input_ms;
+static int g_touch_pointer;                                 /* the pointer was last moved by a finger: not drawn */
 static uint32_t g_info;
+static int g_i8042_kbd, g_usb_keyboards;                    /* for gin_keyboard_present */
 
 /* ---------------------------------------------------------------- pointer image cache */
 #define GIN_CURSORS 16
@@ -295,7 +299,7 @@ void gin_init(void)
     ctl_cmd(0xAE);
     ctl_cmd(0xA8);
     dat_write(0xF4);                                        /* keyboard: enable scanning */
-    if (dat_read(0) == 0xFA) g_info |= SHZ_INFO_KEYBOARD;
+    if (dat_read(0) == 0xFA) { g_info |= SHZ_INFO_KEYBOARD; g_i8042_kbd = 1; }
     ds_native_keyboard_ready((g_info & SHZ_INFO_KEYBOARD) != 0);
     if (aux_send(0xF6) == 0xFA) {                           /* mouse: defaults */
         /* shz.touchpad=synaptics (explicit opt-in; default PS/2 path byte-identical): IRQ 12 is still masked here.
@@ -682,6 +686,7 @@ static void mouse_input(int32_t dx, int32_t dy, int absolute, uint32_t buttons, 
     unsigned i;
     int have, legacy;
     note_input();
+    g_touch_pointer = extra == SHZ_TOUCH_MOUSE_EXTRA;
     raw_any(SHZ_RAW_MOUSE, &have);
     if (have) {                                             /* the event as the device reported it */
         static const uint16_t rdown[5] = { 0x0001, 0x0004, 0x0010, 0x0040, 0x0100 }, rup[5] = { 0x0002, 0x0008, 0x0020, 0x0080, 0x0200 };
@@ -724,6 +729,15 @@ static void mouse_input(int32_t dx, int32_t dy, int absolute, uint32_t buttons, 
     if (hwheel) post_wheel(WM_MOUSEHWHEEL, hwheel, extra);
 }
 
+/* A finger used as a mouse (gfx_touch.c, lock held). The middle and side buttons of a real mouse stay as they are. */
+void gin_touch_mouse(int32_t x, int32_t y, uint32_t buttons)
+{
+    const uint32_t btn = (g_buttons & (MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2)) | ((buttons & 1u) ? MK_LBUTTON : 0) |
+                         ((buttons & 2u) ? MK_RBUTTON : 0);
+    g_info |= SHZ_INFO_MOUSE;
+    mouse_input(x, y, 1, btn, 0, 0, SHZ_TOUCH_MOUSE_EXTRA);
+}
+
 /* A USB HID pointer (laptop_input_native.c): the adapter's relative motion + MK button bits 0..2 (L,R,M). Thread context. */
 /* gfx_lock held (the "gfxin" thread decoding the i8042 aux stream). Same semantics as gin_pointer_inject. */
 int gin_pointer_inject_locked(int32_t dx, int32_t dy, uint8_t buttons)
@@ -751,7 +765,21 @@ void gin_hw_present(int keyboard)
 {
     mutex_lock(&gfx_lock);
     g_info |= keyboard ? SHZ_INFO_KEYBOARD : (SHZ_INFO_MOUSE | SHZ_INFO_WHEEL);
+    if (keyboard) ++g_usb_keyboards;
     mutex_unlock(&gfx_lock);
+}
+
+/* A keyboard that gin_hw_present(1) announced was unplugged: a tablet whose keyboard comes off switches to tablet mode. */
+void gin_hw_keyboard_gone(void)
+{
+    mutex_lock(&gfx_lock);
+    if (g_usb_keyboards > 0) --g_usb_keyboards;
+    mutex_unlock(&gfx_lock);
+}
+
+int gin_keyboard_present(void)
+{
+    return g_i8042_kbd || g_usb_keyboards > 0;
 }
 void gin_hw_key(uint8_t scan, int e0, int pause, int up)
 {
@@ -820,6 +848,7 @@ static void pointer_sprite(void)
     w = mouse_target(&captured);
     if (!w || !w->q) { idx = 0; vis = 1; }
     else { idx = w->q->cursor; vis = idx >= 0 && idx < GIN_CURSORS && g_curs[idx].used && !w->q->cursor_hidden; }
+    if (g_touch_pointer) vis = 0;
     sh_cookie = (idx >= 0 && idx < GIN_CURSORS && g_curs[idx].used) ? g_curs[idx].cookie : 0;
     if (idx < 0 || idx >= GIN_CURSORS || !g_curs[idx].used) idx = 0;
     c = &g_curs[idx];
@@ -919,6 +948,7 @@ void gin_tick(void)
                     (int64_t)(((uint32_t)(uint16_t)(g_ptr_x - cx)) | ((uint32_t)(uint16_t)(g_ptr_y - cy) << 16)));
         q->track_flags &= ~TME_HOVER;
     }
+    gin_touch_tick();
 }
 
 void gin_windows_changed(void)
@@ -1019,7 +1049,7 @@ int32_t gfx_syscall_input(process_t *cur, uint64_t arg)
     switch(in.op) {
     case SHZ_IN_GETASYNCKEYSTATE:case SHZ_IN_GETCURSORPOS:case SHZ_IN_SETCURSORPOS:
     case SHZ_IN_SENDINPUT:case SHZ_IN_CLIPCURSOR:case SHZ_IN_GETCLIPCURSOR:
-    case SHZ_IN_CURSORINFO:
+    case SHZ_IN_CURSORINFO:case SHZ_IN_TOUCH_INJECT:
         if(!gfx_auth_desktop(cur,1)){st=STATUS_ACCESS_DENIED;goto out;}
         break;
     case SHZ_IN_INFO:                   /* device presence is desktop metadata: no foreground window needed */
@@ -1189,6 +1219,10 @@ int32_t gfx_syscall_input(process_t *cur, uint64_t arg)
         if (in.buf && (in.buf_len < sizeof targets || copy_to_user(cur, in.buf, targets, sizeof targets))) st = STATUS_ACCESS_VIOLATION;
         break;
     }
+    case SHZ_IN_TOUCH_INJECT: case SHZ_IN_TOUCH_WINDOW: case SHZ_IN_TOUCH_GET: case SHZ_IN_GESTURE_GET:
+    case SHZ_IN_POINTER_GET: case SHZ_IN_POINTER_PROMOTE: case SHZ_IN_SYSGESTURE: case SHZ_IN_TABLET:
+        st = gin_touch_syscall(cur, q, &in);
+        break;
     default: st = STATUS_INVALID_PARAMETER;
     }
 out:
@@ -1222,6 +1256,7 @@ void gin_auth_transition(void)
 void gin_window_gone(uint64_t hwnd)
 {
     unsigned i;
+    gin_touch_window_gone(hwnd);
     for (i = 0; i < GIN_HOTKEYS; ++i)
         if (g_hot[i].used && g_hot[i].hwnd == hwnd) g_hot[i].used = 0;
     for (i = 0; i < GIN_RAWREG; ++i)

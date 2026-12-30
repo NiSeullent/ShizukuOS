@@ -18,6 +18,8 @@ static uint64_t host_time_ns(void){return 100000000;}
 #include "../kernel64/gfx_wm.c"
 #include "../kernel64/gfx_msg.c"
 #include "../kernel64/gfx_input.c"
+#include "../kernel64/touch_gesture.c"
+#include "../kernel64/gfx_touch.c"
 static process_t people[4];static thread_t workers[4];static shz_subject subjects[4];
 static thread_t *current;static unsigned checks,failures,copies,allocations;
 static unsigned entries[4],takes;

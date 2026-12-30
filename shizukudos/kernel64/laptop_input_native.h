@@ -48,6 +48,7 @@ int gin_pointer_inject_locked(int32_t dx, int32_t dy, uint8_t buttons);   /* cal
 /* USB devices (all take gfx_lock). gin_hw_key: a PS/2 set 1 scan code. gin_hw_pointer: relative counts, or screen pixels
  * when absolute; buttons bit0 L, 1 R, 2 M, 3 X1, 4 X2; wheel in detents, positive away from the user. */
 void gin_hw_present(int keyboard);
+void gin_hw_keyboard_gone(void);
 void gin_hw_key(uint8_t scan, int e0, int pause, int up);
 void gin_hw_pointer(int32_t x, int32_t y, int absolute, uint8_t buttons, int32_t wheel);
 uint32_t gin_lock_leds(void);                                              /* bit0 NumLock, 1 CapsLock, 2 ScrollLock */
