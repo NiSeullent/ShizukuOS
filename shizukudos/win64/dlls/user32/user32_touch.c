@@ -185,8 +185,21 @@ DLLAPI BOOL WINAPI GetGestureExtraArgs(HGESTUREINFO h, UINT cb, PBYTE p)
     return FALSE;
 }
 
-/* DefWindowProc's view of a gesture sequence (one per thread: gestures do not interleave). */
-static __thread struct { int32_t x, y, ax, ay, zoom; } g_scroll;
+/* DefWindowProc's view of a gesture sequence (one per thread: gestures do not interleave). A small table keyed by thread
+ * id: __thread would need libgcc's emulated TLS, which this DLL does not link. */
+struct scroll { DWORD tid; int32_t x, y, ax, ay, zoom; };
+
+static struct scroll *scroll_state(void)
+{
+    static struct scroll slots[16];
+    const DWORD tid = GetCurrentThreadId();
+    struct scroll *s = &slots[(tid >> 2) % 16];
+    if (s->tid != tid) {
+        memset(s, 0, sizeof *s);
+        s->tid = tid;
+    }
+    return s;
+}
 
 #define WHEEL_QUANTUM 40                /* programs divide by 40; three wheel units per pixel of finger travel */
 
@@ -197,34 +210,35 @@ static void wheel(HWND hwnd, UINT msg, int delta, WORD keys, int x, int y)
 
 static void default_gesture(HWND hwnd, const shz_gesture_t *g)
 {
+    struct scroll *const sc = scroll_state();
     if (g->id == GID_PAN) {
         if (g->flags & GF_BEGIN) {
             HWND top = GetAncestor(hwnd, GA_ROOT);
             if (top && top != GetForegroundWindow() && !(GetWindowLongW(top, GWL_EXSTYLE) & WS_EX_NOACTIVATE))
                 SetForegroundWindow(top);
-            g_scroll.ax = g_scroll.ay = 0;
+            sc->ax = sc->ay = 0;
         } else {
-            g_scroll.ax -= (g->x - g_scroll.x) * 3;                     /* the content follows the finger */
-            g_scroll.ay += (g->y - g_scroll.y) * 3;
+            sc->ax -= (g->x - sc->x) * 3;                     /* the content follows the finger */
+            sc->ay += (g->y - sc->y) * 3;
         }
-        g_scroll.x = g->x;
-        g_scroll.y = g->y;
+        sc->x = g->x;
+        sc->y = g->y;
         {
-            const int dy = g_scroll.ay / WHEEL_QUANTUM * WHEEL_QUANTUM, dx = g_scroll.ax / WHEEL_QUANTUM * WHEEL_QUANTUM;
-            g_scroll.ay -= dy;
-            g_scroll.ax -= dx;
+            const int dy = sc->ay / WHEEL_QUANTUM * WHEEL_QUANTUM, dx = sc->ax / WHEEL_QUANTUM * WHEEL_QUANTUM;
+            sc->ay -= dy;
+            sc->ax -= dx;
             if (dy) wheel(hwnd, WM_MOUSEWHEEL, dy, 0, g->x, g->y);
             if (dx) wheel(hwnd, WM_MOUSEHWHEEL, dx, 0, g->x, g->y);
         }
     } else if (g->id == GID_ZOOM) {
         const int d = (int)g->arguments;
-        if (g->flags & GF_BEGIN) g_scroll.zoom = d > 0 ? d : 1;
-        else if (g_scroll.zoom > 0 && d * 10 >= g_scroll.zoom * 11) {   /* one wheel notch for every tenth */
+        if (g->flags & GF_BEGIN) sc->zoom = d > 0 ? d : 1;
+        else if (sc->zoom > 0 && d * 10 >= sc->zoom * 11) {   /* one wheel notch for every tenth */
             wheel(hwnd, WM_MOUSEWHEEL, WHEEL_DELTA, MK_CONTROL, g->x, g->y);
-            g_scroll.zoom = d;
-        } else if (g_scroll.zoom > 0 && d > 0 && d * 11 <= g_scroll.zoom * 10) {
+            sc->zoom = d;
+        } else if (sc->zoom > 0 && d > 0 && d * 11 <= sc->zoom * 10) {
             wheel(hwnd, WM_MOUSEWHEEL, -WHEEL_DELTA, MK_CONTROL, g->x, g->y);
-            g_scroll.zoom = d;
+            sc->zoom = d;
         }
     }
 }
