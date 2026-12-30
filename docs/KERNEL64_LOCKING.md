@@ -24,9 +24,10 @@
 ## 주소 공간 잠금 (`vad_lock`)
 
 - 프로세스마다 ticket lock 하나(`process_t.vm_lock`)가 descriptor와 페이지 테이블을 지킨다. `vad.c`의 공개 함수, `copy_from_user`·`copy_to_user`, 이미지 페이지 게시, 섹션 view 해제, 프로세스 해체가 잡는다.
-- 잡은 동안 인터럽트는 꺼져 있고, 중첩할 수 없고, 잠들 수 없다. 파일을 읽는 두 fault(이미지, 섹션 view)는 읽는 동안 lock을 놓는다. 두 fault는 아직 BSP에서만 일어난다고 가정한다. 섹션 객체에는 자체 lock이 없다.
+- 섹션 view 목록과 view의 copy-on-write 사본은 그 프로세스의 주소 공간 lock이 지킨다. 섹션의 페이지 디렉터리는 프로세스끼리 공유하므로 lock 없이 compare-and-swap으로 게시한다. view fault가 파일을 읽는 동안에는 lock을 놓고 `view_t.busy`로 view를 붙잡아 두며, 읽은 뒤 처음부터 다시 찾는다. 시험: `shizukudos/tests/test_file_section_cache_1a36.py`(lock을 빼면 `duplicated==0`이 실패한다).
+- 잡은 동안 인터럽트는 꺼져 있고, 중첩할 수 없고, 잠들 수 없다. 파일을 읽는 두 fault(이미지, 섹션 view)는 읽는 동안 lock을 놓는다. 이미지 fault는 아직 BSP에서만 일어난다고 가정한다.
 - 페이지 테이블의 중간 단계는 compare-and-swap으로 넣으므로 `vm_map`끼리는 서로를 덮어쓰지 않는다.
-- AP가 사용자 CR3를 올리기 전에 남은 일: 섹션 객체 lock, `vad_find`를 lock 없이 부르는 호출자 정리, `sysk32_proc.c`의 전체 commit 합산 보호.
+- AP가 사용자 CR3를 올리기 전에 남은 일: 객체 참조 수(`ob_ref`·`ob_deref`)와 객체 관리자의 SMP 보호, `vad_find`를 lock 없이 부르는 호출자 정리, `sysk32_proc.c`의 전체 commit 합산 보호.
 - 시험: `shz.smp=dispatch`의 `SMP-DISPATCH vm` 줄(`smp_vm_test.c`). lock을 빼면 4코어 부팅이 panic·fault·정지로 실패한다.
 
 ## 규칙
