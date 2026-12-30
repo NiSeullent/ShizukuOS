@@ -36,6 +36,7 @@ DLLAPI HDC WINAPI BeginPaint(HWND hwnd, LPPAINTSTRUCT ps)
     st = NtUserPaint(&p);
     if (st < 0) { u32_err(st); return 0; }
     if (!u32_wq(hwnd, SHZ_WQ_CLIENT, 0, &q)) return 0;
+    u32_caret_paint(hwnd, 1);
     hdc = ShzGdiWindowDC(hwnd, q.rect.right, q.rect.bottom, (const RECT *)p.rects, (int)p.nrects);
     if (!hdc) return 0;
     memset(ps, 0, sizeof *ps);
@@ -47,9 +48,11 @@ DLLAPI HDC WINAPI BeginPaint(HWND hwnd, LPPAINTSTRUCT ps)
 
 DLLAPI BOOL WINAPI EndPaint(HWND hwnd, const PAINTSTRUCT *ps)
 {
-    (void)hwnd;
+    BOOL ok;
     if (!ps) return FALSE;
-    return ShzGdiWindowDCRelease(ps->hdc);
+    ok = ShzGdiWindowDCRelease(ps->hdc);
+    u32_caret_paint(hwnd, 0);
+    return ok;
 }
 
 static BOOL inval(HWND hwnd, const RECT *rects, unsigned n, uint32_t flags)

@@ -580,13 +580,29 @@
   },
   {
    "name": "comctl32",
+   "disabled": "WIP: Wine comctl32 v6 compiles; link needs more user32/gdi32/imm32/usp10 functions",
+   "dir": "dlls/comctl32_v6",
+   "spec": "comctl32_v6.spec",
+   "makedep": true,
+   "keep": [
+    "dlls/comctl32"
+   ],
    "link": [
     "user32",
     "gdi32",
     "advapi32",
-    "oleaut32"
+    "oleaut32",
+    "imm32",
+    "shlwapi"
    ],
-   "disabled": "67k lines of controls needing large parts of user32/gdi32 the Shizuku DLLs do not export yet (not attempted in this round)"
+   "static": [
+    "uuid"
+   ],
+   "delay_imports": [
+    "winmm",
+    "uxtheme",
+    "oleacc"
+   ]
   },
   {
    "name": "stdole2",
@@ -1100,6 +1116,35 @@
    "link": [
     "user32",
     "advapi32"
+   ]
+  },
+  {
+   "name": "msvcrt",
+   "disabled": "WIP: compiles; link needs a few more kernel32/ntdll/user32 functions",
+   "makedep": true,
+   "link": [
+    "ntdll"
+   ],
+   "static": [
+    "musl"
+   ]
+  },
+  {
+   "name": "comdlg32",
+   "disabled": "WIP: compiles; link needs winspool.drv and more user32/gdi32/kernel32 functions",
+   "makedep": true,
+   "link": [
+    "shell32",
+    "shlwapi",
+    "comctl32",
+    "ole32",
+    "user32",
+    "gdi32",
+    "advapi32",
+    "winspool"
+   ],
+   "static": [
+    "uuid"
    ]
   }
  ],

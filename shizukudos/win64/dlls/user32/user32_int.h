@@ -62,8 +62,19 @@ typedef struct {
     int dbl_client;
     shz_hangul_t ime;                               /* syllable TranslateMessage is composing */
     HWND ime_hwnd;                                  /* the window it belongs to */
+    void *caret;                                    /* user32_compat.c caret state */
+    WCHAR high_surrogate;                           /* WM_CHAR half waiting for its pair (ANSI procedures) */
 } u32_thread_t;
 u32_thread_t *u32_ts(void);
+
+/* user32_compat.c */
+int u32_is_ansi_proc(uint64_t proc);
+void u32_ansi_proc_add(uint64_t proc);
+LRESULT u32_call_ansi(uint64_t proc, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+void u32_caret_paint(HWND hwnd, int begin);
+HWND u32_clip_viewer(void);
+/* user32_class.c: registers a common-control class through comctl32 when a lookup of its name fails */
+int u32_load_control_class(LPCWSTR name);
 
 /* user32_input.c */
 int u32_mouse_translate(shz_msg_t *m, int remove);  /* a mouse input message (SHZ_MSGF_MOUSE): 0 = swallowed */
