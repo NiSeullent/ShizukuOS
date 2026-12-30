@@ -252,6 +252,8 @@ int shz_cpu_arch_sched_timer(unsigned cpu,int enable)
 #ifdef SHZ_STANDALONE
 extern void arch_return_to_user_checks(void);
 /* Nonzero when the kernel wants the thread on the boot CPU: recalled, to be stopped or to die. */
+int __attribute__((weak)) sched_user_mode(void) { return 0; }                        /* sched.c */
+void __attribute__((weak)) sched_to_home(void) {}
 static int wants_kernel(const thread_t *t)
 {
     const process_t *p=t->proc;
