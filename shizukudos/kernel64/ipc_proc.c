@@ -832,6 +832,7 @@ static int32_t sys_suspend_resume(process_t *p, uint64_t h, uint64_t pprev, int 
     if (suspend) {
         if (prev >= MAX_SUSPEND) { irq_restore(f); ob_deref(o); return STATUS_SUSPEND_COUNT_EXCEEDED; }
         ++t->suspend_count;
+        sched_recall(t);                                           /* not running anywhere when this call returns */
     } else if (prev) {
         if (--t->suspend_count == 0) {
             if (t->state == TS_NEW) thread_resume(t);                   /* CREATE_SUSPENDED: its first run */
