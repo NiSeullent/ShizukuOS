@@ -148,8 +148,8 @@ def build_kernel32(ntdll_names):
     names = scan_exports(src, "K32API")
     forwards = [f"{n} = ntdll.{n}" for n in ("RtlCaptureContext", "RtlLookupFunctionEntry", "RtlVirtualUnwind", "RtlUnwindEx",
                                                  "RtlUnwind", "RtlPcToFileHeader", "RtlRaiseException", "RtlCaptureStackBackTrace",
-                                                 "VerSetConditionMask")
-                if n in ntdll_names or n == "RtlCaptureContext"]
+                                                 "VerSetConditionMask", "__C_specific_handler")
+                if n in ntdll_names or n in ("RtlCaptureContext", "__C_specific_handler")]
     names = [n for n in names if n not in ("RtlUnwindKernel32",)]
     # Windows kernel32 forwards these to ntdll too (V8 and Chromium import them from kernel32); delay-load resolution is
     # the api-ms-win-core-delayload contract, hosted by kernel32 here (kernelbase on Windows).
