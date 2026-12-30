@@ -4,8 +4,9 @@ A full-screen view of what is on the machine: music, pictures, videos, games and
 controllers.
 
 - Layout reference: CouchHUD (PolyForm Noncommercial). No code or artwork of it is used here.
-- Music: PCM WAV through winmm. No MP3/FLAC decoder yet. Pictures: every format of `appkit/image.h`.
-- Videos are listed but cannot be played: the OS has no video decoder.
+- Music and video: the media engine (`shzmedia.dll`, win64/media): MP3, AAC, FLAC, Ogg, Opus, WAV, WMA; MP4, MKV,
+  WebM, AVI and more, with SRT/SMI/ASS subtitles, tags and embedded cover art. Pictures: every format of
+  `appkit/image.h`. In a film: S subtitles, A audio track.
 - Game controllers through XInput (`xinput1_4.dll`): any of the four users, plugged in or out at any time.
 - Volume and mute set Core audio's output gain (`NtShzSound`).
 
@@ -26,6 +27,5 @@ Controller (acts only while the Media Center is in front; the hints on screen ch
 | Start, Guide | menu (over a picture, Start runs the slide show) |
 | Back | to the playing track; otherwise back |
 
-Host tests, of the WAV header walk and of the controller navigation (`padnav.h`):
-`gcc -Wall -Wextra -Werror -fsanitize=address,undefined -o /tmp/t tests/test_media.c && /tmp/t`, and the same with
-`tests/test_padnav.c`.
+Host test of the controller navigation (`padnav.h`):
+`gcc -Wall -Wextra -Werror -fsanitize=address,undefined -o /tmp/t tests/test_padnav.c && /tmp/t`

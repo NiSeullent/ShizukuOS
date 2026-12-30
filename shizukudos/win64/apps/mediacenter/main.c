@@ -165,8 +165,9 @@ static void set_front(int front)
 static void play(int index)
 {
     U.player_item = index;
+    U.osd_until = GetTickCount() + 3000;
     U.player_generation = mc_player_start(wnd, mc_lib.item[index].path);
-    if (!U.player_generation) notice(L"재생을 시작할 수 없습니다");
+    if (!U.player_generation) notice(mc_player_error()[0] ? mc_player_error() : L"재생을 시작할 수 없습니다");
     else mc_library_touch(index);
 }
 
@@ -226,7 +227,8 @@ static void open_item(int index)
         mc_library_touch(index);
         break;
     case MC_VIDEO:
-        notice(L"동영상 디코더가 아직 없어 재생할 수 없습니다");
+        play(index);
+        if (U.player_generation) U.overlay = OV_PLAYER;
         break;
     default:
         launch(index);
@@ -383,6 +385,12 @@ static void key(WPARAM k)
         return;
     }
     if (U.overlay == OV_PLAYER) {
+        U.osd_until = GetTickCount() + 3000;
+        if (mc_player_is_video() && (k == 'S' || k == 'A')) {
+            toast(k == 'S' ? mc_player_next_subtitle() : mc_player_next_audio());
+            redraw();
+            return;
+        }
         switch (k) {
         case VK_SPACE: case VK_RETURN:
             if (mc_player_state() == MC_PLAY_STOPPED) { if (U.player_item >= 0) play(U.player_item); }
@@ -593,7 +601,7 @@ static void tick(void)
     if (U.overlay == OV_PHOTO && U.slideshow && (LONG)(now - U.slide_due) >= 0) photo_step(1);
     if (mc_painting_needs_frames()) { redraw(); set_timer(15); return; }
     /* idle: decode one cover, nearest to the selection first */
-    for (i = 0; i < 24 && i < U.count && !busy; ++i) {
+    for (i = 0; i < 24 && i < 2 * U.count && !busy; ++i) {     /* both sides of the selection, to the ends */
         int at = U.sel[U.tab] + ((i & 1) ? (i + 1) / 2 : -(i / 2));
         if (at >= 0 && at < U.count && mc_library_load_cover(U.view[at])) busy = 1;
     }
@@ -619,8 +627,12 @@ static void track_done(int generation, int completed)
         notice(message);
         return;
     }
-    next = neighbour(U.player_item, 1);
-    if (next > U.player_item) play(next);                /* stop after the last track instead of looping */
+    if (mc_lib.item[U.player_item].kind == MC_VIDEO) {   /* a film ends: back to the list */
+        if (U.overlay == OV_PLAYER) U.overlay = OV_NONE;
+    } else {
+        next = neighbour(U.player_item, 1);
+        if (next > U.player_item) play(next);            /* stop after the last track instead of looping */
+    }
     redraw();
 }
 
@@ -650,6 +662,14 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
     case WM_KEYDOWN: set_pad_hints(0); key(wp); return 0;
     case WM_MOUSEMOVE: {
         POINT p = {(short)LOWORD(lp), (short)HIWORD(lp)};
+        if (U.overlay == OV_PLAYER && mc_player_is_video()) {
+            static POINT last;
+            if (p.x != last.x || p.y != last.y) {
+                last = p;
+                U.osd_until = GetTickCount() + 3000;
+                redraw();
+            }
+        }
         const mc_hit *h;
         if (p.x == last_mouse.x && p.y == last_mouse.y) return 0;
         if (last_mouse.x >= 0) set_pad_hints(0);
@@ -693,6 +713,9 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         redraw();
         break;
     case MC_WM_TRACK_DONE: track_done((int)wp, (int)lp); return 0;
+    case MC_WM_MEDIA:
+        if (mc_player_event(wp, lp) && !IsIconic(w)) redraw();
+        return 0;
     case WM_DESTROY:
         mc_library_save();
         mc_player_stop();
