@@ -8,9 +8,12 @@
  *    delay-rendered: user32 asks the owner (WM_RENDERFORMAT) when somebody wants it.
  *  - On CloseClipboard after a change every registered listener (AddClipboardFormatListener) gets WM_CLIPBOARDUPDATE.
  *  - A window that is destroyed stops being owner/listener; a thread that dies with the clipboard open closes it.
+ *  - The data belong to the account that put them there. Another account sees an empty clipboard and replaces it when it
+ *    copies something; it never reads what the first one copied.
  * Limits: GCLIP_MAX_FORMATS formats, GCLIP_MAX_BYTES bytes in total.
  */
 #include "gfx.h"
+#include "auth_policy.h"
 
 #define GCLIP_MAX_FORMATS 32
 #define GCLIP_MAX_LISTENERS 32
@@ -26,6 +29,7 @@ static uint32_t g_seq = 1;
 static uint64_t g_owner, g_open_hwnd;
 static uint32_t g_open_tid;                                  /* thread id of the opener, 0 = closed */
 static int g_changed;
+static uint32_t g_data_uid;                                  /* account that owns the data, 0 before enrollment */
 static uint64_t g_listen[GCLIP_MAX_LISTENERS];
 
 static void fmt_free(gclipfmt_t *f)
@@ -85,6 +89,8 @@ int32_t gfx_syscall_clipboard(process_t *cur, uint64_t arg)
     int32_t st = STATUS_SUCCESS;
     uint8_t *tmp = 0;
     uint64_t tmp_size = 0;
+    uint32_t uid;
+    int foreign;
     if (copy_from_user(cur, &c, arg, sizeof c)) return STATUS_ACCESS_VIOLATION;
     if (c.op == SHZ_CB_SET && c.buf) {                         /* read the data before taking the lock */
         if (!c.size || c.size > GCLIP_MAX_BYTES) return STATUS_INVALID_PARAMETER;
@@ -93,10 +99,12 @@ int32_t gfx_syscall_clipboard(process_t *cur, uint64_t arg)
         tmp_size = c.size;
         if (copy_from_user(cur, tmp, c.buf, c.size)) { gfx_pages_free(tmp, tmp_size); return STATUS_ACCESS_VIOLATION; }
     }
+    uid = shz_auth_clipboard_uid(cur);
     mutex_lock(&gfx_lock);
     q = gq_current(1);
     if (!q) { st = STATUS_NO_MEMORY; goto out; }
     c.out0 = c.out1 = c.out2 = 0;
+    foreign = g_nfmt && g_data_uid != uid;
     switch (c.op) {
     case SHZ_CB_OPEN: {
         gwin_t *w = c.hwnd ? wm_lookup(c.hwnd) : 0;
@@ -118,6 +126,7 @@ int32_t gfx_syscall_clipboard(process_t *cur, uint64_t arg)
         if (g_open_tid != q->thread_id) { st = STATUS_ACCESS_DENIED; break; }
         c.out1 = g_owner;                                       /* the previous owner (WM_DESTROYCLIPBOARD) */
         clear_all();
+        g_data_uid = uid;
         g_owner = g_open_hwnd;
         ++g_seq;
         g_changed = 1;
@@ -125,6 +134,11 @@ int32_t gfx_syscall_clipboard(process_t *cur, uint64_t arg)
     case SHZ_CB_SET: {
         gclipfmt_t *f;
         if (!c.format) { st = STATUS_INVALID_PARAMETER; break; }
+        if (foreign) {
+            if (g_open_tid != q->thread_id) { st = STATUS_ACCESS_DENIED; break; }
+            clear_all();
+            g_owner = g_open_hwnd;
+        }
         f = fmt_find(c.format);
         if (g_open_tid != q->thread_id) {                          /* else only the owner rendering a delayed format (WM_RENDERFORMAT) */
             gwin_t *ow = g_owner ? wm_lookup(g_owner) : 0;
@@ -139,6 +153,7 @@ int32_t gfx_syscall_clipboard(process_t *cur, uint64_t arg)
         }
         if (tmp && g_total - (f->data ? f->size : 0) + tmp_size > GCLIP_MAX_BYTES) { st = STATUS_NO_MEMORY; break; }
         fmt_free(f);
+        g_data_uid = uid;
         f->delayed = tmp == 0;
         f->data = tmp;
         f->size = tmp ? tmp_size : 0;
@@ -149,7 +164,7 @@ int32_t gfx_syscall_clipboard(process_t *cur, uint64_t arg)
         break;
     }
     case SHZ_CB_GET: {
-        gclipfmt_t *f = fmt_find(c.format);
+        gclipfmt_t *f = foreign ? 0 : fmt_find(c.format);
         if (!f) { st = STATUS_NOT_FOUND; break; }
         c.out0 = f->size;
         c.out1 = (uint64_t)f->delayed;
@@ -158,12 +173,13 @@ int32_t gfx_syscall_clipboard(process_t *cur, uint64_t arg)
     }
     case SHZ_CB_ENUM: {
         uint32_t i;
+        if (foreign) break;
         if (!c.format) { c.out0 = g_nfmt ? g_fmt[0].format : 0; break; }
         for (i = 0; i < g_nfmt; ++i)
             if (g_fmt[i].format == c.format) { c.out0 = i + 1 < g_nfmt ? g_fmt[i + 1].format : 0; break; }
         break;
     }
-    case SHZ_CB_COUNT: c.out0 = g_nfmt; break;
+    case SHZ_CB_COUNT: c.out0 = foreign ? 0 : g_nfmt; break;
     case SHZ_CB_INFO:
         c.out0 = g_seq;
         c.out1 = g_owner && wm_lookup(g_owner) ? g_owner : 0;

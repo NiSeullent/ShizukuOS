@@ -405,7 +405,7 @@ __attribute__((no_stack_protector)) void kmain(uint64_t bootinfo_pa)
 #ifdef SHZ_STANDALONE
     if (!shz_cpu_workers_requested())
 #endif
-    { extern void k64_launchd(void); k64_launchd(); }
+    { extern void k64_launchd_early(void); k64_launchd_early(); }
     if (k64_cmdline_has("shz.setup=interactive")) {
         extern unsigned k64_desktop(void);
         /* User installation starts without the diagnostic app suite. Cancelling

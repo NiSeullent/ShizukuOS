@@ -74,8 +74,24 @@ static int32_t launchd_prepare(process_t *p, void *unused)
     return STATUS_SUCCESS;
 }
 
+/* The boot that ends at the sign-in screen: the logon helper may only be prepared while no other process lives
+ * (auth_firstboot.h), so services start right after it (k64_desktop) instead of before every program. */
+static int sign_in_boot(void)
+{
+    return (k64_cmdline_has("shz.desktop") || k64_cmdline_has("shz.setup=interactive")) &&
+           (sfsk_system_volume(0) || k64_cmdline_has("shz.accounts=setup"));
+}
+
+void k64_launchd(void);
+
+void k64_launchd_early(void)
+{
+    if (!sign_in_boot()) k64_launchd();
+}
+
 void k64_launchd(void)
 {
+    static int started;
     const char *image = "C:\\SHZ\\SYS64\\SHZLAUNCHD.EXE";
     fsnode_t *services = fs_lookup("C:\\SHZ\\SERVICES");
     process_t *p = 0;
@@ -83,7 +99,8 @@ void k64_launchd(void)
     ldr_create_ex_t ex;
     int32_t st;
     unsigned waited;
-    if (k64_cmdline_has("shz.nolaunchd") || !services || !services->is_dir || !fs_lookup(image)) return;
+    if (started || k64_cmdline_has("shz.nolaunchd") || !services || !services->is_dir || !fs_lookup(image)) return;
+    started = 1;
     memset(&ex, 0, sizeof ex);
     ex.prepare = launchd_prepare;
     st = ldr_create_process_ex(0, image, image, "C:\\SHZ", &ex, &p, &t);
@@ -134,6 +151,7 @@ unsigned k64_desktop(void)
         if(st){kprintf("K64 firstboot: prepared helper refused status=%x\n",(uint32_t)st);return 1;}
         process_saw_protect(p,SHZ_SAW_PROTECT_CRITICAL);
         pid=p->pid;kprintf("K64 firstboot: helper pid=%d\n",pid);
+        k64_launchd();
         helper_failure=proc_wait(pid,&code,&faulted)||code||faulted;
         p=0;t=0;pid=shz_auth_logon_child_pid();
         if(!pid){kprintf("K64 firstboot: no authenticated session; helper-failed=%d\n",helper_failure);return 1;}

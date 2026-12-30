@@ -15,6 +15,7 @@ int shz_auth_process_access(process_t *,process_t *);
 int shz_auth_saw_process_access(process_t *,process_t *);
 int shz_auth_sound_control_allowed(process_t *); /* actual normal/elevated session; no bootstrap/sandbox grant */
 int shz_auth_saw_force_allowed(process_t *); /* enrolled, elevated administrator only */
+uint32_t shz_auth_clipboard_uid(process_t *); /* 0 before enrollment */
 int shz_auth_thread_access(process_t *,uint64_t);
 int shz_auth_inherit(process_t *,process_t *);
 int shz_auth_process_pending(process_t *);
