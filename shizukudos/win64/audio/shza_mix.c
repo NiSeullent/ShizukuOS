@@ -41,31 +41,26 @@ static float one_sample(const uint8_t *p, uint32_t format)
     }
 }
 
-void shza_to_stereo(float *dst, const void *src, uint32_t format, uint32_t channels, uint32_t frames)
+void shza_convert(float *dst, uint32_t out_ch, const void *src, uint32_t format, uint32_t channels, uint32_t frames)
 {
+    /* where each source channel goes: FL FR FC LFE BL BR SL SR; -1 splits a back centre into both back speakers */
+    static const int8_t place[9][8] = {
+        { 0 }, { 0 }, { 0, 1 }, { 0, 1, 2 }, { 0, 1, 4, 5 }, { 0, 1, 2, 4, 5 }, { 0, 1, 2, 3, 4, 5 },
+        { 0, 1, 2, 3, -1, 6, 7 }, { 0, 1, 2, 3, 4, 5, 6, 7 }
+    };
     const uint32_t sb = shza_sample_bytes(format);
     const uint8_t *p = src;
-    uint32_t i;
-    if (!sb || !channels || channels > 8) {
-        for (i = 0; i < frames * 2u; ++i) dst[i] = 0.0f;
-        return;
-    }
-    for (i = 0; i < frames; ++i, p += sb * channels) {
-        float s[8], l, r;
-        uint32_t c;
-        for (c = 0; c < channels; ++c) s[c] = one_sample(p + c * sb, format);
-        switch (channels) {                              /* FL FR [FC] [LFE] [BL BR] [SL SR] */
-        case 1: l = r = s[0]; break;
-        case 2: l = s[0]; r = s[1]; break;
-        case 3: l = s[0] + 0.7071f * s[2]; r = s[1] + 0.7071f * s[2]; break;
-        case 4: l = s[0] + 0.7071f * s[2]; r = s[1] + 0.7071f * s[3]; break;
-        case 5: l = s[0] + 0.7071f * (s[2] + s[3]); r = s[1] + 0.7071f * (s[2] + s[4]); break;
-        case 6: l = s[0] + 0.7071f * (s[2] + s[4]); r = s[1] + 0.7071f * (s[2] + s[5]); break;
-        case 7: l = s[0] + 0.7071f * (s[2] + s[4]) + 0.5f * s[6]; r = s[1] + 0.7071f * (s[2] + s[5]) + 0.5f * s[6]; break;
-        default: l = s[0] + 0.7071f * (s[2] + s[4] + s[6]); r = s[1] + 0.7071f * (s[2] + s[5] + s[7]); break;
+    uint32_t i, c;
+    for (i = 0; i < frames * out_ch; ++i) dst[i] = 0.0f;
+    if (!sb || !channels || channels > 8 || (out_ch != 2 && out_ch != 8) || (channels > 2 && out_ch != 8)) return;
+    for (i = 0; i < frames; ++i, p += sb * channels, dst += out_ch) {
+        if (channels == 1) { dst[0] = dst[1] = one_sample(p, format); continue; }
+        for (c = 0; c < channels; ++c) {
+            const float v = one_sample(p + c * sb, format);
+            const int to = place[channels][c];
+            if (to < 0) { dst[4] += 0.7071f * v; dst[5] += 0.7071f * v; }
+            else dst[to] += v;
         }
-        dst[2 * i] = l;
-        dst[2 * i + 1] = r;
     }
 }
 
@@ -93,17 +88,15 @@ void shza_filter_build(shza_filter *f, double step)
     }
 }
 
-uint32_t shza_resample(const shza_filter *f, const float *in, uint32_t in_frames, double *pos, double step,
+uint32_t shza_resample(const shza_filter *f, const float *in, uint32_t ch, uint32_t in_frames, double *pos, double step,
                        float *out, uint32_t out_frames, int drain)
 {
     double t = *pos;
-    uint32_t n = 0;
+    uint32_t n = 0, c;
     if (step == 1.0 && t == (double)(uint32_t)t) {
         uint32_t i = (uint32_t)t;
-        for (; n < out_frames && i < in_frames; ++n, ++i) {
-            out[2 * n] = in[2 * i];
-            out[2 * n + 1] = in[2 * i + 1];
-        }
+        for (; n < out_frames && i < in_frames; ++n, ++i)
+            for (c = 0; c < ch; ++c) out[ch * n + c] = in[ch * i + c];
         *pos = (double)i;
         return n;
     }
@@ -113,39 +106,38 @@ uint32_t shza_resample(const shza_filter *f, const float *in, uint32_t in_frames
         const double ph = frac * SHZA_PHASES;
         const uint32_t p = (uint32_t)ph;
         const float a = (float)(ph - (double)p);
-        float l = 0.0f, r = 0.0f;
+        float sum[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
         int32_t first = (int32_t)i - (int32_t)(SHZA_TAPS / 2 - 1);
         uint32_t k;
         if (i >= in_frames) break;
         if (!drain && i + SHZA_TAPS / 2 >= in_frames) break;
         for (k = 0; k < SHZA_TAPS; ++k) {
             const int32_t j = first + (int32_t)k;
-            float c;
+            float w;
             if (j < 0 || j >= (int32_t)in_frames) continue;
-            c = f->table[p][k] + a * (f->table[p + 1][k] - f->table[p][k]);
-            l += c * in[2 * j];
-            r += c * in[2 * j + 1];
+            w = f->table[p][k] + a * (f->table[p + 1][k] - f->table[p][k]);
+            if (ch == 2) { sum[0] += w * in[2 * j]; sum[1] += w * in[2 * j + 1]; }
+            else for (c = 0; c < 8; ++c) sum[c] += w * in[8 * j + c];
         }
-        out[2 * n] = l;
-        out[2 * n + 1] = r;
+        for (c = 0; c < ch; ++c) out[ch * n + c] = sum[c];
         t += step;
     }
     *pos = t > (double)in_frames ? (double)in_frames : t;
     return n;
 }
 
-float shza_add(float *acc, const float *src, uint32_t frames, float l0, float r0, float l1, float r1)
+float shza_add(float *bus, const float *src, uint32_t ch, uint32_t frames, float l0, float r0, float l1, float r1)
 {
     float peak = 0.0f, gl = l0, gr = r0;
     const float dl = frames ? (l1 - l0) / (float)frames : 0.0f, dr = frames ? (r1 - r0) / (float)frames : 0.0f;
-    uint32_t i;
-    for (i = 0; i < frames; ++i) {
-        const float l = src[2 * i] * gl, r = src[2 * i + 1] * gr;
-        const float al = l < 0 ? -l : l, ar = r < 0 ? -r : r;
-        acc[2 * i] += l;
-        acc[2 * i + 1] += r;
-        if (al > peak) peak = al;
-        if (ar > peak) peak = ar;
+    uint32_t i, c;
+    for (i = 0; i < frames; ++i, bus += 8) {
+        for (c = 0; c < ch; ++c) {
+            const float g = c == 2 || c == 3 ? 0.5f * (gl + gr) : (c & 1u) ? gr : gl;
+            const float v = src[ch * i + c] * g, m = v < 0 ? -v : v;
+            bus[c] += v;
+            if (m > peak) peak = m;
+        }
         gl += dl;
         gr += dr;
     }

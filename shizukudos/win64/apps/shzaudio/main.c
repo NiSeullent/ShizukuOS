@@ -8,6 +8,8 @@
 #include <string.h>
 #include "../../audio/shza_proto.h"
 #include "../../audio/shza_mix.c"
+#include "../../audio/shza_fx.c"
+#include "../../audio/shza_profile.c"
 #include "../../../abi/shz_audio.h"
 
 long NTAPI NtShzSound(ULONG op, PVOID in, ULONG in_len, PVOID out, ULONG out_len, PULONG ret_len);
@@ -32,7 +34,8 @@ typedef struct {
     const uint8_t *data;
     uint32_t ring, block, format, channels, rate, session;
     shza_filter filter;
-    float in[IN_CAP * 2];
+    uint32_t ch;                                /* channels kept in in[]: 2, or 8 for multichannel sources */
+    float in[IN_CAP * SHZA_BUS];
     uint32_t in_count;
     double pos;                                 /* next output time in in[] */
     uint64_t src_read;                          /* source frames taken from the ring since reset */
@@ -65,6 +68,35 @@ static uint32_t sink_queued;                    /* blocks not yet consumed */
 static uint32_t queue_target = QUEUE_MIN;
 static uint64_t cookie;
 static float limiter_gain = 1.0f;
+static shza_fx fx, fx_old;                      /* fx_old: the previous settings, faded out over one block */
+static uint32_t fx_seen;
+static int fx_fading;
+
+/* ---------------------------------------------------------------- sound processing settings */
+static const uint16_t speakers_name[SHZA_NAME_CHARS] = { 'S', 'p', 'e', 'a', 'k', 'e', 'r', 's', 0 };
+
+/* lock held: the settings saved for the output now in use */
+static void load_profile(void)
+{
+    shza_fx_params p;
+    shza_fx_defaults(&p);
+    shza_profile_load(sink_id ? ctl->outputs[sink_id - 1].name : speakers_name, &p);
+    ctl->fx = p;
+    SHZA_STORE(&ctl->fx_seq, ctl->fx_seq + 1u);
+}
+
+static void apply_fx(void)
+{
+    const uint32_t seq = SHZA_LOAD(&ctl->fx_seq);
+    shza_fx_params p;
+    if (seq == fx_seen) return;
+    fx_seen = seq;
+    p = ctl->fx;
+    if (p.size != sizeof p) shza_fx_defaults(&p);
+    fx_old = fx;
+    fx_fading = fx.p.size != 0;
+    shza_fx_set(&fx, &p);
+}
 
 /* ---------------------------------------------------------------- Core device */
 static long core(ULONG op, void *in, ULONG in_len, void *out, ULONG out_len)
@@ -257,7 +289,7 @@ static void stream_drop(uint32_t i)
 
 static void stream_rewind(stream_t *s)
 {
-    memset(s->in, 0, HIST * 2u * sizeof(float));
+    memset(s->in, 0, HIST * s->ch * sizeof(float));
     s->in_count = HIST;
     s->pos = HIST;
     s->src_read = 0;
@@ -292,6 +324,7 @@ static int stream_attach(uint32_t i, uint32_t pid, uint32_t serial)
     s->ring = h->ring_bytes;
     s->session = h->session;
     s->block = shza_sample_bytes(s->format) * s->channels;
+    s->ch = s->channels > 2 ? SHZA_BUS : 2u;
     if (!s->event || h->size != sizeof *h || h->version != SHZA_VERSION || !s->block || s->channels > 8 ||
         s->rate < 8000 || s->rate > 192000 || h->block_align != s->block || s->ring < s->block || s->ring % s->block ||
         s->ring > SHZA_RING_MAX || (SIZE_T)SHZA_DATA_OFFSET + s->ring > size || s->session >= SHZA_MAX_SESSIONS) goto fail;
@@ -451,7 +484,7 @@ static void feed(stream_t *s, uint32_t want)
     if (first_needed > HIST) {                                  /* forget what the filter no longer looks at */
         drop = first_needed - HIST;
         if (drop > s->in_count) drop = s->in_count;
-        memmove(s->in, s->in + 2 * drop, (s->in_count - drop) * 2u * sizeof(float));
+        memmove(s->in, s->in + s->ch * drop, (s->in_count - drop) * s->ch * sizeof(float));
         s->in_count -= drop;
         s->pos -= drop;
         want = want > drop ? want - drop : 0;
@@ -463,7 +496,7 @@ static void feed(stream_t *s, uint32_t want)
         if (n > avail) n = (uint32_t)avail;
         if (n > (s->ring - at) / s->block) n = (s->ring - at) / s->block;
         if (!n) break;
-        shza_to_stereo(s->in + 2 * s->in_count, s->data + at, s->format, s->channels, n);
+        shza_convert(s->in + s->ch * s->in_count, s->ch, s->data + at, s->format, s->channels, n);
         s->in_count += n;
         s->src_read += n;
         r += (uint64_t)n * s->block;
@@ -477,11 +510,12 @@ static double source_position(const stream_t *s) { return (double)s->src_read - 
 /* One block into the sink. Returns 0 when there is nothing worth sending yet. */
 static int mix_block(void)
 {
-    static float acc[BLOCK * 2], tmp[BLOCK * 2];
+    static float bus[BLOCK * SHZA_BUS], tmp[BLOCK * SHZA_BUS], acc[BLOCK * 2], old[BLOCK * 2];
     static int16_t pcm[BLOCK * 2];
     const int urgent = sink_queued <= 1;
     uint32_t i, any = 0, all_full = 1;
     float peak_l = 0, peak_r = 0;
+    int multichannel = 0;
 
     for (i = 0; i < SHZA_MAX_STREAMS; ++i) {
         stream_t *s = streams[i];
@@ -494,7 +528,7 @@ static int mix_block(void)
     }
     if (!any || (!urgent && !all_full) || !sink_ready()) return 0;
 
-    memset(acc, 0, sizeof acc);
+    memset(bus, 0, sizeof bus);
     for (i = 0; i < SHZA_MAX_SESSIONS; ++i) ctl->sessions[i].peak = 0;
     for (i = 0; i < SHZA_MAX_STREAMS; ++i) {
         stream_t *s = streams[i];
@@ -510,14 +544,15 @@ static int mix_block(void)
         want = (uint32_t)(s->pos + (BLOCK - 1) * step) + HIST + 2u;
         feed(s, want);
         src0 = source_position(s);
-        n = shza_resample(&s->filter, s->in, s->in_count, &s->pos, step, tmp, BLOCK, urgent && !ring_frames(s));
+        n = shza_resample(&s->filter, s->in, s->ch, s->in_count, &s->pos, step, tmp, BLOCK, urgent && !ring_frames(s));
         if (!n) continue;
         se = &ctl->sessions[s->session];
         master = se->pid == s->pid ? (se->mute ? 0.0f : (float)se->volume / SHZA_UNITY) : 1.0f;
         gl = master * (float)SHZA_LOAD(&s->h->vol_l) / SHZA_UNITY;
         gr = master * (float)SHZA_LOAD(&s->h->vol_r) / SHZA_UNITY;
         if (!s->started) { s->gain_l = gl; s->gain_r = gr; s->started = 1; }
-        peak = shza_add(acc, tmp, n, s->gain_l, s->gain_r, gl, gr);
+        peak = shza_add(bus, tmp, s->ch, n, s->gain_l, s->gain_r, gl, gr);
+        if (s->ch == SHZA_BUS) multichannel = 1;
         s->gain_l = gl;
         s->gain_r = gr;
         s->fed = 1;
@@ -534,6 +569,15 @@ static int mix_block(void)
             g->src1 = source_position(s);
             ++s->seg_count;
         }
+    }
+    shza_fx_process(&fx, bus, acc, BLOCK, multichannel);
+    if (fx_fading) {                                        /* new settings: cross-fade so that nothing clicks */
+        shza_fx_process(&fx_old, bus, old, BLOCK, multichannel);
+        for (i = 0; i < BLOCK * 2u; ++i) {
+            const float t = (float)(i / 2u + 1u) / BLOCK;
+            acc[i] = old[i] + (acc[i] - old[i]) * t;
+        }
+        fx_fading = 0;
     }
     shza_limit_s16(pcm, acc, BLOCK, &limiter_gain);
     for (i = 0; i < BLOCK; ++i) {
@@ -599,6 +643,8 @@ int main(void)
     ctl->device_ok = 1;
     SHZA_STORE(&ctl->heartbeat_ms, GetTickCount64());
     SHZA_STORE(&ctl->server_pid, GetCurrentProcessId());
+    fx_seen = SHZA_LOAD(&ctl->fx_seq);
+    load_profile();
     ReleaseMutex(g_lock);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 
@@ -614,7 +660,8 @@ int main(void)
 
         want = ctl->selected_output;
         if (want > SHZA_MAX_OUTPUTS || (want && !outputs[want - 1].used)) want = 0;
-        if (want != sink_id) { sink_close(); sink_id = want; queue_target = QUEUE_MIN; }
+        if (want != sink_id && lock()) { sink_close(); sink_id = want; queue_target = QUEUE_MIN; load_profile(); ReleaseMutex(g_lock); }
+        apply_fx();
 
         for (i = 0; i < SHZA_MAX_STREAMS; ++i) if (streams[i] && streams[i]->used) handle_reset(streams[i]);
         sink_poll();

@@ -6,6 +6,7 @@
 
 long NTAPI NtShzSound(ULONG op, PVOID in, ULONG in_len, PVOID out, ULONG out_len, PULONG ret_len);
 #include "../../abi/shz_audio.h"
+#include "shza_profile.c"
 
 #define SERVER_STALE_MS 2000u
 #define SERVER_START_MS 8000u
@@ -405,6 +406,41 @@ void shza_meter(uint32_t *left, uint32_t *right)
     if (!attach() || !server_alive()) return;
     *left = g_ctl->peak_left;
     *right = g_ctl->peak_right;
+}
+
+/* ---------------------------------------------------------------- sound processing */
+static const uint16_t speakers_name[SHZA_NAME_CHARS] = { 'S', 'p', 'e', 'a', 'k', 'e', 'r', 's', 0 };
+
+void shza_fx_defaults_params(shza_fx_params *p)
+{
+    memset(p, 0, sizeof *p);
+    p->size = sizeof *p;
+    p->enabled = 1;
+    p->spatial_amount = 0.7f;
+}
+
+int shza_fx_get(shza_fx_params *p)
+{
+    shza_fx_defaults_params(p);
+    if (!attach() || !lock()) return 0;
+    if (server_alive() && g_ctl->fx.size == sizeof *p) *p = g_ctl->fx;
+    else shza_profile_load(speakers_name, p);
+    unlock();
+    return 1;
+}
+
+int shza_fx_set_params(const shza_fx_params *p)
+{
+    uint32_t id;
+    int ok;
+    if (p->size != sizeof *p || !attach() || !lock()) return 0;
+    g_ctl->fx = *p;
+    SHZA_STORE(&g_ctl->fx_seq, g_ctl->fx_seq + 1u);
+    id = g_ctl->selected_output;
+    ok = shza_profile_save(id && id <= SHZA_MAX_OUTPUTS ? g_ctl->outputs[id - 1].name : speakers_name, p);
+    unlock();
+    SetEvent(g_wake);
+    return ok;
 }
 
 /* ---------------------------------------------------------------- outputs */

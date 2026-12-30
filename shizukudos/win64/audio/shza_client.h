@@ -46,6 +46,11 @@ uint32_t shza_outputs(uint32_t *ids, uint16_t (*names)[SHZA_NAME_CHARS], uint32_
 uint32_t shza_selected_output(void);
 int shza_select_output(uint32_t id);
 
+/* ---- sound processing of the output now in use; setting also saves it as that device's profile */
+void shza_fx_defaults_params(shza_fx_params *p);
+int shza_fx_get(shza_fx_params *p);
+int shza_fx_set_params(const shza_fx_params *p);
+
 /* ---- providing an external output (48 kHz stereo signed 16-bit; see the pace rule in the .c file) */
 shza_output *shza_output_register(const wchar_t *device_name);
 uint32_t shza_output_read(shza_output *o, int16_t *pcm, uint32_t frames, uint32_t timeout_ms);

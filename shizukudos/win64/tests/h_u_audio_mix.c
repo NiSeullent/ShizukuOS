@@ -25,7 +25,7 @@ static double sine_error_db(double hz, uint32_t rate, double *out_gain)
         uint32_t add = 997, n;
         if (add > in_n - fed) add = in_n - fed;
         for (i = 0; i < add; ++i, ++fed, ++have) in[2 * have] = in[2 * have + 1] = (float)(0.5 * sin(2 * M_PI * hz * fed / rate));
-        n = shza_resample(&f, in, have, &pos, step, out + 2 * done, out_cap - done < 480 ? out_cap - done : 480, 0);
+        n = shza_resample(&f, in, 2, have, &pos, step, out + 2 * done, out_cap - done < 480 ? out_cap - done : 480, 0);
         done += n;
         if (!n && fed == in_n) break;
     }
@@ -60,14 +60,14 @@ int main(void)
         const uint8_t u8[2] = { 0, 255 };
         const uint8_t s24[6] = { 0x00, 0x00, 0x40, 0x00, 0x00, 0xc0 };
         const int16_t six[6] = { 100, 200, 1000, 3000, 10, 20 };
-        float o[4];
-        shza_to_stereo(o, u8, SHZA_FMT_U8, 2, 1);
+        float o[8];
+        shza_convert(o, 2, u8, SHZA_FMT_U8, 2, 1);
         CK("u8 extremes", o[0] == -1.0f && fabsf(o[1] - 127.0f / 128) < 1e-6f, "%f %f", o[0], o[1]);
-        shza_to_stereo(o, s24, SHZA_FMT_S24, 2, 1);
+        shza_convert(o, 2, s24, SHZA_FMT_S24, 2, 1);
         CK("s24 sign", o[0] == 0.5f && o[1] == -0.5f, "%f %f", o[0], o[1]);
-        shza_to_stereo(o, six, SHZA_FMT_S16, 6, 1);
-        CK("5.1 downmix keeps centre and surrounds, drops LFE", fabsf(o[0] * 32768 - (100 + 0.7071f * 1010)) < 1 &&
-           fabsf(o[1] * 32768 - (200 + 0.7071f * 1020)) < 1, "%f %f", o[0] * 32768, o[1] * 32768);
+        shza_convert(o, 8, six, SHZA_FMT_S16, 6, 1);
+        CK("5.1 channels keep their places", o[0] * 32768 == 100 && o[1] * 32768 == 200 && o[2] * 32768 == 1000 &&
+           o[3] * 32768 == 3000 && o[4] * 32768 == 10 && o[5] * 32768 == 20 && o[6] == 0, "%f %f", o[2] * 32768, o[5] * 32768);
     }
     for (i = 0; i < sizeof rates / sizeof rates[0]; ++i) {
         const double hz = rates[i] < 16000 ? 440.0 : 1000.0;
@@ -85,7 +85,7 @@ int main(void)
         uint32_t n;
         for (i = 0; i < 96000; ++i) in[2 * (i + 16)] = in[2 * (i + 16) + 1] = (float)(0.5 * sin(2 * M_PI * 36000.0 * i / 96000));
         shza_filter_build(&f, 2.0);
-        n = shza_resample(&f, in, 96016, &pos, 2.0, out, 48000, 0);
+        n = shza_resample(&f, in, 2, 96016, &pos, 2.0, out, 48000, 0);
         for (i = 100; i + 100 < n; ++i) p += (double)out[2 * i] * out[2 * i];
         p = 10 * log10(p / (n - 200) / 0.125 + 1e-30);
         CK("36 kHz at 96 kHz is rejected, not aliased", p < -50, "%.1f dB", p);
@@ -97,7 +97,7 @@ int main(void)
         uint32_t n;
         int same = 1;
         for (i = 0; i < 2000; ++i) in[i] = (float)((int)(i * 7919 % 65536) - 32768) / 32768.0f;
-        n = shza_resample(&f, in, 1000, &pos, 1.0, out, 1000, 0);
+        n = shza_resample(&f, in, 2, 1000, &pos, 1.0, out, 1000, 0);
         same = n == 1000 && !memcmp(in, out, sizeof in) && pos == 1000.0;
         CK("48 kHz passes through untouched", same, "n=%u", n);
     }
@@ -108,23 +108,25 @@ int main(void)
         double pos = 16;
         uint32_t a, b;
         shza_filter_build(&f, 0.5);
-        a = shza_resample(&f, in, 116, &pos, 0.5, out, 400, 0);
-        b = shza_resample(&f, in, 116, &pos, 0.5, out, 400, 1);
+        a = shza_resample(&f, in, 2, 116, &pos, 0.5, out, 400, 0);
+        b = shza_resample(&f, in, 2, 116, &pos, 0.5, out, 400, 1);
         CK("drain emits the tail and stops at the end", a + b == 200 && pos == 116.0, "%u+%u pos %f", a, b, pos);
     }
     {
-        static float acc[480 * 2], src[480 * 2];
+        static float acc[480 * 2], bus[480 * 8], src[480 * 2];
         static int16_t pcm[480 * 2];
         float gain = 1.0f, peak;
         int full = 0, k;
         for (i = 0; i < 960; ++i) src[i] = 0.25f;
-        memset(acc, 0, sizeof acc);
-        peak = shza_add(acc, src, 480, 1.0f, 0.5f, 1.0f, 0.5f);
+        memset(bus, 0, sizeof bus);
+        peak = shza_add(bus, src, 2, 480, 1.0f, 0.5f, 1.0f, 0.5f);
+        for (i = 0; i < 480; ++i) { acc[2 * i] = bus[8 * i]; acc[2 * i + 1] = bus[8 * i + 1]; }
         shza_limit_s16(pcm, acc, 480, &gain);
         CK("unity gain is bit exact", pcm[0] == 8192 && pcm[1] == 4096 && peak == 0.25f && gain == 1.0f, "%d %d %f", pcm[0], pcm[1], gain);
-        memset(acc, 0, sizeof acc);
-        shza_add(acc, src, 480, 0.0f, 0.0f, 1.0f, 1.0f);
-        CK("gain ramps instead of jumping", acc[0] == 0.0f && fabsf(acc[958] - 0.25f) < 0.001f && fabsf(acc[480] - 0.125f) < 0.001f, "%f %f", acc[480], acc[958]);
+        memset(bus, 0, sizeof bus);
+        shza_add(bus, src, 2, 480, 0.0f, 0.0f, 1.0f, 1.0f);
+        CK("gain ramps instead of jumping", bus[0] == 0.0f && fabsf(bus[479 * 8] - 0.25f) < 0.001f && fabsf(bus[240 * 8] - 0.125f) < 0.001f,
+           "%f %f", bus[240 * 8], bus[479 * 8]);
         for (k = 0; k < 20; ++k) {
             for (i = 0; i < 960; ++i) acc[i] = (float)(2.0 * sin(2 * M_PI * 1000 * (k * 480 + i / 2) / 48000.0));
             shza_limit_s16(pcm, acc, 480, &gain);

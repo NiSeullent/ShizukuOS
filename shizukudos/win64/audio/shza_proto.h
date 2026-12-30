@@ -43,6 +43,38 @@ enum {
     SHZA_SLOT_CLOSING       /* the client is gone: the mixer detaches and frees it */
 };
 
+/* ---- sound processing settings (shza_fx.h) */
+#define SHZA_EQ_BANDS 10u               /* 31 62 125 250 500 1k 2k 4k 8k 16k Hz */
+#define SHZA_PEQ_BANDS 16u
+enum { SHZA_PEQ_PEAK = 1, SHZA_PEQ_LOWSHELF, SHZA_PEQ_HIGHSHELF, SHZA_PEQ_LOWPASS, SHZA_PEQ_HIGHPASS, SHZA_PEQ_NOTCH };
+enum { SHZA_SPATIAL_OFF = 0, SHZA_SPATIAL_HEADPHONES, SHZA_SPATIAL_SPEAKERS };
+
+typedef struct {
+    uint32_t type;                      /* SHZA_PEQ_* */
+    float hz, gain_db, q;
+} shza_band;
+
+typedef struct {
+    uint32_t size;
+    uint32_t enabled;                   /* 0: everything bypassed (A/B comparison); surround sources are still downmixed */
+    float preamp_db;                    /* -24..+12 */
+    uint32_t eq_on;
+    float eq_db[SHZA_EQ_BANDS];         /* -12..+12 */
+    uint32_t peq_count;                 /* parametric bands, also used for headphone/room correction */
+    shza_band peq[SHZA_PEQ_BANDS];
+    float bass_db;                      /* 0..12, low shelf */
+    float bass_harmonics;               /* 0..1: adds overtones so small speakers seem to reach lower */
+    float treble_db;                    /* 0..12, high shelf */
+    float dialogue;                     /* 0..1: voice band of the centre */
+    float leveler;                      /* 0..1: evens out loudness between programmes, towards -18 LUFS */
+    float night;                        /* 0..1: compresses the dynamic range */
+    uint32_t spatial_mode;              /* SHZA_SPATIAL_* */
+    float spatial_amount;               /* 0..1 */
+    uint32_t upmix;                     /* derive centre and surrounds from stereo when spatial is on */
+    float balance;                      /* -1 (left) .. 1 (right) */
+    uint32_t mono;
+} shza_fx_params;
+
 typedef struct {
     volatile int32_t state;
     uint32_t pid, serial;
@@ -71,6 +103,8 @@ typedef struct {
     volatile uint32_t next_serial;
     volatile uint32_t peak_left, peak_right;
     volatile uint32_t underruns;            /* times the device ran dry while streams were playing */
+    volatile uint32_t fx_seq;               /* bumped by whoever changes fx (under the lock) */
+    shza_fx_params fx;                      /* settings in use for the selected output */
     shza_slot streams[SHZA_MAX_STREAMS];
     shza_output_slot outputs[SHZA_MAX_OUTPUTS];
     shza_session sessions[SHZA_MAX_SESSIONS];
