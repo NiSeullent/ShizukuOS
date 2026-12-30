@@ -5,10 +5,10 @@ use windows::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SW_MAXIMIZE,
+    EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsZoomed, PostMessageW, SW_MAXIMIZE,
     SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE,
-    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_VISIBLE,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -46,7 +46,8 @@ fn exe_of(pid: u32) -> String {
 
 fn is_program_window(h: HWND, own: u32) -> Option<u32> {
     unsafe {
-        if !IsWindowVisible(h).as_bool() || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
+        // The style, not IsWindowVisible: ShizukuOS answers FALSE for a minimized window, which must stay listed.
+        if GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_VISIBLE.0 == 0 || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
             return None;
         }
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
