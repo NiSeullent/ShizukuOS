@@ -75,6 +75,7 @@ struct shz_hid_layout {
     struct shz_hid_field fields[SHZ_HID_FIELDS];
     struct shz_hid_report reports[SHZ_HID_REPORTS];
     uint16_t count; uint8_t report_count,numbered,touchpad,pointer;
+    uint8_t gamepad,keyboard;          /* application collections present: joystick/gamepad, keyboard */
 };
 struct shz_hid_value { uint16_t page,usage; uint8_t group,flags; int32_t value; };
 struct shz_contact { int32_t x,y; uint16_t id; uint8_t active,has_x,has_y; };

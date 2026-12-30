@@ -18,11 +18,11 @@ ROOT = HERE.parent.parent
 COMMON = ROOT / "drivers/common"
 PRODUCTION = [COMMON / "device.c", COMMON / "native_sessions.c"] + [
     HERE / name for name in ("acpi.c", "firmware.c", "ec.c", "hid.c", "hidi2c.c", "sensors.c", "pointer_adapter.c", "ps2_touchpad.c",
-                           "lpss_i2c.c", "touchpad_i2c.c")
+                           "lpss_i2c.c", "touchpad_i2c.c", "gamepad.c")
 ] + [ROOT / "drivers/ahci_native/ahci.c", ROOT / "drivers/xhci_native/xhci.c"]
 TESTS = [COMMON / name for name in ("test_device.c", "test_ahci_session.c", "test_xhci_session.c")] + [
     HERE / name for name in ("test_acpi.c", "test_firmware.c", "test_ec.c", "test_hid.c", "test_sensors.c", "test_pointer_adapter.c", "test_ps2_touchpad.c",
-                           "test_touchpad_i2c.c")
+                           "test_touchpad_i2c.c", "test_gamepad.c")
 ]
 FLAGS = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
          "-Wconversion", "-Wshadow", "-fno-builtin"]

@@ -92,6 +92,8 @@ int shz_hid_parse_report(const uint8_t *p,size_t n,struct shz_hid_layout *out) {
                     app=0;
                     if(usage==0x000d0005u){l.touchpad=1;app=2;}
                     if(usage==0x00010002u){l.pointer=1;app=1;}
+                    if(usage==0x00010004u || usage==0x00010005u || usage==0x00010008u)l.gamepad=1;
+                    if(usage==0x00010006u || usage==0x00010007u)l.keyboard=1;
                 }
                 if(usage==0x000d0022u) {
                     if(next_group==SHZ_HID_CONTACTS)return SHZ_CAPACITY;
@@ -167,6 +169,8 @@ int shz_hid_decode(const struct shz_hid_layout *l,const uint8_t *p,size_t n,
         used=0;
         for(i=0;i<l->count;i++) if(l->fields[i].report==id) {
             const struct shz_hid_field *f=l->fields+i;int32_t value;int r=field_value(f,p,bits,&value);
+            /* An out-of-range value of a Null State field means "nothing": gamepad hats rest that way. */
+            if(r==SHZ_MALFORMED && ((f->flags&0x40u) || (f->page==1u && f->usage==0x39u)))continue;
             if(r)return r;
             if((f->flags&128u) && !value)continue;
             if((f->flags&128u) && (value<0 || value>65535))return SHZ_MALFORMED;
