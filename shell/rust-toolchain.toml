@@ -1,0 +1,6 @@
+# Pinned so CI and local builds use the same compiler and lints.
+[toolchain]
+channel = "1.97.1"
+components = ["clippy", "rustfmt"]
+# The OS image build compiles the shell for ShizukuOS itself.
+targets = ["x86_64-pc-windows-gnu"]
