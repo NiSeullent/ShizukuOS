@@ -141,6 +141,10 @@ typedef struct {
 #define SHZ_DRV_DEPENDENCY 0x2u         /* loaded because another image imports it (export driver, e.g. ndis.sys) */
 #define SHZ_DRV_USERS_SHIFT 8           /* (flags >> 8) & 0xff: images importing from it */
 
+/* ShizukuVM (kernel64/shvm.c, ABI abi/shz_vm.h) */
+#define SYSCALL_LIST_VM(X) \
+    X(NtShzVmQuery, 0x130) X(NtShzVmCreate, 0x131) X(NtShzVmMap, 0x132) X(NtShzVmRun, 0x133)
+
 enum {
 #define X(name, num) SYS_##name = num,
     SYSCALL_LIST(X)
@@ -156,8 +160,9 @@ enum {
     SYSCALL_LIST_NTDRV(X)
     SYSCALL_LIST_IPC_MISC(X)
     SYSCALL_LIST_IPC(X)
+    SYSCALL_LIST_VM(X)
 #undef X
-    SYS_MAX = 0x110                 /* every number below goes to sys_extended(); sysext.c rejects unrouted ranges */
+    SYS_MAX = 0x140                 /* every number below goes to sys_extended(); sysext.c rejects unrouted ranges */
 };
 
 /* NTSTATUS values used by the kernel (subset of ntstatus.h; same numeric values). */

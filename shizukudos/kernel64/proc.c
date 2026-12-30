@@ -26,6 +26,7 @@ void __attribute__((weak)) ipc_process_terminating(process_t *p) { (void)p; }   
 void __attribute__((weak)) ipc_process_teardown(process_t *p) { (void)p; }         /* IRPs, views, job accounting */
 void __attribute__((weak)) audio_process_teardown(process_t *p) { (void)p; }        /* stops an owned audio stream (audio.c) */
 void __attribute__((weak)) setup_native_process_teardown(process_t *p) { (void)p; } /* no native service when not linked */
+void __attribute__((weak)) shvm_process_teardown(process_t *p) { (void)p; }         /* guest memory views (shvm.c) */
 static uint64_t next_cid = 4;       /* process and thread ids share one namespace (NT's client-id table): unique ids */
 static uint64_t alloc_client_id(void)
 {
@@ -292,6 +293,7 @@ void process_teardown(process_t *p)
     ipc_process_teardown(p);
     audio_process_teardown(p);                  /* DMA stopped before the owner slot or address space is reused */
     setup_native_process_teardown(p);
+    shvm_process_teardown(p);                   /* guest pages belong to the machine, not to this address space */
     handles_close_all(p);
     if (p->token) {                             /* the primary token (sysk32_sec.c) */
         kobject_t *tok = p->token;

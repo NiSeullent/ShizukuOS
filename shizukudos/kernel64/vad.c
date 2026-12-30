@@ -189,7 +189,12 @@ static void unmap_pages(process_t *p, uint64_t start, uint64_t end)
 void vad_discard(process_t *p, uint64_t start, uint64_t end)
 {
     const vad_guard_t g = vad_lock(p);
-    unmap_free(p->pml4, start, end);
+    const unsigned i = vad_lower(p, start);
+    unsigned j;
+    for (j = i; j < p->vads.count && p->vads.v[j].start < end; ++j)
+        if (p->vads.v[j].kind == VK_VMGUEST) break;             /* never free a page a machine still maps */
+    if (j == p->vads.count || p->vads.v[j].start >= end)
+        unmap_free(p->pml4, start, end);
     vad_unlock(p, g);
 }
 
@@ -319,6 +324,8 @@ static int32_t vad_free_locked(process_t *p, uint64_t *base, uint64_t *size, uin
     v = vad_find(p, *base);
     if (v && v->kind == VK_VIEW)
         return (int32_t)0xC000001B;                     /* STATUS_UNABLE_TO_DELETE_SECTION: a view is unmapped, not freed */
+    if (v && v->kind == VK_VMGUEST)
+        return STATUS_ACCESS_DENIED;                    /* guest memory leaves only with its machine (shvm.c) */
     if (type == MEM_RELEASE) {
         if (!v)
             return STATUS_UNABLE_TO_FREE_VM;
@@ -342,9 +349,12 @@ static int32_t vad_free_locked(process_t *p, uint64_t *base, uint64_t *size, uin
         end = up(*base + *size);
         if (!*size || end <= start)
             return STATUS_INVALID_PARAMETER;
-        for (a = start; a < end; a = vad_find(p, a)->end)
+        for (a = start; a < end; a = vad_find(p, a)->end) {
             if (!vad_find(p, a))
                 return STATUS_INVALID_PARAMETER;
+            if (vad_find(p, a)->kind == VK_VMGUEST)
+                return STATUS_ACCESS_DENIED;
+        }
         if (vad_split(p, start) || vad_split(p, end))
             return STATUS_NO_MEMORY;
         for (a = start; a < end; a = vad_find(p, a)->end) {
@@ -370,6 +380,8 @@ static int32_t vad_free_locked(process_t *p, uint64_t *base, uint64_t *size, uin
 static void vad_apply_prot(process_t *p, vad_t *w, uint32_t new_prot)
 {
     uint64_t va;
+    if (w->kind == VK_VMGUEST)
+        return;                                 /* stays read/write: the nested tables map the same pages */
     w->prot = new_prot;
     if (w->kind == VK_VIEW) {
         for (va = w->start; va < w->end; va += PAGE_SIZE)
@@ -451,6 +463,8 @@ static int user_fault_in_locked(process_t *p, uint64_t addr, int write, int exec
         return STATUS_ACCESS_VIOLATION;         /* the address space is being (or has been) released */
     if (addr < USER_MIN || addr >= USER_TOP || !v || v->state != VAD_COMMITTED)
         return STATUS_ACCESS_VIOLATION;
+    if (v->kind == VK_VMGUEST && !vm_lookup(p->pml4, addr, 0))
+        return STATUS_ACCESS_VIOLATION;         /* every guest page is present; never demand-allocate here */
     if (v->kind == VK_VIEW) {                   /* may read the file: the descriptor pointer is stale afterwards */
         vad_drop_ticket(p, g);
         const int st = view_fault(p, v, addr, write, exec);
@@ -675,18 +689,20 @@ int user_fault_in(process_t *p, uint64_t addr, int write, int exec)
 }
 
 /* Removes the descriptors of the view mapped at `base` (its pages must already be unmapped: they belong to the section). */
-int32_t vad_remove_view(process_t *p, uint64_t base)
+int32_t vad_remove_kind(process_t *p, uint64_t base, uint32_t kind)
 {
     const vad_guard_t g = vad_lock(p);
     unsigned i = vad_lower(p, base);
     int found = 0;
-    while (i < p->vads.count && p->vads.v[i].alloc_base == base && p->vads.v[i].kind == VK_VIEW) {
+    while (i < p->vads.count && p->vads.v[i].alloc_base == base && p->vads.v[i].kind == kind) {
         vad_remove_at(p, i);
         found = 1;
     }
     vad_unlock(p, g);
     return found ? STATUS_SUCCESS : (int32_t)0xC0000019;   /* STATUS_NOT_MAPPED_VIEW */
 }
+
+int32_t vad_remove_view(process_t *p, uint64_t base) { return vad_remove_kind(p, base, VK_VIEW); }
 
 /* No section support linked in: a view descriptor cannot exist, but fail safely. */
 int __attribute__((weak)) view_fault(process_t *p, vad_t *v, uint64_t addr, int write, int exec)
