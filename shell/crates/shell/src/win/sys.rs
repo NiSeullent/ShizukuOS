@@ -133,9 +133,18 @@ const LOOK_SHADOWS: u32 = 2;
 pub fn set_appearance(dark: bool) {
     static SET: OnceLock<Option<unsafe extern "system" fn(u32) -> i32>> = OnceLock::new();
     let f = SET.get_or_init(|| proc("user32.dll", b"ShzSetDesktopAppearance\0").map(|f| unsafe { std::mem::transmute(f) }));
+    let flags = LOOK_SHADOWS | if dark { LOOK_DARK } else { 0 };
     if let Some(f) = f {
         unsafe {
-            f(LOOK_SHADOWS | if dark { LOOK_DARK } else { 0 });
+            f(flags);
+        }
+    }
+    // The compositor's glass, shadows and window animations (dwmapi).
+    if let Some(f) = proc("dwmapi.dll", b"DwmShzSetAppearance\0") {
+        // SAFETY: it takes the same flags and returns an HRESULT.
+        unsafe {
+            let f: unsafe extern "system" fn(u32) -> i32 = std::mem::transmute(f);
+            f(flags);
         }
     }
 }

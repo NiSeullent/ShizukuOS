@@ -7,7 +7,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, WM_CLOSE,
+    SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE,
     WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
@@ -98,21 +98,22 @@ pub fn alive(h: HWND) -> bool {
 pub fn activate(h: HWND) {
     unsafe {
         if IsIconic(h).as_bool() {
-            let _ = ShowWindow(h, SW_RESTORE);
+            let _ = ShowWindowAsync(h, SW_RESTORE);
         }
         let _ = SetForegroundWindow(h);
     }
 }
 
+/// ShowWindowAsync: the owner's thread runs it, which also works for other processes on ShizukuOS.
 pub fn minimize(h: HWND) {
     unsafe {
-        let _ = ShowWindow(h, SW_MINIMIZE);
+        let _ = ShowWindowAsync(h, SW_MINIMIZE);
     }
 }
 
 pub fn toggle_zoom(h: HWND) {
     unsafe {
-        let _ = ShowWindow(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
+        let _ = ShowWindowAsync(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
     }
 }
 
@@ -134,7 +135,7 @@ pub fn rect(h: HWND) -> RECT {
 pub fn place(h: HWND, r: RECT) {
     unsafe {
         if IsZoomed(h).as_bool() || IsIconic(h).as_bool() {
-            let _ = ShowWindow(h, SW_RESTORE);
+            let _ = ShowWindowAsync(h, SW_RESTORE);
         }
         let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
     }
