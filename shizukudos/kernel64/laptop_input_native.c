@@ -8,11 +8,15 @@
 #include "../../drivers/xhci_usb/hid_host.h"
 #include "../../drivers/xhci_usb/hid_keyboard.h"
 #include "../../drivers/shz_laptop/ps2_touchpad.h"
+#include "i2c_touchpad_native.h"
+#include "hid_input.h"
+#include "usb_xpad.h"
 
 #define LIN_MAX_CONTROLLERS 4u
 #define LIN_POLL_MS 2
 #define LIN_SLOTS 32u
 #define LIN_SOURCES 24u          /* keyboards and pointers with something to release */
+#define LIN_HID 16u              /* other HID interfaces handed to hid_input.c */
 
 struct lin_controller {
     volatile uint32_t *regs;
@@ -28,7 +32,16 @@ struct lin_source {
 };
 static struct lin_controller g_controller[LIN_MAX_CONTROLLERS];
 static struct lin_source g_source[LIN_SOURCES];
+struct lin_hid {
+    struct lin_controller *k;    /* NULL: free */
+    uint32_t id;
+    int handle;
+};
+static struct lin_hid g_hid_if[LIN_HID];
+/* Function drivers for interfaces that are not HID (drivers/xhci_usb/usb_function.h), asked in this order. */
+static const struct xhcih_class *const g_classes[] = { &k64_xpad_class };
 static struct k64_lin_status g_status;
+static volatile uint8_t g_i2c_buttons;            /* held on the I2C touchpad */
 
 /* ---------------------------------------------------------------- xhci_ops: MMIO, coherent contiguous DMA, clock */
 static int op_read32(void *c, uint32_t off, uint32_t *v)
@@ -97,7 +110,7 @@ static const struct hidkbd_sink g_keys = { 0, key_out };
 static uint8_t all_buttons(void)
 {
     unsigned i;
-    uint8_t b = 0;
+    uint8_t b = (uint8_t)(g_i2c_buttons | k64_hid_buttons());
     for (i = 0; i < LIN_SOURCES; ++i)
         if (g_source[i].id) b |= g_source[i].buttons;
     return b;
@@ -109,6 +122,11 @@ static void on_keyboard(void *c, uint32_t id, const uint8_t report[8])
     if (!s) return;
     ++g_status.reports;
     hidkbd_report(&s->kbd, report, shz_time_ns() / 1000u, &g_keys);
+}
+static void on_i2c_pointer(int32_t dx, int32_t dy, uint8_t buttons, int32_t wheel)
+{
+    g_i2c_buttons = buttons;
+    gin_hw_pointer(dx, dy, 0, all_buttons(), wheel);
 }
 /* Absolute devices (tablets, touch screens) cover the whole screen. */
 static int32_t scale(int32_t v, int32_t min, int32_t max, uint32_t pixels)
@@ -167,6 +185,51 @@ static void on_sleep(void *c, uint32_t us)
     (void)c;
     if (us >= 1000u) thread_sleep_ms(us / 1000u);
     else __asm__ volatile("pause");
+}
+
+uint8_t k64_lin_buttons(void) { return all_buttons(); }
+
+/* ---------------------------------------------------------------- other HID interfaces -> hid_input.c */
+static int hid_output(void *c, const uint8_t *report, uint32_t length)
+{
+    const struct lin_hid *e = c;
+    if (!e->k || !e->k->h) return -1;
+    return xhcih_hid_output(e->k->h, e->id, k64_hid_numbered(e->handle), report, length);
+}
+static int on_hid_attach(void *c, const uint8_t *descriptor, uint32_t length, uint16_t vendor, uint16_t product,
+                         uint32_t id)
+{
+    struct lin_hid *e = 0;
+    struct k64_hid_transport t;
+    unsigned i;
+    int handle;
+    for (i = 0; i < LIN_HID && !e; ++i)
+        if (!g_hid_if[i].k) e = &g_hid_if[i];
+    if (!e) return -1;
+    t.context = e;
+    t.output = hid_output;
+    handle = k64_hid_attach(descriptor, length, vendor, product, &t);
+    if (handle <= 0) return -1;
+    e->k = c;
+    e->id = id;
+    e->handle = handle;
+    ++g_status.opens;
+    return handle;
+}
+static void on_hid_input(void *c, int handle, const uint8_t *report, uint32_t length)
+{
+    (void)c;
+    ++g_status.reports;
+    k64_hid_input(handle, report, length);
+}
+static void on_hid_poll(void *c, int handle) { (void)c; k64_hid_poll(handle); }
+static void on_hid_detach(void *c, int handle)
+{
+    unsigned i;
+    (void)c;
+    k64_hid_detach(handle);
+    for (i = 0; i < LIN_HID; ++i)
+        if (g_hid_if[i].k && g_hid_if[i].handle == handle) g_hid_if[i].k = 0;
 }
 
 /* ---------------------------------------------------------------- PS/2 Synaptics absolute route (i8042 aux, via gfx_input.c) */
@@ -253,7 +316,9 @@ static void route_intel_ports(const pci_dev_t *pd)
 static int open_controller(struct lin_controller *k, const pci_dev_t *pd)
 {
     struct xhci_ops ops = { 0, op_read32, op_write32, op_allocate, op_release, op_sync, op_now_us, op_relax, op_write8 };
-    struct xhcih_sink sink = { 0, on_keyboard, on_pointer, on_detached, on_attached, on_failed, on_sleep };
+    struct xhcih_sink sink = { 0, on_keyboard, on_pointer, on_detached, on_attached, on_failed, on_sleep,
+                               on_hid_attach, on_hid_input, on_hid_poll, on_hid_detach,
+                               g_classes, (uint32_t)(sizeof g_classes / sizeof g_classes[0]) };
     struct xhci_config cfg;
     struct xhcih *h;
     uint64_t bar, size;
@@ -350,11 +415,16 @@ void k64_laptop_input_init(void)
 {
     g_status.ps2_touchpad = "not probed: absolute route is implemented (k64_laptop_ps2_open/feed) but gin_init does not yet call "
                             "gin_ps2_touchpad_probe (core integrator call site); Synaptics pads work as standard relative mice";
-    g_status.i2c_touchpad = "refused: no I2C controller/GPIO/IRQ grant or hidi2c transport owner exists in Kernel64";
+    k64_i2c_touchpad_start(on_i2c_pointer);                  /* before the USB thread: both walk PCI configuration space */
     g_status.state = K64_LIN_IDLE;
     if (!thread_create("usbinput", lin_main, 0)) kprintf("K64 usb-input: cannot start the input thread\n");
 }
-void k64_laptop_input_status(struct k64_lin_status *out) { if (out) *out = g_status; }
+void k64_laptop_input_status(struct k64_lin_status *out)
+{
+    if (!out) return;
+    *out = g_status;
+    out->i2c_touchpad = k64_i2c_touchpad_status();
+}
 
 #else  /* Supervisor profile: no PCI devices are passed through */
 void k64_laptop_input_init(void) {}

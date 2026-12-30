@@ -379,6 +379,12 @@ int shz_auth_sound_control_allowed(process_t *p) {
     if(s.uid<1000||s.uid>=1000+authority.count||!s.session||s.auth_id!=(((uint64_t)s.uid<<32)|s.session))return 0;
     return (s.integrity==0x2000&&!s.roles)||(s.integrity>=0x3000&&s.roles==SHZ_ROLE_ADMIN);
 }
+uint32_t shz_auth_clipboard_uid(process_t *p) {return subject(p).uid;}
+int shz_auth_desktop_data_allowed(process_t *p) {
+    const shz_subject s=subject(p);
+    if(!realm_active()&&!s.flags&&!is_logon_broker(p))return 1;
+    return !s.flags&&s.uid>=1000&&s.session&&s.integrity>=0x2000&&!is_logon_broker(p);
+}
 int shz_auth_syscall_allowed(process_t *p,uint32_t n) {
     shz_subject s=subject(p);
     /* A fresh sandbox has no inherited sockets. Deny all network operations,
@@ -392,7 +398,10 @@ int shz_auth_syscall_allowed(process_t *p,uint32_t n) {
     case SYS_NtShzBlkRead:case SYS_NtShzSetupBlkRead:case SYS_NtDeviceIoControlFile:
     case SYS_NtShzBlkWrite:case SYS_NtShzBlkBatch:case SYS_NtShzBlkControl:case SYS_NtShzBlkDiscard:
         s=subject(p);return s.uid&&s.roles==SHZ_ROLE_ADMIN&&s.integrity>=0x3000&&!s.flags;
-    case SYS_NtCreateNamedPipeFile:case SYS_NtUserClipboard:return 0;
+    case SYS_NtCreateNamedPipeFile:return 0;
+    /* Copy and paste for a signed-in session, never for a sandbox or the logon helper. Contents stay with the
+     * account that put them there (gfx_clip.c). */
+    case SYS_NtUserClipboard:return shz_auth_desktop_data_allowed(p);
     case SYS_NtShutdownSystem:return !s.flags&&s.integrity>=0x2000;
     default:return 1;
     }

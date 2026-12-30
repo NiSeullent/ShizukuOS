@@ -364,7 +364,25 @@ enum {
     SHZ_IN_RAWGET,                      /* a = HRAWINPUT -> buf = shz_rawrec_t (fails once the record was overwritten) */
     SHZ_IN_RAWLIST,                     /* -> out0 = SHZ_RAW_* bits registered by this process, out1 = kbd flags | mouse flags << 32,
                                            buf (16 bytes) = the kbd and mouse target hwnds */
+    SHZ_IN_PADGET,                      /* a = game controller slot 0..SHZ_PADS-1 -> buf = shz_pad_t */
+    SHZ_IN_PADRUMBLE,                   /* a = slot, b = low-frequency motor 0..65535, c = high-frequency motor */
 };
+/* Game controllers, whatever the transport, in XInput's layout: `buttons` are XINPUT_GAMEPAD_* bits (0x0400 is the guide
+ * button), sticks are positive right and up, triggers run 0..255. A process that may not read input (no foreground
+ * window on the desktop) is given the connected controllers at rest. */
+#define SHZ_PADS 4u
+#define SHZ_PAD_XBOX360 1u
+#define SHZ_PAD_XBOXONE 2u
+#define SHZ_PAD_PLAYSTATION 3u
+#define SHZ_PAD_HID 4u                  /* any other HID gamepad or joystick */
+typedef struct {
+    uint32_t connected, packet;         /* packet changes whenever the state does */
+    uint16_t buttons;
+    uint8_t left_trigger, right_trigger;
+    int16_t lx, ly, rx, ry;
+    uint16_t vendor, product;
+    uint8_t type, rumble, reserved[2];  /* SHZ_PAD_*; rumble = 1 when the motors can be driven */
+} shz_pad_t;
 #define SHZ_RAW_KEYBOARD 1u             /* HID usage page 1, usage 6 */
 #define SHZ_RAW_MOUSE 2u                /* HID usage page 1, usage 2 */
 #define SHZ_RAW_HANDLE_KEYBOARD 1u      /* RAWINPUTHEADER.hDevice of the PS/2 devices (0 for SendInput-injected input) */
@@ -429,7 +447,12 @@ enum {
     SHZ_WOP_SET_TITLE_ART,              /* the title drawn by user32 with the outline fonts: w x h coverage bytes (rows of w) at
                                            bits, w <= SHZ_TITLE_ART_W, h <= SHZ_TITLE_ART_H; w = 0 drops it. A new window text
                                            drops it too */
+    SHZ_WOP_CAPTURE,                    /* the composed screen: x, y, w, h (screen) into bits (0x00RRGGBB rows of stride);
+                                           no window. -> alpha = a number that changes with the screen. Used by gdi32 for
+                                           reads of the screen DC (kernel64/gfx_capture.c) */
 };
+#define SHZ_WDA_SECURE 0x5345u          /* SetWindowDisplayAffinity: while such a window covers the screen (a lock screen),
+                                           nothing can be captured */
 
 /* ---- effects (kernel64/gfx_fx.c, exported to applications by dwmapi.dll) ---- */
 typedef struct {

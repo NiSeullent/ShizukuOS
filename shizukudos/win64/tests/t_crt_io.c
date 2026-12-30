@@ -76,6 +76,18 @@ int main(void)
         U_CHECK("fseek from the end", crt_fseek(f, -2, 2) == 0 && crt_fgetc(f) == '\r' && crt_fgetc(f) == '\n' && crt_fgetc(f) == -1);
         crt_fclose(f);
     }
+    /* ---- msvcrt.fwrite on a ucrtbase stream writes to that stream, not to stderr */
+    {
+        HMODULE m = LoadLibraryW(L"msvcrt.dll");
+        size_t (*old_fwrite)(const void *, size_t, size_t, void *) =
+            m ? (size_t (*)(const void *, size_t, size_t, void *))(void *)GetProcAddress(m, "fwrite") : 0;
+        f = crt_fopen("CRTIO4.TXT", "wb");
+        U_CHECK("msvcrt.fwrite takes a ucrtbase stream", old_fwrite && f && old_fwrite("abc", 1, 3, f) == 3);
+        if (f) crt_fclose(f);
+        n = raw_bytes(L"CRTIO4.TXT", buf, sizeof buf);
+        U_CHECK("the bytes are in the file", n == 3 && !memcmp(buf, "abc", 3));
+        crt_remove("CRTIO4.TXT");
+    }
     /* ---- append and update modes */
     f = crt_fopen("CRTIO1.TXT", "ab");
     U_CHECK("append mode writes at the end", f && crt_fwrite("tail", 1, 4, f) == 4 && crt_fclose(f) == 0);

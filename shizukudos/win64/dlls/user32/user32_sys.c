@@ -946,7 +946,7 @@ DLLAPI BOOL WINAPI SetWindowDisplayAffinity(HWND hwnd, DWORD aff)
 {
     shz_winop_t o;
     U32_NEED_GFX(FALSE);
-    if (aff != WDA_NONE && aff != WDA_MONITOR && aff != 0x11 /* WDA_EXCLUDEFROMCAPTURE */) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (aff != WDA_NONE && aff != WDA_MONITOR && aff != 0x11 /* WDA_EXCLUDEFROMCAPTURE */ && aff != SHZ_WDA_SECURE) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     memset(&o, 0, sizeof o);
     o.op = SHZ_WOP_SET_AFFINITY;
     o.hwnd = H2U(hwnd);

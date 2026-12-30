@@ -28,6 +28,8 @@ static queue_guard_t queue_enter(void) { queue_guard_t g={irq_save(),k64_rq_lock
 static void queue_leave(queue_guard_t g) { k64_rq_unlock(&runqueues,g.ticket);irq_restore(g.flags); }
 static shz_ap_work_pool_t storage __attribute__((aligned(4096))),*ap_work_pool;
 static unsigned ap_cohort_count;static uint32_t ap_cohort_stop;
+static unsigned ap_user;                          /* shz.smp=user is another mode: off here */
+void sched_recall(thread_t *t) { (void)t; }       /* only moves threads in that mode */
 static thread_t *ap_cohort_idle[K64_CPU_MAX];
 static struct { thread_t *thread;uint64_t loops,seen,completed_count,completed_cpu_mask;uint32_t hash; } ap_cohort_work[K64_CPU_MAX][2];
 #define AP_WORK_PAGES ((sizeof(shz_ap_work_pool_t)+PAGE_SIZE-1)/PAGE_SIZE)

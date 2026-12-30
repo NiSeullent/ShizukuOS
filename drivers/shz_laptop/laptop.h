@@ -75,6 +75,7 @@ struct shz_hid_layout {
     struct shz_hid_field fields[SHZ_HID_FIELDS];
     struct shz_hid_report reports[SHZ_HID_REPORTS];
     uint16_t count; uint8_t report_count,numbered,touchpad,pointer;
+    uint8_t gamepad,keyboard;          /* application collections present: joystick/gamepad, keyboard */
 };
 struct shz_hid_value { uint16_t page,usage; uint8_t group,flags; int32_t value; };
 struct shz_contact { int32_t x,y; uint16_t id; uint8_t active,has_x,has_y; };
@@ -123,7 +124,9 @@ struct shz_i2c_ops {
      * QUARANTINED retains transport DMA and requires drain before reuse. */
     int (*transfer)(void *,uint16_t address,const uint8_t *,size_t tx_bytes,
                     uint8_t *,size_t rx_bytes,uint32_t timeout_us);
-    int (*interrupt)(void *,int *asserted); /* normalized active-low level */
+    /* Normalized active-low level. NULL selects polled mode: no GPIO line, a
+     * zero-length input means "nothing pending" and RESET completion is timed. */
+    int (*interrupt)(void *,int *asserted);
     int (*drain)(void *,uint32_t timeout_us); /* real controller DMA drain */
     uint64_t (*now_us)(void *);
     void (*relax)(void *);
@@ -137,6 +140,8 @@ struct shz_hidi2c {
     uint16_t address,descriptor_register; uint32_t command_known; int last_error;
     uint8_t buffer[SHZ_HID_DESCRIPTOR_MAX]; /* retained on transport quarantine */
 };
+#define SHZ_HIDI2C_POWER_SETTLE_US 10000u
+#define SHZ_HIDI2C_RESET_SETTLE_US 100000u
 int shz_hidi2c_open(struct shz_hidi2c *,const struct shz_i2c_ops *,
                     uint64_t owner,uint64_t generation,uint16_t address,
                     uint16_t descriptor_register,uint32_t timeout_us);
