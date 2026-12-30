@@ -229,7 +229,8 @@ pub fn volumes() -> Vec<Volume> {
                     letter,
                     label: from_wide(&label),
                     file_system: from_wide(&fs),
-                    ram: kind == DRIVE_RAMDISK,
+                    // "SHZFS" is the in-memory system volume.
+                    ram: kind == DRIVE_RAMDISK || from_wide(&fs) == "SHZFS",
                     removable: kind == DRIVE_REMOVABLE || kind == DRIVE_CDROM,
                     total,
                     free,

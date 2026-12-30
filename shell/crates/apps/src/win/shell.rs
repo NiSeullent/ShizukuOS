@@ -12,7 +12,8 @@ use windows_sys::Win32::System::DataExchange::{
 };
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows_sys::Win32::System::Threading::{CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW};
-use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath};
+use windows_sys::Win32::UI::Shell::{FOLDERID_Profile, SHGetKnownFolderPath};
+use windows_sys::core::GUID;
 
 use super::{CoTaskMemFree, wide};
 
@@ -23,11 +24,12 @@ const DROPFILES_LEN: usize = 20;
 const DROPEFFECT_COPY: u32 = 1;
 const DROPEFFECT_MOVE: u32 = 2;
 
-pub fn documents() -> Option<PathBuf> {
+/// A shell known folder of this user.
+pub fn known(id: &GUID) -> Option<PathBuf> {
     let mut path = null_mut();
     // SAFETY: the returned string is freed with CoTaskMemFree.
     unsafe {
-        let hr = SHGetKnownFolderPath(&FOLDERID_Documents, 0, null_mut(), &mut path);
+        let hr = SHGetKnownFolderPath(id, 0, null_mut(), &mut path);
         let found = (hr >= 0 && !path.is_null()).then(|| {
             let mut n = 0;
             while *path.add(n) != 0 {
@@ -36,8 +38,12 @@ pub fn documents() -> Option<PathBuf> {
             PathBuf::from(String::from_utf16_lossy(std::slice::from_raw_parts(path, n)))
         });
         CoTaskMemFree(path.cast());
-        found
+        found.filter(|p| !p.as_os_str().is_empty())
     }
+}
+
+pub fn home() -> Option<PathBuf> {
+    known(&FOLDERID_Profile).or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
 }
 
 struct Clipboard;

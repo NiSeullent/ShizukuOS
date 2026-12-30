@@ -224,7 +224,9 @@ pub fn run(spec: Spec, make: impl FnOnce(HWND) -> Box<dyn App>) {
             WS_EX_LAYERED | WS_EX_APPWINDOW,
             class.as_ptr(),
             title.as_ptr(),
-            WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU,
+            // No WS_THICKFRAME: ShizukuOS would inset the client area by it
+            // whatever WM_NCCALCSIZE says. Edge resizing is started below.
+            WS_POPUP | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU,
             x,
             y,
             w,
@@ -413,6 +415,32 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_NCCALCSIZE if wp != 0 => 0,
         WM_NCHITTEST => hit_test(hwnd, lp),
+        WM_NCLBUTTONDOWN if (HTLEFT..=HTBOTTOMRIGHT).contains(&(wp as u32)) => {
+            let edge = wp as u32 - HTLEFT + WMSZ_LEFT;
+            // SAFETY: the system's own sizing loop on our window.
+            unsafe { DefWindowProcW(hwnd, WM_SYSCOMMAND, (SC_SIZE | edge) as WPARAM, lp) }
+        }
+        WM_SIZING => {
+            // SAFETY: lp points at the rectangle being proposed.
+            let r = unsafe { &mut *(lp as *mut RECT) };
+            let (w, h) = MIN_SIZE.get();
+            let edge = wp as u32;
+            if r.right - r.left < w {
+                if matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) {
+                    r.left = r.right - w;
+                } else {
+                    r.right = r.left + w;
+                }
+            }
+            if r.bottom - r.top < h {
+                if matches!(edge, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT) {
+                    r.top = r.bottom - h;
+                } else {
+                    r.bottom = r.top + h;
+                }
+            }
+            1
+        }
         WM_GETMINMAXINFO => {
             // SAFETY: lp points at the system's MINMAXINFO.
             let info = unsafe { &mut *(lp as *mut MINMAXINFO) };

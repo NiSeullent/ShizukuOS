@@ -31,6 +31,9 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, SYSTEMTIME, WPARAM};
 use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
 use windows_sys::Win32::System::Time::SystemTimeToFileTime;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_APPS, VK_F10};
+use windows_sys::Win32::UI::Shell::{
+    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, SetTimer, SetWindowTextW, WM_APP};
 
 use super::{App, Chrome, GLASS_DARK, GLASS_LIGHT, GLASS_NO_RIM, GLASS_REGULAR, Glass, Input, Spec, shell, sys, wide};
@@ -132,7 +135,12 @@ struct Files {
 // Disk reading
 
 fn entry_of(name: String, meta: &std::fs::Metadata) -> Entry {
-    Entry::new(name, meta.is_dir(), meta.file_size(), meta.last_write_time(), meta.file_attributes())
+    let mut attrs = meta.file_attributes();
+    // Hidden even where the file system did not keep the attribute.
+    if name.eq_ignore_ascii_case(ops::TRASH_DIR) {
+        attrs |= model::ATTR_HIDDEN;
+    }
+    Entry::new(name, meta.is_dir(), meta.file_size(), meta.last_write_time(), attrs)
 }
 
 fn code(e: &std::io::Error) -> u32 {
@@ -251,22 +259,23 @@ fn art() -> Art {
     art
 }
 
+/// The user's folders that exist; Documents is made if it is missing.
 fn known_folders() -> Vec<Place> {
-    let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) else { return Vec::new() };
-    let documents = shell::documents().unwrap_or_else(|| home.join("Documents"));
-    let base = documents.parent().map(Path::to_path_buf).unwrap_or_else(|| home.clone());
-    let _ = std::fs::create_dir_all(&documents);
-    let place = |name: &str, path: PathBuf, icon| {
-        path.is_dir().then(|| Place { name: name.to_string(), path: path.to_string_lossy().into_owned(), icon, eject: false })
+    if let Some(documents) = shell::known(&FOLDERID_Documents) {
+        let _ = std::fs::create_dir_all(documents);
+    }
+    let place = |name: &str, path: Option<PathBuf>, icon| {
+        let path = path.filter(|p| p.is_dir())?;
+        Some(Place { name: name.to_string(), path: path.to_string_lossy().into_owned(), icon, eject: false })
     };
     [
-        place("홈", home.clone(), PlaceIcon::Home),
-        place("바탕 화면", home.join("Desktop"), PlaceIcon::Desktop),
-        place("문서", documents, PlaceIcon::Documents),
-        place("다운로드", base.join("Downloads"), PlaceIcon::Downloads),
-        place("그림", base.join("Pictures"), PlaceIcon::Pictures),
-        place("음악", base.join("Music"), PlaceIcon::Music),
-        place("동영상", base.join("Videos"), PlaceIcon::Videos),
+        place("홈", shell::home(), PlaceIcon::Home),
+        place("바탕 화면", shell::known(&FOLDERID_Desktop), PlaceIcon::Desktop),
+        place("문서", shell::known(&FOLDERID_Documents), PlaceIcon::Documents),
+        place("다운로드", shell::known(&FOLDERID_Downloads), PlaceIcon::Downloads),
+        place("그림", shell::known(&FOLDERID_Pictures), PlaceIcon::Pictures),
+        place("음악", shell::known(&FOLDERID_Music), PlaceIcon::Music),
+        place("동영상", shell::known(&FOLDERID_Videos), PlaceIcon::Videos),
     ]
     .into_iter()
     .flatten()
@@ -1486,7 +1495,15 @@ impl Files {
             text.draw(pm, &message, x + 18.0, y + 24.0, 13.0, Weight::Medium, label, None);
         }
         if let Some(o) = &self.overlay {
-            gfx::fill_rect(pm, 0.0, 0.0, w, h, rgba(0, 0, 0, 0.22));
+            // Dim the window, not the transparent corners around it.
+            let radius = if self.b.rounded { macrust_ui::settings::WINDOW_R } else { 0.0 };
+            if radius > 0.0
+                && let Some(p) = gfx::surface(0.0, 0.0, w, h, radius)
+            {
+                gfx::fill(pm, &p, rgba(0, 0, 0, 0.22));
+            } else {
+                gfx::fill_rect(pm, 0.0, 0.0, w, h, rgba(0, 0, 0, 0.22));
+            }
             let (x, y, cw, ch) = self.card();
             self.panel(pm, x, y, cw, ch, 18.0);
             let (dismiss, confirm) = self.dialog_buttons();
@@ -1767,7 +1784,7 @@ pub fn run(args: &[String]) {
     let path = args
         .first()
         .cloned()
-        .or_else(|| std::env::var("USERPROFILE").ok().filter(|p| Path::new(p).is_dir()))
+        .or_else(|| shell::home().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "C:\\".to_string());
     super::run(Spec { class: CLASS, title: "파일", size: WIN, min: MIN }, move |hwnd| Box::new(Files::new(hwnd, path)));
 }
