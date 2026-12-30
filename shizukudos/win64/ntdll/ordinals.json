@@ -513,6 +513,14 @@
     "NtShzSetupTarget": 510,
     "ZwShzSetupTarget": 511,
     "NtShutdownSystem": 512,
-    "ZwShutdownSystem": 513
+    "ZwShutdownSystem": 513,
+    "NtShzGpuFence": 514,
+    "ZwShzGpuFence": 515,
+    "NtShzGpuResourceCreate2": 516,
+    "ZwShzGpuResourceCreate2": 517,
+    "NtShzGpuSubmit2": 518,
+    "ZwShzGpuSubmit2": 519,
+    "NtShzGpuTransfer2": 520,
+    "ZwShzGpuTransfer2": 521
   }
 }
