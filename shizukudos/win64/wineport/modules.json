@@ -393,54 +393,6 @@
    }
   },
   {
-   "name": "dwmapi",
-   "link": [
-    "user32"
-   ],
-   "dynamic_imports": [
-    {
-     "dll": "user32.dll",
-     "fail": "0",
-     "functions": [
-      "EnumDisplaySettingsExW",
-      "SetThreadDpiAwarenessContext"
-     ]
-    }
-   ],
-   "tests": {
-    "subtests": [
-     "dwmapi"
-    ],
-    "link": [
-     "dwmapi",
-     "user32"
-    ],
-    "dynamic_imports": [
-     {
-      "dll": "dwmapi.dll",
-      "fail": "0x80004001",
-      "functions": [
-       "DwmFlush"
-      ]
-     },
-     {
-      "dll": "user32.dll",
-      "fail": "0",
-      "functions": [
-       "EnumDisplaySettingsA"
-      ]
-     },
-     {
-      "dll": "kernel32.dll",
-      "fail": "0",
-      "functions": [
-       "QueueUserAPC"
-      ]
-     }
-    ]
-   }
-  },
-  {
    "name": "userenv",
    "link": [
     "advapi32"
