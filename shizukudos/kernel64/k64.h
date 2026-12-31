@@ -183,6 +183,7 @@ struct thread {
     uint32_t ready_cpu, on_cpu;                  /* perCPU queue and live-stack ownership */
     uint32_t ap_kernel_cohort;                  /* immutable pre-INIT: 1 historical cohort, 2 restricted work service */
     uint32_t aging_service_left;                /* unrenewable aged-dispatch timer budget; RUNNING only */
+    uint32_t user_streak;                       /* shz.smp=user: timer ticks in ring 3 since the last system call */
     uint32_t fs_mechanism;                      /* >0: account authority acting for the system (sfs_mount.h) */
 };
 void sched_init(void);
@@ -249,6 +250,13 @@ int thread_set_sched_policy(thread_t *t, unsigned priority, unsigned quantum_tic
 int thread_get_sched_policy(thread_t *t, sched_policy_t *out);
 void sched_get_stats(sched_stats_t *out);         /* bounded IRQ-protected diagnostic snapshot */
 int sched_validate(void);                       /* bounded queue/state integrity diagnostic */
+/* shz.smp=user (sched.c): the other CPUs run programs' ring-3 code; everything else stays on the boot CPU. */
+int sched_user_prepare(unsigned count);         /* before INIT: idle threads for the APs */
+int sched_user_mode(void);
+void sched_user_offload_check(uint64_t rflags); /* BSP timer, from ring 3: may continue on an AP */
+void sched_to_home(void);                       /* current user thread continues on the boot CPU */
+void sched_recall(thread_t *t);                 /* BSP: `t` is not running on another CPU when this returns */
+void sched_user_report(void);
 #define KSTACK_BYTES 32768u
 
 /* ---- ipc64.c ---- */
