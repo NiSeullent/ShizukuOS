@@ -1,0 +1,11 @@
+{
+  "libs": ["xaudio2_9"],
+  "description": "XAudio2 and X3DAudio",
+  "forwarders": [
+    "XAudio2Create = xaudio2_9.XAudio2Create",
+    "CreateAudioReverb = xaudio2_9.CreateAudioReverb",
+    "CreateAudioVolumeMeter = xaudio2_9.CreateAudioVolumeMeter",
+    "X3DAudioInitialize = xaudio2_9.X3DAudioInitialize",
+    "X3DAudioCalculate = xaudio2_9.X3DAudioCalculate"
+  ]
+}
