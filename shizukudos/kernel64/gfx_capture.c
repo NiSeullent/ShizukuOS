@@ -102,7 +102,7 @@ int32_t cap_winop(process_t *cur, shz_winop_t *o)
     if (o->w <= 0 || o->h <= 0 || o->w > 16384 || o->h > 16384 || o->x < -16384 || o->x > 16384 || o->y < -16384 ||
         o->y > 16384 || o->stride < (uint32_t)o->w * 4u || !o->bits)
         return STATUS_INVALID_PARAMETER;
-    if (!shz_auth_desktop_data_allowed(cur)) return STATUS_ACCESS_DENIED;
+    if (!shz_auth_desktop_data_allowed(cur) || gfx_lock_hides((uint32_t)cur->pid)) return STATUS_ACCESS_DENIED;
     line_bytes = (uint64_t)o->w * 4;
     line = gfx_pages_alloc(line_bytes);
     if (!line) return STATUS_NO_MEMORY;

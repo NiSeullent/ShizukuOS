@@ -11,11 +11,13 @@ pub struct Settings {
     pub icon_size: f32,
     pub magnified_size: f32,
     pub wallpaper: String,
+    /// Minutes without input before the screen locks; 0 never.
+    pub lock_after: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { dark: false, magnification: true, autohide: false, icon_size: 48.0, magnified_size: 68.0, wallpaper: "drop".into() }
+        Self { dark: false, magnification: true, autohide: false, icon_size: 48.0, magnified_size: 68.0, wallpaper: "drop".into(), lock_after: 10 }
     }
 }
 
@@ -30,6 +32,7 @@ fn parse(text: &str) -> Settings {
             "dock_autohide" => s.autohide = value == "true",
             "icon_size" => s.icon_size = value.parse().unwrap_or(s.icon_size).clamp(24.0, 128.0),
             "magnified_size" => s.magnified_size = value.parse().unwrap_or(s.magnified_size).clamp(24.0, 160.0),
+            "lock_after" => s.lock_after = value.parse().unwrap_or(s.lock_after),
             "wallpaper" if !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') => {
                 s.wallpaper = value.into();
             }
