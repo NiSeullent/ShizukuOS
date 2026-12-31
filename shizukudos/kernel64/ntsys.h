@@ -115,6 +115,9 @@
 /* Bluetooth 0x110 (kernel64/bthci.c, ABI abi/shz_bt.h): accepted only from the BTHSVC.EXE the kernel started */
 #define SYSCALL_LIST_BT(X) \
     X(NtShzBluetooth, 0x110)
+/* Cameras (kernel64/camera.c, ABI abi/shz_camera.h): one multiplexed call */
+#define SYSCALL_LIST_CAMERA(X) \
+    X(NtShzCamera, 0x120)
 
 /* Installer 0xb0-0xbf (kernel64/setup_sys.c): block-device enumeration and raw sector I/O for SHZSETUP.EXE until the
  * storage track's raw-sector syscalls (0xf0-0xff) are merged, plus the post-setup power request. See setup_abi.h. */
@@ -160,6 +163,7 @@ enum {
     SYSCALL_LIST_MISC(X)
     SYSCALL_LIST_GPU(X)
     SYSCALL_LIST_AUDIO(X)
+    SYSCALL_LIST_CAMERA(X)
     SYSCALL_LIST_SETUP(X)
     SYSCALL_LIST_BLK(X)
     SYSCALL_LIST_NTDRV(X)
