@@ -45,6 +45,7 @@ struct ChromeKey {
     body_h: i32,
     corner: u8,
     dark: bool,
+    composed: bool,
 }
 
 /// Target size and list rect.
@@ -493,6 +494,7 @@ impl Spotlight {
             body_h: bh as i32,
             corner: (self.corner.value * 255.0).round() as u8,
             dark: ctx.theme.dark,
+            composed: ctx.compositor,
         };
         if self.open.value >= 1.0 {
             self.draw_body(pm, ctx, key);
@@ -527,6 +529,7 @@ impl Spotlight {
             bx + inset, by + inset, bw - 2.0 * inset, bh - 2.0 * inset, pill - inset, RADIUS * s - inset, t,
         );
         let separator = s.max(1.0).round();
+        let composed = ctx.pane(bx, by, bw, bh, pill + (RADIUS * s - pill) * t, crate::Material::Regular);
         {
             let mut chrome = self.chrome.borrow_mut();
             if chrome.as_ref().is_none_or(|(k, _)| *k != key) {
@@ -534,15 +537,17 @@ impl Spotlight {
                     // The broad blur doesn't need a different texture for
                     // each subpixel of the morph. Keep its cache bounded.
                     let r = pill + (RADIUS * s - pill) * t;
-                    ctx.shadow(RADIUS * s, 26.0 * s).draw(&mut c, bx, by + 16.0 * s, bw, bh, gfx::fade(th.shadow(), 1.1));
-                    ctx.shadow(r.round(), 1.5 * s).draw(&mut c, bx, by, bw, bh, rgba(0, 0, 0, 0.1));
-                    reveal::feather_shadow(&mut c, s);
-                    if let Some(p) = shape(0.0) {
+                    if !composed {
+                        ctx.shadow(RADIUS * s, 26.0 * s).draw(&mut c, bx, by + 16.0 * s, bw, bh, gfx::fade(th.shadow(), 1.1));
+                        ctx.shadow(r.round(), 1.5 * s).draw(&mut c, bx, by, bw, bh, rgba(0, 0, 0, 0.1));
+                        reveal::feather_shadow(&mut c, s);
+                    }
+                    if !composed && let Some(p) = shape(0.0) {
                         gfx::fill(&mut c, &p, th.panel());
                         gfx::stroke(&mut c, &p, th.panel_border(), 1.0);
                         gfx::glass_edge(&mut c, &p, s.max(1.0), th.dark, if th.dark { 0.65 } else { 0.80 });
                     }
-                    if th.dark && let Some(p) = shape(1.0) {
+                    if !composed && th.dark && let Some(p) = shape(1.0) {
                         gfx::stroke(&mut c, &p, th.panel_rim(), 1.0);
                     }
                     let extra = bh - fh.round();

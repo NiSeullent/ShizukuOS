@@ -49,7 +49,9 @@ pub fn data_dir() -> PathBuf {
         CoTaskMemFree(path.cast());
         found
     };
-    let dir = base.unwrap_or_else(std::env::temp_dir).join("macRust");
+    // The same fallback as the shell's, so both read and write one file.
+    let base = base.or_else(|| std::env::var_os("APPDATA").map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("C:\\SHZ"));
+    let dir = base.join("macRust");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }

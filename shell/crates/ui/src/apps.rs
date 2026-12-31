@@ -757,7 +757,12 @@ impl Apps {
         let s = self.scale;
         let th = ctx.theme;
         let key = ChromeKey { w: pm.width(), h: pm.height(), scale: s.to_bits(), dark: th.dark, backdrop: self.backdrop_id };
-        {
+        if ctx.compositor {
+            // Nothing costly to cache, and the glass slab is reported on
+            // every drawing.
+            pm.data_mut().fill(0);
+            self.draw_chrome(pm, ctx);
+        } else {
             let mut chrome = self.chrome.borrow_mut();
             if chrome.as_ref().is_none_or(|(k, _)| *k != key) {
                 *chrome = Pixmap::new(key.w, key.h).map(|mut c| {

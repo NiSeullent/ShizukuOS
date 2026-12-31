@@ -1137,6 +1137,13 @@ void u32_private_message(const shz_msg_t *m)
     case SHZ_WM_ASYNCSHOW:
         if (IsWindow(U2H(m->hwnd))) ShowWindow(U2H(m->hwnd), (int)m->wparam);
         break;
+    case SHZ_WM_ASYNCPOS: {
+        const uint64_t at = (uint64_t)m->wparam, how = (uint64_t)m->lparam;
+        if (IsWindow(U2H(m->hwnd)))
+            SetWindowPos(U2H(m->hwnd), (HWND)(intptr_t)(int32_t)(how >> 32), (int16_t)at, (int16_t)(at >> 16),
+                         (int16_t)(at >> 32), (int16_t)(at >> 48), (UINT)how);
+        break;
+    }
     case SHZ_WM_WINEVENT:
         u32_winevent_deliver((void *)(uintptr_t)m->wparam);
         break;
