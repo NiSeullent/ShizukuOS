@@ -20,6 +20,9 @@ typedef int (*k64_acpi_read_fn)(void *ctx, uint64_t pa, void *dst, uint32_t len)
 
 /* 0 when a FADT was read; has_s5 and reset_port tell which actions it describes. */
 int k64_acpi_power_parse(k64_acpi_read_fn read, void *ctx, uint64_t rsdp, k64_acpi_power_t *out);
+/* Calls visit() for the DSDT and every SSDT: physical address and length, header included. */
+void k64_acpi_each_aml(k64_acpi_read_fn read, void *ctx, uint64_t rsdp,
+                       void (*visit)(void *, uint64_t, uint32_t), void *visit_ctx);
 /* Looks for `Name(\_S5_, Package(){a, b, ...})` in AML bytes. 0 and *a, *b when found. */
 int k64_acpi_find_s5(const uint8_t *aml, uint32_t len, uint8_t *a, uint8_t *b);
 #endif

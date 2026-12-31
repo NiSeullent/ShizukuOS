@@ -3,6 +3,14 @@
   "ordinals": {
     "KiUserApcDispatcher": 1,
     "KiUserExceptionDispatcher": 2,
+    "RtlInitializeBitMap": 2000,
+    "RtlSetBits": 2001,
+    "RtlClearBits": 2002,
+    "RtlAreBitsSet": 2003,
+    "RtlAreBitsClear": 2004,
+    "RtlTimeToSecondsSince1970": 2005,
+    "RtlSecondsSince1970ToTime": 2006,
+    "RtlCreateUnicodeStringFromAsciiz": 2007,
     "LdrAddDllDirectory": 3,
     "LdrAddRefDll": 4,
     "LdrGetDllDirectory": 5,
@@ -540,13 +548,7 @@
     "ZwShzGpuSubmit2": 537,
     "NtShzGpuTransfer2": 538,
     "ZwShzGpuTransfer2": 539,
-    "RtlInitializeBitMap": 540,
-    "RtlSetBits": 541,
-    "RtlClearBits": 542,
-    "RtlAreBitsSet": 543,
-    "RtlAreBitsClear": 544,
-    "RtlTimeToSecondsSince1970": 545,
-    "RtlSecondsSince1970ToTime": 546,
-    "RtlCreateUnicodeStringFromAsciiz": 547
+    "NtShzCamera": 540,
+    "ZwShzCamera": 541
   }
 }
