@@ -55,6 +55,7 @@ def standalone64_extra_sources():
             drivers / "xhci_native" / "xhci.c", drivers / "xhci_usb" / "xhci_usb.c",
             drivers / "xhci_usb" / "hid_interrupt.c", drivers / "usb_native" / "ntwu_usb.c",
             drivers / "xhci_usb" / "hid_host.c", drivers / "xhci_usb" / "hid_keyboard.c", drivers / "xhci_usb" / "usb_msc.c",
+            drivers / "xhci_usb" / "usb_audio.c",
             drivers / "shz_laptop" / "hid.c", drivers / "shz_laptop" / "gamepad.c", drivers / "shz_laptop" / "touch.c",
             drivers / "shz_laptop" / "pointer_adapter.c",
             drivers / "shz_laptop" / "ps2_touchpad.c", drivers / "common" / "device.c",
