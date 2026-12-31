@@ -20,6 +20,9 @@ void shz_accounts_init(shz_accounts *,shz_entropy,void *);
 int shz_account_register(shz_accounts *,const shz_subject *,int,const char *,const void *,size_t,uint32_t);
 int shz_account_login(shz_accounts *,const char *,const void *,size_t,uint64_t,shz_subject *);
 int shz_account_elevate(shz_accounts *,const char *,const void *,size_t,uint64_t,shz_subject *);
+/* The password of account `uid`, with the same lockout as signing in; no session is made. */
+int shz_account_check(shz_accounts *,uint32_t,const void *,size_t,uint64_t);
+int shz_account_set_password(shz_accounts *,uint32_t,const void *,size_t,const void *,size_t,uint64_t);
 int shz_subject_access(const shz_subject *,const shz_subject *);
 int shz_subject_path(const shz_subject *,const char *,int);
 #endif

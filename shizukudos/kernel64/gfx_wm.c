@@ -635,11 +635,12 @@ void wm_compose(const shz_rect_t *r0)
             if (g_win[i].used && (g_win[i].exstyle & WS_EX_LAYERED_)) { g_under = gfx_pages_alloc((uint64_t)g_fb.width * g_fb.height * 4); break; }
     }
     for (w = DESKTOP->child; w; w = w->next)                        /* occlusion: start at the topmost window covering r */
-        if (covers_opaquely(w, &r)) { top = w; break; }
+        if (!gfx_lock_hides(w->pid) && covers_opaquely(w, &r)) { top = w; break; }
     if (!top) {
-        if (DESKTOP->surf) blit_surface(DESKTOP->surf, DESKTOP->sw, DESKTOP->sh, 0, 0, &r);
+        if (g_lock_on) fillc(r.left, r.top, r.right, r.bottom, 0, &r);
+        else if (DESKTOP->surf) blit_surface(DESKTOP->surf, DESKTOP->sw, DESKTOP->sh, 0, 0, &r);
         else fillc(r.left, r.top, r.right, r.bottom, SHZ_DESKTOP_RGB, &r);
-        fx_slot(0, &r);
+        if (!g_lock_on) fx_slot(0, &r);
         for (w = DESKTOP->child; w && w->next; w = w->next) { }
     } else {
         w = top;
@@ -656,9 +657,9 @@ void wm_compose(const shz_rect_t *r0)
                 fx_window_end(w, &r);
             }
         }
-        fx_slot(w, &r);                                             /* animations at this window's z position */
+        if (!g_lock_on) fx_slot(w, &r);                             /* animations at this window's z position */
     }
-    fx_orphans(&r);
+    if (!g_lock_on) fx_orphans(&r);
     gin_draw_pointer(&r);
     gfx_fb_present(r.left, r.top, r.right - r.left, r.bottom - r.top);
 }
@@ -808,7 +809,8 @@ static void wm_fix_activation(void)
     if (g_fg_q && g_fg_q->used && g_fg_q->active) return;
     g_fg_q = 0;
     for (w = DESKTOP->child; w; w = w->next)
-        if (w->q && wm_is_visible(w) && !(w->exstyle & SHZ_WS_EX_NOACTIVATE) && !(w->style & SHZ_WS_DISABLED)) {
+        if (w->q && wm_is_visible(w) && !(w->exstyle & SHZ_WS_EX_NOACTIVATE) && !(w->style & SHZ_WS_DISABLED) &&
+            !gfx_lock_hides(w->pid)) {
             w->q->active = w->handle;
             g_fg_q = w->q;
             foreground_changed(before);
@@ -816,6 +818,26 @@ static void wm_fix_activation(void)
             return;
         }
     foreground_changed(before);
+}
+
+/* ---------------------------------------------------------------- lock screen */
+int g_lock_on;
+uint32_t g_lock_pid;
+
+void wm_lockscreen(int on, uint32_t pid)
+{
+    const shz_rect_t all = { 0, 0, (int32_t)g_fb.width, (int32_t)g_fb.height };
+    mutex_lock(&gfx_lock);
+    g_lock_on = on;
+    g_lock_pid = on ? pid : 0;
+    g_fg_q = 0;                                     /* keys go nowhere until an allowed window is activated */
+    gin_lockscreen_changed();
+    if (g_fb.width) {                               /* no display yet: nothing was drawn */
+        fx_reset();
+        wm_fix_activation();
+        wm_damage(&all);
+    }
+    mutex_unlock(&gfx_lock);
 }
 
 /* ---------------------------------------------------------------- window life cycle */
