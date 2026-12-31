@@ -275,12 +275,67 @@ static void storage(void)
     CHECK(bt_keys_import(stack, bad, 3) == BT_E_INVALID);
 }
 
+/* ---------------------------------------------------------------- headphones */
+static void play(uint32_t frames)
+{
+    int16_t pcm[480 * 2];
+    uint32_t i;
+    for (i = 0; i < 480 * 2; ++i) pcm[i] = (int16_t)((i / 2 % 100) < 50 ? 4000 : -4000);
+    while (frames >= 480) {
+        CHECK(bt_audio_write(stack, sim.audio_id, pcm, 480) == 480);
+        sim_run(&sim, 1);
+        frames -= 480;
+    }
+}
+
+static void headphones(void)
+{
+    struct bt_device_info d;
+    uint8_t blob[BT_KEYS_MAX];
+    int16_t silent[2] = {0};
+    size_t n;
+    fresh();
+    sim.headset = 1;
+    power_on();
+    CHECK(bt_scan(stack, 1) == BT_OK);
+    sim_run(&sim, 2);
+    CHECK(find("Headphones", &d) && (d.flags & BT_DEV_AUDIO));
+    CHECK(bt_pair(stack, &d.addr) == BT_OK);
+    sim_run(&sim, 30);                                   /* pairing, then the stream set up */
+    CHECK(find("Headphones", &d) && (d.flags & BT_DEV_BONDED) && (d.flags & BT_DEV_ENCRYPTED));
+    CHECK(sim.hs_configured && sim.hs_started && sim.audio_starts == 1 && sim.audio_id);
+    CHECK(bt_audio_write(stack, sim.audio_id + 1000u, silent, 1) == 0);
+    play(48000);                                         /* one second */
+    CHECK(sim.media_packets >= 70 && sim.sbc_frames >= 370 && sim.sbc_frames <= 375);
+    sim_headset_suspends(&sim);
+    sim_run(&sim, 1);
+    CHECK(sim.audio_stops == 1 && bt_audio_write(stack, sim.audio_id, silent, 1) == 0);
+    CHECK(bt_disconnect(stack, &d.addr) == BT_OK);
+    sim_run(&sim, 3);
+    /* After a restart the stored key is used and the stream comes back. */
+    n = sim.blob_len;
+    CHECK(n > 8);
+    memcpy(blob, sim.blob, n);
+    fresh();
+    sim.headset = sim.hs_has_key = 1;
+    CHECK(bt_keys_import(stack, blob, n) == BT_OK);
+    power_on();
+    CHECK(find("Headphones", &d) && (d.flags & BT_DEV_AUDIO) && (d.flags & BT_DEV_BONDED));
+    CHECK(bt_connect(stack, &d.addr) == BT_OK);
+    sim_run(&sim, 30);
+    CHECK(sim.hs_started && sim.audio_starts == 1);
+    CHECK(bt_power(stack, 0) == BT_OK);                  /* switching the radio off ends the stream */
+    sim_run(&sim, 2);
+    CHECK(sim.audio_stops == 1);
+}
+
 int main(void)
 {
     stack = malloc(bt_stack_size());
     assert(stack);
     vectors();
     keyboard();
+    headphones();
     refusals();
     mouse(0);
     mouse(1);
