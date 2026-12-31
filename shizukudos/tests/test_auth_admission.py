@@ -60,6 +60,10 @@ static void iocp_free(kobject_t *o){(void)o;assert(0);}
 static void job_free(kobject_t *o){(void)o;assert(0);}
 static void timer_free(kobject_t *o){(void)o;assert(0);}
 static void port_object_free(kobject_t *o){(void)o;assert(0);}
+/* Lock screen state lives in lockscreen.c; no case here locks. */
+int32_t k64_lock_engage(const shz_subject *w,const char *n){(void)w;(void)n;assert(0);return 0;}
+void k64_lock_release(void){assert(0);}
+uint32_t k64_lock_pid(void){assert(0);return 0;}
 '''
 
 
