@@ -97,8 +97,10 @@ static int rtl_probe(const pci_dev_t *d, uint8_t mac[6])
     k_outl((uint16_t)(io + R_RBSTART), (uint32_t)phys((const void *)rx_buf));
     for (i = 0; i < 4; ++i)
         k_outl((uint16_t)(io + R_TSAD0 + 4 * i), (uint32_t)phys(tx_buf[i]));
-    /* RCR: AB | APM (broadcast + our unicast), WRAP, RBLEN=32K, unlimited DMA burst, no early receive threshold. */
-    k_outl((uint16_t)(io + R_RCR), 0x08u | 0x02u | 0x80u | (2u << 11) | (7u << 8) | (7u << 13));
+    k_outl((uint16_t)(io + 0x08), 0xffffffffu);       /* MAR0-7: every multicast hash bucket (IPv6 needs multicast) */
+    k_outl((uint16_t)(io + 0x0c), 0xffffffffu);
+    /* RCR: AB | AM | APM (broadcast, multicast, our unicast), WRAP, RBLEN=32K, unlimited DMA burst, no early receive threshold. */
+    k_outl((uint16_t)(io + R_RCR), 0x08u | 0x04u | 0x02u | 0x80u | (2u << 11) | (7u << 8) | (7u << 13));
     k_outl((uint16_t)(io + R_TCR), 0x03000700u);        /* IFG 96 ns, unlimited DMA burst */
     k_outb((uint16_t)(io + R_CR), CR_RE | CR_TE);
     k_outw((uint16_t)(io + R_CAPR), 0xfff0);            /* read pointer starts at -16 */
@@ -139,7 +141,7 @@ static void rx_reset(void)
     k_outb((uint16_t)(io + R_CR), CR_TE);               /* RE off, then on: the chip restarts at the ring start */
     k_outb((uint16_t)(io + R_CR), CR_RE | CR_TE);
     k_outl((uint16_t)(io + R_RBSTART), (uint32_t)phys((const void *)rx_buf));
-    k_outl((uint16_t)(io + R_RCR), 0x08u | 0x02u | 0x80u | (2u << 11) | (7u << 8) | (7u << 13));
+    k_outl((uint16_t)(io + R_RCR), 0x08u | 0x04u | 0x02u | 0x80u | (2u << 11) | (7u << 8) | (7u << 13));
     rx_off = 0;
     k_outw((uint16_t)(io + R_CAPR), 0xfff0);
 }

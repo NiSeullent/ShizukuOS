@@ -94,25 +94,43 @@ static int32_t give_sync_handle(process_t *p,kobject_t *o,uint64_t output,uint32
     return STATUS_SUCCESS;
 }
 
+static int64_t g_filetime_base;                     /* FILETIME at shz_time_ns() == 0 */
+
 int64_t filetime_now(void)
 {
     /* FILETIME epoch 1601; wall clock comes from the Supervisor (real RTC in the platform), read once: the time then advances
      * with the monotonic nanosecond clock. Adding that clock's sub-second part to each fresh whole-second RTC reading made
      * the result jump by up to a second either way (the two clocks' seconds do not start together), so a time taken later
      * could read earlier. */
-    static int64_t base;                                /* FILETIME at shz_time_ns() == 0 */
     const uint64_t ns = shz_time_ns();
-    if (!base) {
+    if (!g_filetime_base) {
         hcreg_t secs = 0;
         int64_t b;
         uint64_t f;
         shz_hcall(SHZ_HC_WALLTIME, 0, 0, &secs);
         b = (int64_t)(secs + 11644473600ull) * 10000000ll - (int64_t)(ns / 100);
         f = irq_save();
-        if (!base) base = b;
+        if (!g_filetime_base) g_filetime_base = b;
         irq_restore(f);
     }
-    return base + (int64_t)(ns / 100);
+    return g_filetime_base + (int64_t)(ns / 100);
+}
+
+/* NtSetSystemTime: moves the wall clock only (timers and waits use the monotonic clock). The RTC is left alone, so another
+ * system on the same PC keeps its own reading of it; the time service sets the clock again at the next boot. */
+static int32_t set_system_time(process_t *p, uint64_t in, uint64_t old)
+{
+    int64_t t, before;
+    uint64_t f;
+    if (copy_from_user(p, &t, in, 8)) return STATUS_ACCESS_VIOLATION;
+    /* 2000-01-01 .. 2100-01-01: a wild value would break certificate checks and file times. */
+    if (t < 125911584000000000ll || t >= 157469184000000000ll) return STATUS_INVALID_PARAMETER;
+    before = filetime_now();
+    f = irq_save();
+    g_filetime_base = t - (int64_t)(shz_time_ns() / 100);
+    irq_restore(f);
+    if (old && copy_to_user(p, old, &before, 8)) return STATUS_ACCESS_VIOLATION;
+    return STATUS_SUCCESS;
 }
 
 int32_t sys_extended(process_t *p, struct regs *r, uint32_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4)
@@ -340,6 +358,7 @@ int32_t sys_extended(process_t *p, struct regs *r, uint32_t num, uint64_t a1, ui
         int64_t t = filetime_now();
         return copy_to_user(p, a1, &t, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
     }
+    case SYS_NtSetSystemTime: return set_system_time(p, a1, a2);
     case SYS_NtQueryInformationProcess: {                   /* (handle, class, buf, len, retlen) */
         process_t *t = a1 == CURRENT_PROCESS_HANDLE ? p : 0;
         if (!t) { kobject_t *o = handle_lookup(p, a1, OB_PROCESS); t = o ? o->u.proc.p : 0; }

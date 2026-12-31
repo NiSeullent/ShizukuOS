@@ -50,6 +50,50 @@ def make_photos(root):
     return pic
 
 
+def make_music(root):
+    """Three tones, synchronised lyrics for the first and a playlist of all three."""
+    import math
+    import struct
+    import wave
+    music = root / "MUSIC"
+    music.mkdir()
+    for name, freq in (("alpha", 330), ("bravo", 440), ("charlie", 550)):
+        with wave.open(str(music / f"{name}.wav"), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(22050)
+            w.writeframes(b"".join(struct.pack("<h", int(6000 * math.sin(2 * math.pi * freq * i / 22050)))
+                                   for i in range(22050 * 90)))
+    (music / "alpha.lrc").write_text("".join(f"[00:{s:02d}.00]가사 {s}초 줄\n" for s in range(0, 60, 3)), encoding="utf-8")
+    (music / "list.m3u8").write_text("#EXTM3U\nalpha.wav\nbravo.wav\n# comment\ncharlie.wav\nmissing.mp3\n", encoding="utf-8")
+
+
+def make_disc(root):
+    """A disc image with a long name, a folder and a Korean name."""
+    tree = root.parent / "disc"
+    (tree / "docs").mkdir(parents=True)
+    (tree / "사진 모음").mkdir()
+    (tree / "readme.txt").write_text("hello from the disc\n")
+    (tree / "docs" / "long_file_name_example.bin").write_bytes(bytes(range(256)) * 300)
+    (tree / "사진 모음" / "a.txt").write_text("x\n")
+    subprocess.run(["xorriso", "-as", "mkisofs", "-J", "-input-charset", "utf-8", "-o", str(root / "DISC.ISO"), str(tree)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def batch(lines, files=None):
+    """More than one program in one boot, through seq_runner.c."""
+    def make(root):
+        if files:
+            files(root)
+        (root / "SEQ.TXT").write_text("".join(line + "\n" for line in lines), encoding="utf-8", newline="\r\n")
+        subprocess.run(["x86_64-w64-mingw32-gcc", "-O1", "-Wall", "-Wextra", "-Werror", "-municode", "-ffreestanding",
+                        "-fno-builtin", "-nostdlib", "-Wl,--entry,start", "-Wl,--subsystem,console",
+                        str(HERE / "seq_runner.c"), "-lkernel32", "-o", str(root / "SEQ.EXE")], check=True)
+    return {"image": "D:\\SEQ.EXE", "args": "", "files": make}
+
+
+AUDIO = ["-audiodev", "none,id=snd0", "-device", "AC97,audiodev=snd0"]
+
 # Each step: ("wait", regex) | ("key", "ctrl+r") | ("shot", name) | ("sleep", seconds)
 SCENARIOS = {
     "sapphire": {
@@ -191,6 +235,8 @@ def run(name, spec, args):
         finally:
             proc.kill()
             proc.wait()
+        for name_on_disk in spec.get("collect", []):
+            subprocess.run(["mcopy", "-s", "-n", "-i", str(disk), f"::/{name_on_disk}", str(out)], env=env, check=False)
         (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         print(f"{name}: {'PASS' if result['passed'] else 'FAIL'} {result['steps_done']}/{result['steps']}"
               + ("" if result["passed"] else f"  {result['error']}"))
@@ -216,6 +262,103 @@ SCENARIOS["sapphire_mouse"] = dict(SCENARIOS["sapphire"], steps=[
     ("drag", (766, 396, 800, 396)), ("sleep", 4), ("key", "ctrl+s"), ("wait", r"SAPPHIRE SAVED .*verified=1"),
     ("sleep", 2), ("shot", "tools"),
 ])
+
+
+SCENARIOS["music"] = {
+    **batch(["run C:\\SHZ\\SYS64\\MUSIC.EXE D:\\MUSIC\\list.m3u8", "echo FIRST-CLOSED",
+             "run C:\\SHZ\\SYS64\\MUSIC.EXE"], make_music),
+    "qemu": AUDIO,
+    "steps": [
+        ("wait", r"MUSIC PLAYLIST tracks=3"), ("wait", r"MUSIC LYRICS lines=20"), ("wait", r"MUSIC PLAY index=\d+ paused=0"),
+        ("wait", r"MUSIC READY"), ("sleep", 6), ("shot", "lyrics"),
+        ("key", "s"), ("wait", r"MUSIC SHUFFLE on=1"), ("key", "s"), ("wait", r"MUSIC SHUFFLE on=0"),
+        ("key", "r"), ("wait", r"MUSIC REPEAT mode=1"),
+        ("key", "a"), ("wait", r"MUSIC AB stage=1"), ("sleep", 3), ("key", "b"), ("wait", r"MUSIC AB stage=2"),
+        ("sleep", 5), ("shot", "ab"), ("key", "l"), ("sleep", 2), ("shot", "nolyrics"),
+        ("key", "t"), ("wait", r"MUSIC SLEEP minutes=15"),
+        ("key", "audionext"), ("wait", r"MUSIC PLAY index=\d+"), ("wait", r"MUSIC MEDIAKEY id=3"),
+        ("key", "audioplay"), ("wait", r"MUSIC MEDIAKEY id=2"),
+        ("key", "c"), ("wait", r"MUSIC SEARCH shown=1"), ("sleep", 1), ("shot", "search"),
+        ("key", "h"), ("wait", r"MUSIC SEARCH shown=1"), ("key", "ret"), ("wait", r"MUSIC PLAY index=\d+"),
+        ("key", "ctrl+s"), ("sleep", 3), ("key", "ret"), ("wait", r"MUSIC PLAYLIST-SAVED ok=1 tracks=\d+"),
+        ("sleep", 7), ("key", "alt+f4"), ("wait", r"FIRST-CLOSED"),
+        ("wait", r"MUSIC READY tracks=\d+ resume=\d{3,}"), ("sleep", 4), ("shot", "resumed"),
+    ],
+}
+
+def make_short(root):
+    """Three ten-second tones, so that the end of a song and the end of the list are reached quickly."""
+    import math
+    import struct
+    import wave
+    music = root / "SHORT"
+    music.mkdir()
+    for name, freq in (("one", 330), ("two", 440), ("three", 550)):
+        with wave.open(str(music / f"{name}.wav"), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(22050)
+            w.writeframes(b"".join(struct.pack("<h", int(6000 * math.sin(2 * math.pi * freq * i / 22050)))
+                                   for i in range(22050 * 10)))
+    (music / "list.m3u8").write_text("one.wav\ntwo.wav\nthree.wav\n", encoding="utf-8")
+
+
+# repeat off runs through the list, repeat all wraps, repeat one stays, shuffle without repeat ends after one round
+SCENARIOS["music_order"] = {
+    "image": "C:\\SHZ\\SYS64\\MUSIC.EXE", "args": "D:\\SHORT\\list.m3u8", "files": make_short, "qemu": AUDIO,
+    "steps": [
+        ("wait", r"MUSIC PLAY index=0 paused=0"), ("wait", r"MUSIC PLAY index=1 "), ("wait", r"MUSIC PLAY index=2 "),
+        ("key", "r"), ("wait", r"MUSIC REPEAT mode=1"), ("wait", r"MUSIC PLAY index=0 "),
+        ("key", "r"), ("wait", r"MUSIC REPEAT mode=2"), ("wait", r"MUSIC PLAY index=0 "),
+        ("key", "r"), ("wait", r"MUSIC REPEAT mode=0"), ("key", "s"), ("wait", r"MUSIC SHUFFLE on=1"),
+        ("wait", r"MUSIC PLAY index=[12] "), ("wait", r"MUSIC PLAY index=[12] "), ("sleep", 25), ("shot", "ended"),
+    ],
+}
+
+SCENARIOS["archive"] = {
+    "image": "C:\\SHZ\\SYS64\\ARCHIVE.EXE", "args": "D:\\DISC.ISO", "files": make_disc,
+    "steps": [
+        ("wait", r"ARCHIVE ISO entries=5 skipped=0 joliet=1"), ("sleep", 3), ("shot", "list"),
+        ("click", (312, 142)), ("sleep", 3), ("key", "ret"), ("wait", r"ARCHIVE EXTRACT ok=3 skipped=0"),
+        ("sleep", 2), ("shot", "extracted"),
+    ],
+    "collect": ["DISC"],
+}
+
+SCENARIOS["record"] = {
+    # the compositor shows windows only once some program holds the foreground, as the shell does on a desktop
+    **batch(["start C:\\SHZ\\SYS64\\PAINT.EXE", "run C:\\SHZ\\SYS64\\SNIP.EXE /record", "copy %USERPROFILE%\\Videos\\Recordings\\*.gif D:\\OUT",
+             "copy C:\\SHZ\\Videos\\Recordings\\*.gif D:\\OUT", "echo SEQ DONE"]),
+    "steps": [
+        ("wait", r"SNIP RECORD started"), ("sleep", 6), ("shot", "recording"),
+        ("drag", (200, 250, 500, 400)), ("sleep", 3), ("drag", (500, 250, 200, 400)), ("sleep", 6),
+        ("click", (888, 663)), ("wait", r"SNIP RECORD saved=1 frames=\d+"), ("wait", r"SEQ DONE"),
+    ],
+    "collect": ["OUT"],
+}
+
+
+# the canvas of a new 800 x 500 picture is shown 1:1 at (52,154) on a 1024 x 768 screen
+SCENARIOS["paint"] = {
+    "image": "C:\\SHZ\\SYS64\\PAINT.EXE", "args": "", "files": lambda root: (root / "EMPTY.TXT").write_text(""),
+    "steps": [
+        ("sleep", 45), ("shot", "start"), ("click", (166, 96)),
+        ("click", (593, 61)), ("drag", (100, 200, 300, 260)),
+        ("click", (654, 61)), ("drag", (360, 180, 460, 280)),
+        ("click", (716, 61)), ("drag", (500, 200, 580, 260)),
+        ("click", (778, 61)), ("click", (100, 350)), ("key", "h"), ("key", "e"), ("key", "l"), ("key", "l"), ("key", "o"),
+        ("key", "spc"), ("key", "1"), ("key", "2"), ("key", "ret"),
+        ("click", (778, 107)), ("click", (307, 61)), ("drag", (150, 450, 300, 560)), ("click", (778, 107)),
+        ("sleep", 3), ("shot", "tools"),
+        ("click", (840, 61)), ("drag", (350, 170, 470, 290)), ("sleep", 1), ("drag", (410, 230, 640, 450)),
+        ("sleep", 3), ("shot", "moved"),
+        ("key", "ctrl+c"), ("key", "delete"), ("key", "ctrl+v"), ("sleep", 3), ("shot", "pasted"),
+        ("click", (840, 61)), ("drag", (90, 180, 330, 390)), ("click", (592, 107)), ("sleep", 3), ("shot", "cropped"),
+        ("key", "ctrl+z"), ("click", (654, 107)), ("sleep", 3), ("shot", "rotated"),
+        ("key", "ctrl+z"), ("click", (716, 107)), ("sleep", 3), ("shot", "flipped"),
+        ("key", "ctrl+z"), ("click", (866, 107)), ("click", (866, 107)), ("sleep", 3), ("shot", "zoomed"),
+    ],
+}
 
 
 def main():

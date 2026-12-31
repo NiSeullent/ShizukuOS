@@ -64,8 +64,8 @@ typedef uint32_t ip4_t;
 typedef struct bchunk { struct bchunk *next; uint64_t pad; } bchunk_t;
 typedef struct { bchunk_t *head, *tail; uint32_t hoff, toff, len, limit; } bq_t;
 struct ipc_iosb { uint64_t status, information; };
-struct shz_sockaddr_in { uint16_t family, port_be; uint32_t addr_be; uint8_t zero[8]; };
-#define SHZ_AF_INET 2
+static uint32_t rd32(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
+static void wr32(uint8_t *p, uint32_t v) { p[0]=(uint8_t)(v>>24); p[1]=(uint8_t)(v>>16); p[2]=(uint8_t)(v>>8); p[3]=(uint8_t)v; }
 static uint16_t bs16(uint16_t n) { return (uint16_t)((n << 8) | (n >> 8)); }
 static uint32_t bs32(uint32_t n) { return __builtin_bswap32(n); }
 #include "production_types.h"
@@ -95,6 +95,10 @@ static int arm_late_cancel;
 static void cancel_late(void);
 #define CHECK(c) do { ++checked; if (!(c)) { ++failed; fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); } } while (0)
 
+typedef struct { uint64_t flags; uint32_t ticket; } ob_guard_t;          /* proc_internal.h */
+#define OB_PORT 0x64
+#define OB_PORTRECV 0x65
+#define OB_REPLY 0x66
 static uint64_t irq_save(void) { uint64_t old=irq_disabled; irq_disabled=1; return old; }
 static void irq_restore(uint64_t old) { irq_disabled=(unsigned)old; if (!old && preempt) { void (*f)(void)=preempt; preempt=NULL; f(); } }
 static void *kzalloc(size_t size) { if (allocation_failure && --allocation_failure == 0) return NULL; void *p=calloc(1,size); if (p) ++allocations; return p; }
@@ -111,6 +115,11 @@ static void ob_ref(kobject_t *o) {
 }
 void ioctx_free(kobject_t *o);
 static void ob_deref(kobject_t *o) { assert(o->refs); if (--o->refs==0) { if (o->type==OB_SOCKET) { assert(!o->u.net.sock); ioctx_free(o); } kfree(o); } }
+static ob_guard_t ob_lock(void) { ob_guard_t g={irq_save(),0}; return g; }
+static void ob_unlock(ob_guard_t g) { irq_restore(g.flags); }
+static int32_t ob_deref_status(kobject_t *o) { ob_deref(o); return 0; }
+static int32_t file_object_closed_status(kobject_t *o) { (void)o; abort(); }
+static void port_handle_closed(kobject_t *o) { (void)o; abort(); }
 static void ob_reset_event(kobject_t *o) { o->signaled=0; }
 static void ob_signal_event(kobject_t *o) { o->signaled=1; }
 static void ob_release_check(kobject_t *o) { (void)o; }
@@ -143,9 +152,10 @@ static int shz_auth_special_allowed(process_t *a,uint32_t b) { (void)a;(void)b; 
 #include "production_objects.h"
 #include "production_core.h"
 
+static int32_t sa_family_check(const sock_t *, uint16_t);
 static void sock_extension_progress(sock_t *);
 static void sock_extension_closed(sock_t *);
-static int32_t read_sa(process_t *,uint64_t,uint64_t,ip4_t *,uint16_t *);
+static int32_t read_sa(process_t *,uint64_t,uint64_t,uint16_t *,ip6_t *,uint16_t *);
 static void net_lock(void) { assert(!net_locked && !irq_disabled); net_locked=1; ++net_lock_calls; }
 static void net_unlock(void) { assert(net_locked); if (auto_establish) { auto_establish=0; for(sock_t *s=g_socks;s;s=s->next) if(s->tcb) { s->tcb->state=TCPS_ESTABLISHED; s->tcb->was_est=1; sock_extension_progress(s); } } net_locked=0; }
 static void net_wake_all(void) {}
@@ -155,9 +165,9 @@ static int ip_is_broadcast(ip4_t ip) { return ip==0xffffffffu; }
 int tcp_can_write(const tcb_t *t) { return t->state==TCPS_ESTABLISHED || t->state==TCPS_CLOSE_WAIT; }
 void tcp_abort(tcb_t *t,int rst) { (void)rst; assert(net_locked); ++aborts; t->state=TCPS_CLOSED; }
 void tcp_sock_closed(sock_t *s) { assert(net_locked); if(s->tcb) { ++transport_closes; assert(retired_count<64); retired[retired_count++]=s->tcb; s->tcb->sock=NULL; s->tcb=NULL; } }
-tcb_t *tcp_connect(sock_t *s,ip4_t ip,uint16_t port,int32_t *status) {
+tcb_t *tcp_connect(sock_t *s,const ip6_t *ip,uint16_t port,int32_t *status) {
     assert(net_locked && !s->tcb); if(connect_failure) { *status=NET_ERR(WSAECONNREFUSED); return NULL; }
-    tcb_t *t=calloc(1,sizeof *t); assert(t); t->sock=s; t->state=TCPS_SYN_SENT; t->sndq.limit=32768; t->rcvq.limit=65536; s->tcb=t; s->rip=ip; s->rport=port; return t;
+    tcb_t *t=calloc(1,sizeof *t); assert(t); t->sock=s; t->state=TCPS_SYN_SENT; t->sndq.limit=32768; t->rcvq.limit=65536; s->tcb=t; s->rip=*ip; s->rport=port; return t;
 }
 void tcp_output(tcb_t *t) { (void)t; assert(net_locked); }
 uint32_t bq_space(const bq_t *q) { return q->limit-q->len; }
@@ -226,7 +236,7 @@ static uint32_t new_socket(int type)
     kobject_t *o=kzalloc(sizeof *o); sock_t *s=kzalloc(sizeof *s); uint32_t h;
     assert(o && s); o->type=OB_SOCKET; o->refs=1; o->u.net.sock=s;
     ioctx_t *io=ipc_ioctx(o,1); assert(io); io->handles=1; io->sync=0;
-    s->type=type; s->refs=1; s->bound=1; s->lport=32100; s->next=g_socks; g_socks=s;
+    s->type=type; s->family=SHZ_AF_INET; s->v6only=1; s->refs=1; s->bound=1; s->lport=32100; s->next=g_socks; g_socks=s;
     assert(!handle_insert(&process,o,0x1fffff,&h)); ob_deref(o); return h;
 }
 static kobject_t *socket_object(uint32_t h) { return process.handles[h/4-1].obj; }
@@ -255,8 +265,8 @@ static void replace_snapshot(void)
 
 static tcb_t *incoming(sock_t *l,uint32_t rip,uint16_t rport)
 {
-    tcb_t *t=calloc(1,sizeof *t); assert(t && accept_queued<8); t->state=TCPS_ESTABLISHED; t->was_est=1; t->lip=0x7f000001; t->lport=l->lport;
-    t->rip=rip; t->rport=rport; t->rcvq.limit=65536; t->sndq.limit=32768; accept_owner[accept_queued]=l; accept_queue[accept_queued++]=t; ++l->acc_count; return t;
+    tcb_t *t=calloc(1,sizeof *t); assert(t && accept_queued<8); t->state=TCPS_ESTABLISHED; t->was_est=1; t->lip=ip6_mapped(0x7f000001); t->lport=l->lport;
+    t->rip=ip6_mapped(rip); t->rport=rport; t->rcvq.limit=65536; t->sndq.limit=32768; accept_owner[accept_queued]=l; accept_queue[accept_queued++]=t; ++l->acc_count; return t;
 }
 static int32_t lease(void *buffer,uint32_t r,uint32_t l,uint32_t rm,struct shz_sock_acceptex_lease *out)
 {
@@ -378,7 +388,7 @@ int main(void)
     reap(); CHECK((int32_t)ov.Internal==STATUS_PENDING && !packet_count);
     t=incoming(lsk,0x0a000002,40000); reap();
     CHECK(!ov.Internal && !ov.InternalHigh && packet_count==1 && packet_key==0xacc && !packet_bytes && !packet_status);
-    CHECK(ask->tcb==t && t->sock==ask && ask->connected && ask->bound && ask->lport==lsk->lport && ask->rip==0x0a000002);
+    CHECK(ask->tcb==t && t->sock==ask && ask->connected && ask->bound && ask->lport==lsk->lport && ip6_to4(&ask->rip)==0x0a000002);
     CHECK(ab[0]==16 && !ab[1] && ab[4]==2 && ab[6]==(uint8_t)(lsk->lport>>8) && ab[7]==(uint8_t)lsk->lport && ab[8]==127 && ab[11]==1);
     CHECK(ab[32]==16 && ab[36]==2 && ab[38]==(40000>>8) && ab[39]==(40000&255) && ab[40]==10 && ab[43]==2 && ab[64]==0xcc);
     CHECK(!lease(ab,0,32,32,&xl) && xl.total==64 && !xl.accepted_bytes);
