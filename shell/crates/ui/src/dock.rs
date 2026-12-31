@@ -1213,7 +1213,9 @@ impl Dock {
 
         // No shadow: macOS 26 draws none under the dock.
         let shape = glass::Shape { x: bx, y: by, w: bw, h: bh, r: bh * RADIUS };
+        let composed = ctx.pane(bx, by, bw, bh, shape.r, crate::Material::Clear);
         match (&self.backdrop, &ctx.vibrancy) {
+            _ if composed => {}
             (Some(b), _) => self.slab.borrow_mut().draw(pm, &b.vib, (0.0, 0.0), shape, th.dark, s),
             (None, Some(v)) => self.slab.borrow_mut().draw(pm, v, (wr.x as f32, wr.y as f32), shape, th.dark, s),
             (None, None) => {
@@ -1742,6 +1744,26 @@ mod tests {
         assert_eq!(d.bar_top(), top - 300.0);
         assert!(d.holds(-960.0, 779.0) && !d.holds(-960.0, 780.0) && !d.holds(960.0, 1079.0));
         assert!(draw(&d).data() == pic.data());
+    }
+
+    #[test]
+    fn under_a_compositor_the_slab_is_reported_not_painted() {
+        let mut ctx = Ctx::new(crate::text::Text::bundled(), crate::theme::Theme { dark: false }, &crate::strings::Strings::EN);
+        ctx.compositor = true;
+        let mut d = Dock::new(DockConfig::default());
+        d.set_entries((0..3).map(|i| entry(&format!("k{i}"))).collect());
+        d.set_screen(1024.0, 768.0, 1.0);
+        let r = d.window_rect();
+        let mut pm = Pixmap::new(r.w as u32, r.h as u32).unwrap();
+        d.draw(&mut pm, &ctx);
+        let panes = ctx.take_panes();
+        assert_eq!(panes.len(), 1);
+        let p = panes[0];
+        assert_eq!(p.material, crate::Material::Clear);
+        // Between the slab's edge and the first icon only the hit-test alpha is left.
+        let at = pm.pixel((p.x + 3.0) as u32, (p.y + p.h / 2.0) as u32).unwrap();
+        assert!(at.alpha() <= 1, "slab painted: {at:?}");
+        assert!(ctx.take_panes().is_empty());
     }
 
     #[test]

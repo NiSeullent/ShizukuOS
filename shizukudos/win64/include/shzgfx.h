@@ -246,6 +246,9 @@ typedef struct {
 /* Private messages user32 posts or receives and consumes inside GetMessage/PeekMessage (never dispatched): */
 #define SHZ_WM_SENDCB 0x03FEu           /* thread message: a SendMessageCallback completed */
 #define SHZ_WM_ASYNCSHOW 0x03FDu        /* to a window: ShowWindowAsync(hwnd, wParam) */
+#define SHZ_WM_ASYNCPOS 0x03FBu          /* to a window of another process: SetWindowPos(hwnd, ...) run by its owner;
+                                           wParam = x | y << 16 | cx << 32 | cy << 48 (int16 each), lParam = flags |
+                                           (uint32)hwndInsertAfter << 32 */
 #define SHZ_WM_WINEVENT 0x03FCu         /* thread message: an out-of-context WinEvent (wParam = user32 record) */
 #define SHZ_SEND_DONE 0
 #define SHZ_SEND_SAME_THREAD 1          /* the window belongs to the calling thread: run the procedure in user mode */

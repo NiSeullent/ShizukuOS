@@ -20,12 +20,12 @@ use macrust_ui::{Ctx, Key, Mods, WinRect};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, VK_A,
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey, VK_A,
     VK_BACK, VK_CONTROL, VK_D, VK_DELETE, VK_DOWN, VK_E, VK_END, VK_ESCAPE, VK_HOME, VK_I, VK_LEFT, VK_LWIN, VK_MENU, VK_N,
     VK_NEXT, VK_PRIOR, VK_R, VK_RETURN, VK_RIGHT, VK_RWIN, VK_S, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, KillTimer, MA_NOACTIVATE, RegisterWindowMessageW, SM_CXSCREEN, SM_CYSCREEN, SetForegroundWindow, SetTimer, WINDOW_EX_STYLE, WM_CHAR, WM_HOTKEY, WM_KEYDOWN,
+    GetCursorPos, GetSystemMetrics, KillTimer, HWND_BROADCAST, MA_NOACTIVATE, PostMessageW, RegisterWindowMessageW, SM_CXSCREEN, SM_CYSCREEN, SetForegroundWindow, SetTimer, WINDOW_EX_STYLE, WM_CHAR, WM_HOTKEY, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SYSKEYDOWN,
     WM_TIMER, WS_EX_NOACTIVATE,
 };
@@ -62,6 +62,8 @@ const HK_SNIP: i32 = 20;
 
 /// The snipping tool: PrtSc captures the whole screen, Win+Shift+S a dragged rectangle.
 const SNIP: &str = "C:\\SHZ\\SYS64\\SNIP.EXE";
+/// Escape, held only while a menu or panel is open: they never take the focus.
+const HK_ESC: i32 = 21;
 
 const TIMER_STATUS: usize = 1;
 const TIMER_WIN: usize = 2;
@@ -138,6 +140,8 @@ pub struct Shell {
     /// A full-screen app is in front: the bar and Dock are out of its way.
     fullscreen: bool,
 
+    /// Whether HK_ESC is registered.
+    esc_held: bool,
     /// Catches the click outside an open menu or panel.
     shield: Surface,
     menu: Option<PopupMenu>,
@@ -273,6 +277,7 @@ impl Shell {
             apps: Apps::new(),
             apps_list: Vec::new(),
             control: None,
+            esc_held: false,
             center: None,
             banner: None,
             notes: Vec::new(),
@@ -294,6 +299,8 @@ impl Shell {
 
     pub fn start(&mut self) {
         sys::set_appearance(self.settings.dark);
+        self.ctx.compositor = sys::glass_available();
+        sys::log(format!("glass={}", u8::from(self.ctx.compositor)));
         shz_apps::sound::restore();
         let registered = self.desktop.show();
         self.load_wallpaper();
@@ -533,6 +540,13 @@ impl Shell {
         }
     }
 
+    /// The window a Win+arrow shortcut acts on: the one in front now, since
+    /// `front` can lag behind a just-opened one.
+    fn target(&self) -> Option<HWND> {
+        let now = tasks::foreground();
+        if self.wins.iter().any(|w| w.hwnd == now) { Some(now) } else { self.front }
+    }
+
     fn show_desktop(&mut self) {
         let open: Vec<HWND> = self.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();
         if open.is_empty() {
@@ -556,7 +570,7 @@ impl Shell {
     }
 
     fn tile(&mut self, part: u32) {
-        let Some(h) = self.front else { return };
+        let Some(h) = self.target() else { return };
         let a = self.work_area();
         let half = (a.right - a.left) / 2;
         match part {
@@ -855,6 +869,13 @@ impl Shell {
     fn set_dark(&mut self, dark: bool) {
         self.settings.dark = dark;
         settings::save(&self.settings);
+        // Open Settings and Files windows re-read the file on this.
+        if self.settings_msg != 0 {
+            // SAFETY: a registered message without pointers.
+            unsafe {
+                let _ = PostMessageW(Some(HWND_BROADCAST), self.settings_msg, WPARAM(0), LPARAM(0));
+            }
+        }
         self.ctx.theme.dark = dark;
         sys::set_appearance(dark);
         self.load_wallpaper();
@@ -873,6 +894,7 @@ impl Shell {
         if look {
             self.ctx.theme.dark = self.settings.dark;
             sys::set_appearance(self.settings.dark);
+            self.ctx.compositor = sys::glass_available();
             self.load_wallpaper();
         }
         if autohide {
@@ -1132,23 +1154,33 @@ impl Shell {
             HK_SWITCH_BACK => self.switch(true),
             HK_OVERVIEW | HK_OVERVIEW2 => self.toggle_overview(),
             HK_DESKTOP => self.show_desktop(),
-            HK_FILES => self.launch_id("files"),
+            HK_FILES => {
+                self.dismiss();
+                self.launch_id("files");
+            }
             HK_CONTROL => self.toggle_control(),
             HK_NOTES => self.toggle_center(),
-            HK_SETTINGS => self.launch_id("settings"),
+            HK_SETTINGS => {
+                self.dismiss();
+                self.launch_id("settings");
+            }
+            HK_ESC => self.dismiss(),
             HK_LEFT => self.tile(T_TILE_LEFT),
             HK_RIGHT => self.tile(T_TILE_RIGHT),
             HK_UP => {
-                if let Some(h) = self.front {
+                if let Some(h) = self.target() {
                     tasks::toggle_zoom(h);
                 }
             }
             HK_DOWN => {
-                if let Some(h) = self.front {
+                if let Some(h) = self.target() {
                     tasks::minimize(h);
                 }
             }
-            HK_TASKMGR => self.launch_id("taskmgr"),
+            HK_TASKMGR => {
+                self.dismiss();
+                self.launch_id("taskmgr");
+            }
             HK_SHOT => self.snip("/full"),
             HK_SNIP => self.snip(""),
             HK_RUN => self.toggle_search(),
@@ -1507,6 +1539,17 @@ impl Shell {
             self.center = None;
             self.center_s.hide();
         }
+        let panel = self.menu.is_some() || self.control.is_some() || self.center.is_some();
+        if panel != self.esc_held {
+            // SAFETY: a hotkey on our own window.
+            self.esc_held = unsafe {
+                if panel {
+                    RegisterHotKey(Some(self.bar_s.hwnd), HK_ESC, MOD_NOREPEAT, VK_ESCAPE.0 as u32).is_ok()
+                } else {
+                    UnregisterHotKey(Some(self.bar_s.hwnd), HK_ESC).is_err()
+                }
+            };
+        }
         if self.banner.as_ref().is_some_and(|b| b.0.finished()) {
             self.banner = None;
             self.banner_s.hide();
@@ -1520,22 +1563,26 @@ impl Shell {
         if !self.fullscreen && self.bar_s.dirty {
             self.bar_s.prepare(self.bar.window_rect());
             self.bar.draw(&mut self.bar_s.pm, &self.ctx);
+            self.bar_s.glass(self.ctx.take_panes());
             self.bar_s.present();
         }
         if !self.fullscreen && self.dock_s.dirty {
             self.dock_s.prepare(self.dock.window_rect());
             self.dock.draw(&mut self.dock_s.pm, &self.ctx);
+            self.dock_s.glass(self.ctx.take_panes());
             self.dock_s.present();
         }
         if self.spot_s.dirty && self.spot.shown() {
             self.spot_s.prepare(self.spot.window_rect());
             self.spot.draw(&mut self.spot_s.pm, &self.ctx);
+            self.spot_s.glass(self.ctx.take_panes());
             self.spot_s.present();
         }
         if self.apps_s.dirty && self.apps.shown() {
             self.apps_s.prepare(self.apps.window_rect());
             let (list, icons) = (&self.apps_list, &self.icons);
             self.apps.draw(&mut self.apps_s.pm, &self.ctx, &|i| list.get(i).and_then(|p| icons.get(p.id).or_else(|| icons.get("app"))));
+            self.apps_s.glass(self.ctx.take_panes());
             self.apps_s.present();
         }
         if self.menu_s.dirty
@@ -1544,6 +1591,7 @@ impl Shell {
             let r = self.menu_s.rect;
             self.menu_s.prepare(r);
             m.draw(&mut self.menu_s.pm, &self.ctx);
+            self.menu_s.glass(self.ctx.take_panes());
             self.menu_s.present();
         }
         if self.control_s.dirty
@@ -1551,12 +1599,14 @@ impl Shell {
         {
             self.control_s.prepare(c.window_rect(self.screen.0, self.bar.height_px()));
             c.draw(&mut self.control_s.pm, &self.ctx);
+            self.control_s.glass(self.ctx.take_panes());
             self.control_s.present();
         }
         if self.center_s.dirty && self.center.is_some() {
             let c = self.center.take().expect("checked");
             self.place_center(&c);
             c.draw(&mut self.center_s.pm, &self.ctx);
+            self.center_s.glass(self.ctx.take_panes());
             self.center_s.present();
             self.center = Some(c);
         }
@@ -1566,6 +1616,7 @@ impl Shell {
             let r = self.banner_s.rect;
             self.banner_s.prepare(r);
             b.draw(&mut self.banner_s.pm, &self.ctx);
+            self.banner_s.glass(self.ctx.take_panes());
             self.banner_s.present();
         }
         if self.switcher_s.dirty
@@ -1574,6 +1625,7 @@ impl Shell {
             let r = self.switcher_s.rect;
             self.switcher_s.prepare(r);
             s.draw(&mut self.switcher_s.pm, &self.ctx);
+            self.switcher_s.glass(self.ctx.take_panes());
             self.switcher_s.present();
         }
         self.overview.render(&self.ctx, self.scale);

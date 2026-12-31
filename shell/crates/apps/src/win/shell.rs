@@ -236,7 +236,8 @@ fn association(ext: &str) -> Option<(&'static str, &'static str)> {
         "txt" | "md" | "log" | "ini" => ("EDITOR.EXE", ""),
         "png" | "bmp" | "ppm" | "jpg" | "jpeg" | "gif" | "webp" | "svg" => ("SAPPHIRE.EXE", ""),
         "zip" => ("ARCHIVE.EXE", ""),
-        "wav" => ("MUZIK.EXE", "play --max-ms 60000 "),
+        "mp3" | "wav" | "flac" | "ogg" | "opus" | "m4a" | "aac" | "wma" => ("MUSIC.EXE", ""),
+        "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" | "mpg" | "mpeg" | "m4v" | "ts" => ("PLAYER.EXE", ""),
         "html" | "htm" => ("TERRASPHERE.EXE", ""),
         _ => return None,
     })
