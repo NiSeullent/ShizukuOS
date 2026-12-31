@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../dlls/winmm/wavefile.h"
+#include "../audio/shza_proto.h"
 static int fails;
 #define CK(n, c) do { if (c) printf("PASS: %s\n", n); else { ++fails; printf("FAIL: %s\n", n); } } while (0)
 static void p32(uint8_t *p, uint32_t v) { p[0]=v; p[1]=v>>8; p[2]=v>>16; p[3]=v>>24; }
@@ -32,10 +33,12 @@ int main(void)
     CK("truncated data chunk rejected", shz_wav_parse(b, n - 1, &w) == SHZ_WAV_E_CHUNK);
     n = mk(b, 400, 0); p32(b + 40, 0xfffffff0u);
     CK("data size overflow rejected", shz_wav_parse(b, n, &w) == SHZ_WAV_E_CHUNK);
-    n = mk(b, 400, 0); b[22] = 6;
-    CK("6 channels rejected", shz_wav_parse(b, n, &w) == SHZ_WAV_E_FORMAT);
-    n = mk(b, 400, 0); b[34] = 24;
-    CK("24 bit rejected", shz_wav_parse(b, n, &w) == SHZ_WAV_E_FORMAT);
+    n = mk(b, 400, 0); b[22] = 9;
+    CK("9 channels rejected", shz_wav_parse(b, n, &w) == SHZ_WAV_E_FORMAT);
+    n = mk(b, 400, 0); b[34] = 12;
+    CK("12 bit rejected", shz_wav_parse(b, n, &w) == SHZ_WAV_E_FORMAT);
+    n = mk(b, 400, 0); b[22] = 6; b[32] = 18; b[34] = 24; p32(b + 28, 44100 * 18);
+    CK("24-bit 6 channel accepted", shz_wav_parse(b, n, &w) == 0 && w.format == SHZA_FMT_S24 && w.channels == 6 && w.data_len == 396);
     n = mk(b, 400, 0); b[32] = 3;
     CK("bad block align rejected", shz_wav_parse(b, n, &w) == SHZ_WAV_E_FORMAT);
     n = mk(b, 400, 0); memcpy(b + 36, "junk", 4);
