@@ -963,7 +963,7 @@ static int32_t sysfile_dispatch_body(process_t *p, struct regs *r, uint32_t num,
     file_t *f = held ? held->u.file.file : 0;
     *handled = 1;
     if(num==SYS_NtReadFile||num==SYS_NtWriteFile||num==SYS_NtSetInformationFile||num==SYS_NtQueryInformationFile||num==SYS_NtQueryDirectoryFile||num==SYS_NtFlushBuffersFile) {
-        const int write=num==SYS_NtWriteFile||(num==SYS_NtSetInformationFile&&stack_arg(p,r,5)!=14);
+        const int write=num==SYS_NtWriteFile||(num==SYS_NtSetInformationFile&&(uint32_t)stack_arg(p,r,5)!=14);
         if(f&&f->node&&!shz_auth_node_access(p,f->node,write))return STATUS_ACCESS_DENIED;
     }
     switch (num) {
