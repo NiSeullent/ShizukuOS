@@ -9,7 +9,11 @@
 #define SHZ_AUTH_LOGIN_LAUNCH 0x202u
 #define SHZ_AUTH_ELEVATE_LAUNCH 0x203u
 #define SHZ_AUTH_SANDBOX_LAUNCH 0x204u
+#define SHZ_AUTH_LOCK 0x207u             /* lock the caller's signed-in session: output = shz_auth_reply */
+#define SHZ_AUTH_UNLOCK 0x208u           /* input = shz_auth_secret (current); lock screen process only */
+#define SHZ_AUTH_PASSWORD 0x209u         /* input = shz_auth_secret (current and next): the caller's own password */
 #define SHZ_AUTH_VOLATILE 1u
 typedef struct {uint32_t version,roles,password_bytes,reserved;char user[32];uint8_t password[128];char image[260],command[512];} shz_auth_request;
 typedef struct {uint32_t version,flags,accounts,reserved;shz_subject subject;uint64_t child_pid;} shz_auth_reply;
+typedef struct {uint32_t version,current_bytes,next_bytes,reserved;uint8_t current[128],next[128];} shz_auth_secret;
 #endif
