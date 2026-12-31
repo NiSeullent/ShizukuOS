@@ -63,11 +63,3 @@ __declspec(dllexport) BOOL WINAPI SetDeviceGammaRamp(HDC dc, LPVOID ramp)
     (void)dc; (void)ramp;
     return FALSE;
 }
-
-/* 8-bit DIB sections keep the color table they were created with. */
-__declspec(dllexport) UINT WINAPI SetDIBColorTable(HDC dc, UINT start, UINT count, const RGBQUAD *colors)
-{
-    (void)dc; (void)start; (void)count; (void)colors;
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return 0;
-}
