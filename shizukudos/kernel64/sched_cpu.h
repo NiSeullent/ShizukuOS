@@ -78,12 +78,17 @@ static inline int k64_rq_withdraw_cohort_locked(k64_runqueues_t *r,uint32_t cpu)
     c->current=c->idle=0;r->online_mask&=~(1ull<<cpu);
     return 0;
 }
+/* Threads a CPU already has: the queued ones and the running one. */
+static inline uint32_t k64_rq_load_locked(const k64_runqueues_t *r, uint32_t c)
+{
+    return r->cpu[c].ready_count + (r->cpu[c].current && r->cpu[c].current != r->cpu[c].idle);
+}
 static inline uint32_t k64_rq_choose_locked(const k64_runqueues_t *r, uint64_t mask)
 {
     uint32_t best = K64_CPU_NONE;
     if (!mask || (mask & ~r->online_mask)) return best;
     for (uint32_t c = 0; c < K64_CPU_MAX; ++c)
-        if ((mask & (1ull << c)) && (best == K64_CPU_NONE || r->cpu[c].ready_count < r->cpu[best].ready_count)) best = c;
+        if ((mask & (1ull << c)) && (best == K64_CPU_NONE || k64_rq_load_locked(r, c) < k64_rq_load_locked(r, best))) best = c;
     return best;
 }
 static inline int k64_rq_enqueue_locked(k64_runqueues_t *r, thread_t *t, uint32_t cpu, uint64_t since, uint64_t order)

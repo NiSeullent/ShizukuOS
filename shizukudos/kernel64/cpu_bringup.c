@@ -19,7 +19,7 @@ static uint64_t initial_root;
 static unsigned admitted,resources_owned;
 static int backend_result;
 static unsigned dispatch_count,dispatch_mode;
-static unsigned workers_mode;
+static unsigned workers_mode,user_mode;
 #ifdef SHZ_STANDALONE
 static unsigned workers_attempted;
 #endif
@@ -220,10 +220,14 @@ static void report_abort(int error)
 void shz_cpu_bringup_prepare(const shz_bootinfo_t *bi,uint64_t initial_cr3)
 {
     if(k64_cmdline_has("smp=off") || (!k64_cmdline_has("shz.smp=workers") && !k64_cmdline_has("shz.smp=dispatch") && !k64_cmdline_has("shz.smp=bringup") && !k64_cmdline_has("shz.smp=firmware-test") &&
+       !k64_cmdline_has("shz.smp=user") &&
        !k64_cmdline_has("shz.smp=no-ipi") && !k64_cmdline_has("shz.smp=return-ap") && !k64_cmdline_has("shz.smp=withhold-verify"))) return;
     workers_mode=k64_cmdline_has("shz.smp=workers");
+#ifdef SHZ_STANDALONE
+    user_mode=!workers_mode && !k64_cmdline_has("shz.smp=dispatch") && k64_cmdline_has("shz.smp=user");
+#endif
     if(workers_mode && (shz_win98_foundation_policy(bi)!=0 || k64_cmdline_has("shz.smp=dispatch")))return;
-    dispatch_mode=workers_mode || k64_cmdline_has("shz.smp=dispatch");
+    dispatch_mode=workers_mode || user_mode || k64_cmdline_has("shz.smp=dispatch");
     owner_boot=bi;initial_root=initial_cr3;
     const int rc=shz_cpu_firmware_prepare(bi,&firmware);
     if(rc!=1) { kprintf("SMP-BRINGUP: firmware unavailable rc=%d, scheduler CPUs=1\n",rc);return; }
@@ -253,6 +257,7 @@ void shz_cpu_bringup_prepare(const shz_bootinfo_t *bi,uint64_t initial_cr3)
            shz_cpu_arch_sched_timer_prepare(endpoint)) return;
         dispatch_count=found.count;dispatch_rsdp=rsdp;
         if(workers_mode)kprintf("SMP-WORK prepared: cpus=%u INIT_deferred=1 after_UP_QA=required scheduler_cpus=1\n",found.count);
+        else if(user_mode)kprintf("SMP-USER prepared: cpus=%u INIT_deferred=1\n",found.count);
         else kprintf("SMP-DISPATCH prepared: cpus=%u INIT_deferred=1 scheduler_cpus=1\n",found.count);
         return;                            /* sched_init has not run yet */
     }
@@ -265,9 +270,33 @@ void shz_cpu_bringup_prepare(const shz_bootinfo_t *bi,uint64_t initial_cr3)
     kprintf("SMP-BRINGUP: backend=%d owned=%u scheduler CPUs=1\n",backend_result,resources_owned);
     if(backend_result<0 && resources_owned) report_abort(backend_result);
 }
+/* shz.smp=user: brings the APs up for good. On failure the system runs on the boot CPU, as without the option. */
+static void shz_cpu_user_start(void)
+{
+#ifdef SHZ_STANDALONE
+    int rc=-1;
+    const uint64_t flags=irq_save();
+    if(dispatch_count && !k64_cmdline_has("smp=off") && !sched_user_prepare(dispatch_count) &&
+       !shz_smp_boot_set_resource_check(resources_check)) {
+        backend_result=shz_smp_boot_start_with_reader(dispatch_rsdp,ap_entry,shz_cpu_firmware_read,&firmware,initial_root);
+        thread_t *bsp=thread_current();
+        KASSERT(bsp && arch_sched_entry_bind(0,bsp->stack_base+KSTACK_BYTES)==0);
+        if(backend_result==(int)dispatch_count) rc=0;
+    }
+    irq_restore(flags);
+    const uint64_t start=ticks_now();
+    while(!rc && sched_cpu_online_mask()!=(1ull<<dispatch_count)-1) {
+        if(ticks_now()-start>=500) rc=-1;
+        __asm__ volatile("pause");
+    }
+    kprintf("SMP-USER admission: backend=%d owned=%u online=%llx result=%d\n",backend_result,resources_owned,
+            sched_cpu_online_mask(),rc);
+#endif
+}
 void shz_cpu_bringup_verify(void)
 {
     if(workers_mode)return; /* QA must run with no AP INIT or scheduler admission. */
+    if(user_mode) { shz_cpu_user_start();return; }
     if(dispatch_mode && !k64_cmdline_has("smp=off")) {
         int rc=-1;
         const uint64_t flags=irq_save();

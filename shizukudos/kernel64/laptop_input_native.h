@@ -26,6 +26,8 @@ struct k64_lin_status {
 /* gin_init: starts the "laptopin" thread (non-blocking). */
 void k64_laptop_input_init(void);
 void k64_laptop_input_status(struct k64_lin_status *out);
+/* Mouse buttons held on every USB, I2C and other HID pointer (bit0 L, 1 R, 2 M, 3 X1, 4 X2). */
+uint8_t k64_lin_buttons(void);
 /* PS/2 Synaptics absolute route. The i8042 owner (gfx_input.c gin_ps2_touchpad_probe; its call site belongs to the core integrator)
  * supplies the aux transport; timeouts are elapsed microseconds, return 0 = ok, nonzero = timeout/failure.
  * k64_laptop_ps2_open: 0 = Synaptics absolute mode active and the route owns aux bytes; 1 = standard PS/2 device (route NOT taken,

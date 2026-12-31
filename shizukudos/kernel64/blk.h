@@ -88,6 +88,9 @@ enum {
 };
 
 int blk_register(blk_dev_t *d);                 /* adds to the registry (name must be unique); 0 = ok */
+/* A removable device (BLK_F_REMOVABLE) got another medium: its new sectors/flags are taken as a new identity and the
+ * partitions of the old medium are emptied. The device keeps its place, so indices held by users stay. 0 = ok. */
+int blk_media_change(blk_dev_t *whole);
 blk_dev_t *blk_find(const char *name);
 blk_dev_t *blk_first(void);                     /* iterate with ->next; whole devices and partitions, registration order */
 blk_dev_t *blk_get(unsigned index);             /* index-th device in registration order, NULL past the end */
