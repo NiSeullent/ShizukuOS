@@ -250,6 +250,7 @@ void gin_draw_pointer(const shz_rect_t *clip);      /* compositor: the pointer s
 /* lock held: row holds screen pixels [left, right) of line y; puts back what the pointer covers */
 void gin_pointer_erase(uint32_t *row, int y, int left, int right);
 void gin_windows_changed(void);                     /* lock held: the window under the pointer may have changed */
+void gin_theme_pointer(uint32_t style, uint32_t size, uint32_t accent);   /* lock held: the built-in arrow */
 void gin_tick(void);                                /* gfxd, lock held: mouse-hover tracking */
 int32_t gfx_syscall_input(process_t *cur, uint64_t arg);
 void gin_queue_gone(gqueue_t *q);                   /* lock held: the queue's thread is gone (hot keys) */

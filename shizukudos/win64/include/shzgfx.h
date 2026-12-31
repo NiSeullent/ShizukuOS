@@ -13,6 +13,7 @@
 #define SHZ_GFX_ABI_H
 #include <stdint.h>
 #include "shztheme.h"
+#define SHZ_CURSOR_PIXELS 64            /* the largest cursor the window manager shows, pixels a side */
 
 /* ---- display ---- */
 typedef struct {
@@ -385,7 +386,7 @@ enum {
     SHZ_IN_INFO,                        /* out0 = SHZ_INFO_* flags, out1 = last input time (ms, GetTickCount clock) */
     SHZ_IN_TRACKMOUSE,                  /* a = hwnd, b = TME_* flags, c = hover ms; TME_QUERY returns them in out0/out1 */
     SHZ_IN_SETCURSOR,                   /* a = cookie (0: no cursor), b = w | h << 16, c = hot x | hot y << 16, buf = w*h ARGB
-                                           (w, h <= 32), d = 1 if the thread's ShowCursor count is below zero */
+                                           (w, h <= SHZ_CURSOR_PIXELS), d = 1 if the thread's ShowCursor count is below zero */
     SHZ_IN_CURSORINFO,                  /* out0 = cookie of the cursor now shown (0 = none), out1 = 1 if showing */
     SHZ_IN_HOTKEY,                      /* a = hwnd, b = id, c = MOD_* | vk << 16, d = 1 register / 0 unregister */
     SHZ_IN_RAWREGISTER,                 /* a = SHZ_RAW_KEYBOARD|MOUSE, b = RIDEV_* flags (RIDEV_REMOVE unregisters), c = target hwnd */

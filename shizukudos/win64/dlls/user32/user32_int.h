@@ -73,6 +73,7 @@ void u32_cursor_push(void);                         /* tell the kernel the threa
 int u32_cursor_count(int delta);                    /* ShowCursor counter (+1/-1/0), pushes the visibility change */
 /* user32_icon.c: the image of an icon/cursor as straight ARGB, at most 32x32 (larger ones are scaled down, hot spot too) */
 int u32_icon_argb32(HICON h, uint32_t *out, int *w, int *hh, int *hx, int *hy);
+int u32_cursor_image(HCURSOR h, uint32_t *out, int *w, int *hh, int *hx, int *hy);   /* themed; SHZ_CURSOR_PIXELS^2 */
 LRESULT u32_def_mouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, int *handled);   /* DefWindowProc: mouse/keyboard parts */
 void u32_sys_move_size(HWND hwnd, WPARAM cmd);      /* DefWindowProc WM_SYSCOMMAND SC_MOVE / SC_SIZE: the modal loop */
 

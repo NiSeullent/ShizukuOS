@@ -22,7 +22,7 @@
 #define SHZ_WINDOW_RADIUS_MAX 20u
 
 #define SHZ_CURSOR_DARK   0u            /* black with a white edge */
-#define SHZ_CURSOR_LIGHT  1u            /* white with a black edge */
+#define SHZ_CURSOR_LIGHT  1u            /* white with a black edge (the default: the cursors as drawn) */
 #define SHZ_CURSOR_ACCENT 2u            /* accent with a white edge */
 #define SHZ_CURSOR_SIZE_MIN 100u
 #define SHZ_CURSOR_SIZE_MAX 200u
@@ -89,7 +89,7 @@ _Static_assert(sizeof(shz_theme_t) == 16 * 4 + 2 * 34 * 4, "theme layout");
 #define SHZ_THEME_INIT {                                                                                            \
     .size = sizeof(shz_theme_t), .version = SHZ_THEME_VERSION, .button_side = SHZ_BTN_LEFT,                         \
     .button_style = SHZ_BTN_DOTS, .window_radius = SHZ_RADIUS_WINDOW, .glass = 100,                                 \
-    .cursor_style = SHZ_CURSOR_DARK, .cursor_size = 100,                                                            \
+    .cursor_style = SHZ_CURSOR_LIGHT, .cursor_size = 100,                                                            \
     .light = SHZ_PALETTE_LIGHT_INIT, .dark = SHZ_PALETTE_DARK_INIT }
 
 /* 1 if every field is one the window manager and the libraries accept. */

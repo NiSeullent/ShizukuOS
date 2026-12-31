@@ -222,6 +222,7 @@ DLLAPI LRESULT WINAPI DispatchMessageW(const MSG *msg)
     }
     if (!msg->hwnd) return 0;
     if (!u32_wq(msg->hwnd, SHZ_WQ_WNDPROC, 0, &q)) return 0;
+    if (msg->message == WM_THEMECHANGED) u32_cursor_push();   /* the theme may have restyled the pointer */
     return u32_call(q.v0, msg->hwnd, msg->message, msg->wParam, msg->lParam);
 }
 

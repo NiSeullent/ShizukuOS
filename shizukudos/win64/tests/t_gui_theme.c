@@ -184,6 +184,7 @@ int main(int argc, char **argv)
     }
 
     if (hold) {
+        SetCursorPos(r.left + 320, r.top + 190);        /* so the pictures show the pointer */
         for (i = 2; i < argc; ++i) {
             int dark;
             if (!read_theme(argv[i], &t)) { check("theme file read", 0); continue; }

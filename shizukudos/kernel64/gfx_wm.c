@@ -2105,6 +2105,7 @@ static int32_t winop_theme(process_t *cur, shz_winop_t *o)
         static const shz_theme_t plain = SHZ_THEME_INIT;
         g_theme = t;
         g_themed = memcmp(&t, &plain, sizeof t) != 0;   /* putting the default back is the same as no theme */
+        gin_theme_pointer(t.cursor_style, t.cursor_size, t.light.accent);
         repaint_desktop();
     }
     mutex_unlock(&gfx_lock);

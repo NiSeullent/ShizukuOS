@@ -96,7 +96,7 @@ impl Default for Theme {
             window_radius: 14,
             glass: 100,
             animations: true,
-            cursor: Cursor::Dark,
+            cursor: Cursor::Light,
             cursor_size: 100,
             wallpaper: "drop".into(),
             icons: "default".into(),
