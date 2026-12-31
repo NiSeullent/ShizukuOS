@@ -147,10 +147,16 @@ fn code(e: &std::io::Error) -> u32 {
 
 fn read_folder(path: &str) -> Result<Vec<Entry>, u32> {
     let mut out = Vec::new();
+    let profile = std::env::var("USERPROFILE").is_ok_and(|p| p.trim_end_matches('\\').eq_ignore_ascii_case(path.trim_end_matches('\\')));
     for item in std::fs::read_dir(path).map_err(|e| code(&e))? {
         let Ok(item) = item else { continue };
         let Ok(meta) = item.metadata() else { continue };
-        out.push(entry_of(item.file_name().to_string_lossy().into_owned(), &meta));
+        let mut entry = entry_of(item.file_name().to_string_lossy().into_owned(), &meta);
+        // The apps' own folder: hidden as on Windows, though this file system keeps no attribute.
+        if profile && entry.name.eq_ignore_ascii_case("AppData") {
+            entry.attrs |= model::ATTR_HIDDEN;
+        }
+        out.push(entry);
     }
     Ok(out)
 }

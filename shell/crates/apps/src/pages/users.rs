@@ -21,7 +21,7 @@ impl PageSource for Users {
     fn groups(&self, _: &Values) -> Vec<Group> {
         match machine::account() {
             Some(a) => vec![Group::new(vec![
-                Row::info("로그인한 사용자", a.user),
+                Row::info("계정 번호", a.uid.to_string()),
                 Row::info("계정 종류", if a.admin { "관리자" } else { "일반 사용자" }),
                 Row::info("이 컴퓨터의 계정 수", format!("{}개", a.count)),
             ])],

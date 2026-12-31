@@ -12,7 +12,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress
 use windows_sys::Win32::System::SystemInformation::{
     GetNativeSystemInfo, GlobalMemoryStatusEx, MEMORYSTATUSEX, OSVERSIONINFOW, SYSTEM_INFO,
 };
-use windows_sys::Win32::System::WindowsProgramming::{DRIVE_CDROM, DRIVE_RAMDISK, DRIVE_REMOVABLE, GetComputerNameW, GetUserNameW};
+use windows_sys::Win32::System::WindowsProgramming::{DRIVE_CDROM, DRIVE_RAMDISK, DRIVE_REMOVABLE, GetComputerNameW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, HWND_BROADCAST, PostMessageW, RegisterWindowMessageW, SM_CXSCREEN, SM_CYSCREEN,
 };
@@ -99,14 +99,6 @@ pub fn set_volume(percent: u32, muted: bool) -> bool {
     sound(SND_OUTPUT_SET, Some(&input)).is_some()
 }
 
-pub fn user_name() -> String {
-    let mut buf = [0u16; 257];
-    let mut n = buf.len() as u32;
-    // SAFETY: n is the buffer's length.
-    let ok = unsafe { GetUserNameW(buf.as_mut_ptr(), &mut n) };
-    if ok != 0 { from_wide(&buf) } else { String::new() }
-}
-
 /// `shz_auth_reply` of abi/shz_auth.h.
 #[repr(C)]
 #[derive(Default)]
@@ -139,8 +131,7 @@ pub fn account() -> Option<Account> {
     if status < 0 || reply.version != 1 {
         return None;
     }
-    let user = user_name();
-    (!user.is_empty()).then_some(Account { user, admin: reply.roles & ROLE_ADMIN != 0, count: reply.accounts })
+    Some(Account { uid: reply.uid, admin: reply.roles & ROLE_ADMIN != 0, count: reply.accounts })
 }
 
 /// Every drive letter that answers; optical and empty drives do not.

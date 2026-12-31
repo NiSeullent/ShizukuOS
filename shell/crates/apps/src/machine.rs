@@ -34,7 +34,9 @@ pub struct Adapter {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Account {
-    pub user: String,
+    /// The signed-in account's number. ShizukuOS has no call that tells a
+    /// program the account's name.
+    pub uid: u32,
     pub admin: bool,
     pub count: u32,
 }
