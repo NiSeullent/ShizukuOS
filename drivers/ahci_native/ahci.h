@@ -6,7 +6,8 @@
 
 #define AHCI_DMA_BYTES 4096u
 #define AHCI_SECTOR_BYTES 512u
-#define AHCI_MAX_SECTORS 4u /* remaining 2 KiB of the existing 4 KiB DMA arena */
+#define AHCI_MAX_SECTORS 4u /* per command in the default arena: its remaining 2 KiB */
+#define AHCI_LARGE_MAX_SECTORS 128u /* with ahci_config.max_sectors: up to 64 KiB per command */
 #define AHCI_AUTO_PORT 32u
 #define AHCI_POLL_LIMIT 1000000u /* polls without the clock advancing */
 enum ahci_result {
@@ -45,7 +46,12 @@ struct ahci_config {
     uint32_t command_timeout_us; /* 1..30,000,000; engine stop gets 500 ms */
     uint32_t exclusive;       /* must be 1: whole HBA belongs to this caller */
     uint32_t allow_write;     /* 0: read-only (writes/flushes AHCI_UNSUPPORTED); 1: WRITE DMA EXT + FLUSH CACHE EXT */
+    uint32_t max_sectors;     /* 0: AHCI_MAX_SECTORS; else 4..AHCI_LARGE_MAX_SECTORS, with a DMA arena of
+                               * ahci_dma_bytes(max_sectors) contiguous bytes (allocate is told the size) */
 };
+/* Size of the DMA arena: command structures in the first 4 KiB; above AHCI_MAX_SECTORS the data follows them. */
+static inline size_t ahci_dma_bytes(uint32_t max_sectors)
+{ return max_sectors > AHCI_MAX_SECTORS ? AHCI_DMA_BYTES + (size_t)max_sectors * AHCI_SECTOR_BYTES : AHCI_DMA_BYTES; }
 #define AHCI_FEATURE_FLUSH_EXT 1u   /* IDENTIFY word 83 bit 13: FLUSH CACHE EXT supported */
 #define AHCI_FEATURE_WRITE_CACHE 2u /* IDENTIFY word 85 bit 5: volatile write cache enabled */
 struct ahci_identity {
@@ -83,6 +89,7 @@ struct ahci_device {
     struct ahci_identity identity;
     uint32_t state, cap, ports, version, port, port_base, abar_bytes;
     uint32_t timeout_us, dma_owned, dma_published, ownership_acquired, writable;
+    uint32_t max_sectors;     /* per command, from ahci_config */
     uint32_t last_is, last_tfd, last_serr;
     int last_error;
     /* First deadline failure retained across safe port shutdown. Diagnostics
@@ -106,7 +113,7 @@ int ahci_takeover(struct ahci_device *scratch, const struct ahci_ops *, const st
 int ahci_open_port(struct ahci_device *, const struct ahci_ops *, const struct ahci_config *);
 /* Only one 512-byte sector is supported. Output changes only after completion. */
 int ahci_read_sector(struct ahci_device *, uint64_t lba, void *output, size_t bytes);
-/* One command, 1..4 consecutive sectors within the identified capacity. Output
+/* One command, 1..max_sectors consecutive sectors within the identified capacity. Output
  * is changed only after successful completion and exact PRDBC validation. */
 int ahci_read_sectors(struct ahci_device *, uint64_t lba, unsigned count,
                       void *output, size_t bytes);
@@ -114,7 +121,7 @@ int ahci_read_sectors(struct ahci_device *, uint64_t lba, unsigned count,
  * device access. Success means the device reported completion; data may sit in a volatile write cache until
  * ahci_flush(). A failed write leaves the sector's content undefined (as on any interrupted ATA write). */
 int ahci_write_sector(struct ahci_device *, uint64_t lba, const void *input, size_t bytes);
-/* One WRITE DMA EXT, 1..4 consecutive sectors; bytes must equal count * 512.
+/* One WRITE DMA EXT, 1..max_sectors consecutive sectors; bytes must equal count * 512.
  * Interrupted writes can leave any sector in this command partially written. */
 int ahci_write_sectors(struct ahci_device *, uint64_t lba, unsigned count,
                        const void *input, size_t bytes);
