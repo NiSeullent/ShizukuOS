@@ -541,6 +541,8 @@
     "NtShzGpuTransfer2": 538,
     "ZwShzGpuTransfer2": 539,
     "NtShzCamera": 540,
-    "ZwShzCamera": 541
+    "ZwShzCamera": 541,
+    "NtShzBox": 542,
+    "ZwShzBox": 543
   }
 }
