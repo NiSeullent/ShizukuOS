@@ -129,6 +129,10 @@ def _fetch_pinned(url, dest, sha256):
     if dest.exists() and sha256_file(dest) == sha256:
         return dest
     partial = dest.with_name(dest.name + ".partial")
+    # archive.ubuntu.com answers 403 to urllib's default User-Agent, so send a generic one.
+    opener = urllib.request.build_opener()
+    opener.addheaders = [("User-Agent", "pinned-fetch/1.0")]
+    urllib.request.install_opener(opener)
     urllib.request.urlretrieve(url, partial)
     digest = sha256_file(partial)
     if digest != sha256:
