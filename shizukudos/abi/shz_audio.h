@@ -10,7 +10,8 @@
  * The kernel never returns pointers. Hardware: Intel AC97 (PCI 8086:2415) or else an Intel High Definition Audio
  * controller (PCI class 04/03); shz_snd_caps.backend says which. Playback only, fixed 48 kHz stereo signed 16-bit.
  * Source PCM (8/16-bit, mono/stereo, 11025/22050/44100/48000 Hz) is converted by the kernel. One exclusive stream at a
- * time. No capture, no MIDI. With no initialised hardware: QUERY reports present=0 and returns
+ * time. No capture. The MIDI ops at 0x20 reach USB MIDI devices and do not depend on a sound device. With no
+ * initialised hardware: QUERY reports present=0 and returns
  * STATUS_DEVICE_NOT_READY; every other op returns STATUS_DEVICE_NOT_READY / STATUS_INVALID_HANDLE.
  * Completion semantics: a write cookie is reported only after the hardware consumed (DMA-played) the descriptors that
  * carry its last byte, or as ABORTED after RESET/CLOSE.
@@ -31,8 +32,53 @@ enum {
     SHZ_SND_OP_CLOSE = 6,   /* in shz_snd_handle_in */
     SHZ_SND_OP_VOLUME = 7,  /* in shz_snd_volume_in (applies to data written afterwards) */
     SHZ_SND_OP_OUTPUT_GET = 8, /* none -> shz_snd_output; actual software gain */
-    SHZ_SND_OP_OUTPUT_SET = 9  /* shz_snd_output -> identical confirmed reply */
+    SHZ_SND_OP_OUTPUT_SET = 9, /* shz_snd_output -> identical confirmed reply */
+    /* MIDI ports of USB devices (kernel64/midi.c). Independent of the PCM stream. */
+    SHZ_SND_OP_MIDI_INFO = 0x20,  /* in shz_midi_info_in -> out shz_midi_info */
+    SHZ_SND_OP_MIDI_OPEN = 0x21,  /* in shz_midi_open_in -> out shz_midi_open_out */
+    SHZ_SND_OP_MIDI_CLOSE = 0x22, /* in shz_snd_handle_in */
+    SHZ_SND_OP_MIDI_WRITE = 0x23, /* in shz_midi_write_in -> out shz_midi_write_out */
+    SHZ_SND_OP_MIDI_READ = 0x24   /* in shz_midi_read_in -> out shz_midi_read_out */
 };
+
+/* A port is one cable of one plugged device in one or both directions. Its id stays for as long as the device is
+ * plugged and is never reused; the index in MIDI_INFO is only a position in the current list. */
+#define SHZ_MIDI_DIR_IN  1u             /* from the device */
+#define SHZ_MIDI_DIR_OUT 2u             /* to the device */
+#define SHZ_MIDI_NAME 32u
+#define SHZ_MIDI_EVENTS 64u
+
+typedef struct shz_midi_info_in { uint32_t size, index; } shz_midi_info_in;
+typedef struct shz_midi_info {
+    uint32_t size, count;               /* ports present now; index >= count gives port = 0 */
+    uint32_t port, directions;          /* SHZ_MIDI_DIR_* */
+    uint16_t vendor, product;
+    uint16_t name[SHZ_MIDI_NAME];       /* UTF-16, NUL terminated */
+} shz_midi_info;
+/* One opener per port and direction (STATUS_DEVICE_BUSY otherwise). The handle belongs to the calling process and is
+ * closed when it exits. */
+typedef struct shz_midi_open_in { uint32_t size, port, direction, reserved; } shz_midi_open_in;
+typedef struct shz_midi_open_out { uint32_t size, reserved; uint64_t handle; } shz_midi_open_out;
+/* Raw MIDI bytes, running status and SysEx allowed, across calls too. accepted < length: the output queue is full,
+ * send the rest later (STATUS_DEVICE_BUSY when nothing fitted). STATUS_DEVICE_NOT_CONNECTED after unplugging. */
+typedef struct shz_midi_write_in {
+    uint32_t size, length;              /* <= SHZ_SND_MAX_WRITE_BYTES */
+    uint64_t handle, data;
+} shz_midi_write_in;
+typedef struct shz_midi_write_out { uint32_t size, accepted; } shz_midi_write_out;
+/* Waits up to timeout_ms (at most 60000) for input; STATUS_TIMEOUT when none came, STATUS_DEVICE_NOT_CONNECTED after
+ * unplugging. Each event is up to three bytes of the stream in order (a SysEx arrives split over several). */
+typedef struct shz_midi_read_in { uint32_t size, timeout_ms; uint64_t handle; } shz_midi_read_in;
+typedef struct shz_midi_event {
+    uint32_t time_ms;                   /* since boot */
+    uint8_t length, data[3];
+} shz_midi_event;
+typedef struct shz_midi_read_out {
+    uint32_t size, count;
+    uint32_t dropped;                   /* events lost since the last read: the queue was full */
+    uint32_t reserved;
+    shz_midi_event events[SHZ_MIDI_EVENTS];
+} shz_midi_read_out;
 
 /* Output gain affects PCM committed after this update, including subsequent
  * streams. Already published DMA buffers retain their prior samples. This is

@@ -5,7 +5,8 @@
  * process registers itself: CoRegisterClassObject puts a class factory into a process-wide table (CLSCTX_INPROC_SERVER
  * and CLSCTX_LOCAL_SERVER contexts, REGCLS_MULTIPLEUSE/SINGLEUSE/SUSPENDED honoured: a suspended registration is found
  * only after CoResumeClassObjects, a single-use one is revoked after its first CoGetClassObject), CoRevokeClassObject
- * removes it, and CoGetClassObject / CoCreateInstance / CoCreateInstanceEx find classes there. Every other CLSID is
+ * removes it, and CoGetClassObject / CoCreateInstance / CoCreateInstanceEx find classes there, then among the
+ * system's own classes (system_classes below: the sound APIs). Every other CLSID is
  * REGDB_E_CLASSNOTREG - the documented answer for a class that is not registered, and what Chromium's callers
  * (net::NetworkChangeNotifierWin asking for CLSID_NetworkListManager, ...) treat as "feature unavailable".
  * All activation requires an initialised apartment on the calling thread (CO_E_NOTINITIALIZED otherwise).
@@ -123,6 +124,27 @@ DLLAPI HRESULT WINAPI CoSuspendClassObjects(void)
     return S_OK;
 }
 
+/* The classes of the system's own DLLs. There is no class registry, so the ones that exist are named here. */
+static const struct { CLSID clsid; const WCHAR *dll; } system_classes[] = {
+    { { 0xBCDE0395, 0xE52F, 0x467C, { 0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E } }, L"mmdevapi.dll" },  /* MMDeviceEnumerator */
+    { { 0x47D4D946, 0x62E8, 0x11CF, { 0x93, 0xBC, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } }, L"dsound.dll" },    /* DirectSound */
+    { { 0x3901CC3F, 0x84B5, 0x4FA4, { 0xBA, 0x35, 0xAA, 0x81, 0x72, 0xB8, 0xA0, 0x9B } }, L"dsound.dll" },    /* DirectSound8 */
+};
+
+static HRESULT system_class(REFCLSID clsid, REFIID iid, LPVOID *out)
+{
+    unsigned i;
+    for (i = 0; i < sizeof system_classes / sizeof system_classes[0]; ++i) {
+        HRESULT (WINAPI *get)(REFCLSID, REFIID, LPVOID *);
+        HMODULE dll;
+        if (memcmp(&system_classes[i].clsid, clsid, sizeof(CLSID))) continue;
+        dll = LoadLibraryW(system_classes[i].dll);          /* stays loaded: its objects live on */
+        get = dll ? (HRESULT (WINAPI *)(REFCLSID, REFIID, LPVOID *))(void *)GetProcAddress(dll, "DllGetClassObject") : 0;
+        return get ? get(clsid, iid, out) : REGDB_E_CLASSNOTREG_;
+    }
+    return REGDB_E_CLASSNOTREG_;
+}
+
 DLLAPI HRESULT WINAPI CoGetClassObject(REFCLSID clsid, DWORD ctx, LPVOID reserved, REFIID iid, LPVOID *out)
 {
     class_entry *e, **pp;
@@ -143,7 +165,7 @@ DLLAPI HRESULT WINAPI CoGetClassObject(REFCLSID clsid, DWORD ctx, LPVOID reserve
         break;
     }
     ReleaseSRWLockExclusive(&g_class_lock);
-    if (!factory) return REGDB_E_CLASSNOTREG_;
+    if (!factory) return (ctx & CLSCTX_INPROC_SERVER) ? system_class(clsid, iid, out) : REGDB_E_CLASSNOTREG_;
     hr = IUnknown_QueryInterface(factory, iid, out);
     IUnknown_Release(factory);
     if (single) { IUnknown_Release(e->factory); HeapFree(GetProcessHeap(), 0, e); }
