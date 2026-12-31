@@ -253,15 +253,18 @@ static void hdr(vgpu_hdr_t *h, uint32_t type, uint32_t ctx, int fence)
 /* Physically contiguous runs of a page-aligned kernel buffer (direct map or gfx_pages arena), at most `max`. */
 static unsigned vg_runs(const void *va, uint64_t bytes, virtq_sg_t *sg, unsigned max)
 {
-    uint64_t off;
+    uint64_t off = 0;
     unsigned n = 0;
-    for (off = 0; off < bytes; off += PAGE_SIZE) {
-        const uint64_t pa = vm_lookup(kernel_pml4(), (uint64_t)va + off, 0) & ~0xfffull;
-        const uint32_t len = (uint32_t)(bytes - off < PAGE_SIZE ? bytes - off : PAGE_SIZE);
+    while (off < bytes) {
+        const uint64_t a = (uint64_t)va + off, in_page = a & 0xfff;
+        const uint64_t pa = vm_lookup(kernel_pml4(), a, 0);      /* the physical address of `a`, not of its page */
+        const uint64_t room = PAGE_SIZE - in_page;
+        const uint32_t len = (uint32_t)(bytes - off < room ? bytes - off : room);
         if (!pa) return 0;
         if (n && sg[n - 1].pa + sg[n - 1].len == pa && sg[n - 1].len < (1u << 30)) sg[n - 1].len += len;
         else if (n == max) return 0;
         else { sg[n].pa = pa; sg[n].len = len; ++n; }
+        off += len;
     }
     return n;
 }

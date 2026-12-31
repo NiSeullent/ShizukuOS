@@ -217,6 +217,16 @@ int main(int argc, char **argv)
           "an offset that would wrap is refused");
     CHECK(move_box(a, buf.res, SHZ_GPU_TO_HOST, 0, 16, 1, 0, 0, (void *)(uintptr_t)0x10, 16) < 0,
           "a bad data pointer is refused");
+    {   /* 1200 pages of backing: the list of its pages does not start on a page boundary */
+        shz_gpu_res2_t big;
+        const uint32_t size = 1200 * 4096, at = size - sizeof in_bytes;
+        CHECK(make_buffer(a, size, &big) >= 0, "a 4.7 MiB buffer");
+        memset(out_bytes, 0, sizeof out_bytes);
+        CHECK(move_box(a, big.res, SHZ_GPU_TO_HOST, at, sizeof in_bytes, 1, 0, at, in_bytes, sizeof in_bytes) >= 0 &&
+              move_box(a, big.res, SHZ_GPU_FROM_HOST, at, sizeof out_bytes, 1, 0, 0, out_bytes, sizeof out_bytes) >= 0 &&
+              !memcmp(in_bytes, out_bytes, sizeof in_bytes), "its last kilobyte survives the round trip");
+        CHECK(ShzGpuDestroyResource(big.res) >= 0, "the large buffer is destroyed");
+    }
     CHECK(make_buffer(a, 4096, &bad_res) >= 0, "a resource to destroy");
     CHECK(ShzGpuDestroyResource(bad_res.res) >= 0 && ShzGpuDestroyResource(bad_res.res) == NT_INVALID_HANDLE,
           "a destroyed resource id is invalid");
