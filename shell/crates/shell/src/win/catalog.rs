@@ -28,6 +28,7 @@ pub const ALL: &[Program] = &[
     p("browser", "Terrasphere", "C:\\SHZ\\SYS64\\TERRASPHERE.EXE", "", "browser web internet 브라우저 인터넷 웹", true),
     p("editor", "편집기", "C:\\SHZ\\SYS64\\EDITOR.EXE", "", "editor text notepad 메모 텍스트", true),
     p("media-center", "미디어 센터", "C:\\SHZ\\SYS64\\MEDIACENTER.EXE", "", "media center tv music photo 미디어", true),
+    p("sound-manager", "사운드 매니저", "C:\\SHZ\\SYS64\\SHZSNDMGR.EXE", "", "sound audio mixer volume equalizer midi synth 소리 음향 볼륨 이퀄라이저 신디사이저 피아노", false),
     p("music", "음악", "C:\\SHZ\\SYS64\\MUSIC.EXE", "", "music muzik 음악 wav 소리", false),
     p("photos", "Sapphire", "C:\\SHZ\\SYS64\\SAPPHIRE.EXE", "", "photo image 사진 그림", false),
     p("paint", "그림판", "C:\\SHZ\\SYS64\\PAINT.EXE", "", "paint draw 그리기", true),

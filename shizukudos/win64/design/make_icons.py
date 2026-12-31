@@ -256,6 +256,16 @@ def icon_music(a):
     return a.body("#ff7a9c", "#d8175f", rings + note)
 
 
+def icon_sound_manager(a):
+    """Three faders of different settings over a soft arc of sound."""
+    arcs = "".join(stroke(f"M{128 - r} 132 A{r} {r} 0 0 1 {128 + r} 132", "#ffffff", 4, 'stroke-opacity="0.18"') for r in (62, 86))
+    faders = "".join(rrect(x - 5, 66, 10, 124, 5, "#000000", 'opacity="0.28"')
+                     + rrect(x - 5, y, 10, 190 - y, 5, "#7ff3df")
+                     + rrect(x - 20, y - 13, 40, 26, 13, a.linear(["#ffffff", "#d3dbe8"]), f'filter="{a.shadow(4, 4, 0.4, "#03222c")}"')
+                     for x, y in ((80, 140), (128, 94), (176, 122)))
+    return a.body("#1f9fb0", "#0d3a5c", arcs + faders)
+
+
 def icon_media_center(a):
     screen = (rrect(46, 62, 164, 108, 18, a.linear(["#ffffff", "#c9c4ff"]), f'filter="{a.shadow(8, 9, 0.5, "#10063a")}"')
               + rrect(56, 72, 144, 88, 10, a.linear(["#2b1a6b", "#7a2fb8", "#ff6a7a"], 0, 0, 1, 1))
@@ -546,7 +556,7 @@ def icon_file_archive(a):
 
 ICONS = {
     "files": icon_files, "settings": icon_settings, "terminal": icon_terminal, "editor": icon_editor,
-    "photos": icon_photos, "music": icon_music, "media-center": icon_media_center, "browser": icon_browser,
+    "photos": icon_photos, "music": icon_music, "media-center": icon_media_center, "sound-manager": icon_sound_manager, "browser": icon_browser,
     "calculator": icon_calculator, "paint": icon_paint, "taskmgr": icon_taskmgr, "clock": icon_clock,
     "archive": icon_archive, "sysinfo": icon_sysinfo, "charmap": icon_charmap, "snake": icon_snake,
     "reversi": icon_reversi, "sudoku": icon_sudoku, "mines": icon_mines, "launcher": icon_launcher,
