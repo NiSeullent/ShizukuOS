@@ -76,14 +76,19 @@ impl PageSource for Wallpaper {
         &[("wallpaper", "drop")]
     }
 
-    fn groups(&self, _: &Values) -> Vec<Group> {
+    fn groups(&self, values: &Values) -> Vec<Group> {
         let pictures = if self.tiles.is_empty() {
             Row::info("배경화면", "설치된 배경화면이 없습니다")
         } else {
             Row::gallery("wallpaper", self.tiles.clone())
         };
+        let mut shown = vec![pictures];
+        // A picture of one's own has no tile to mark, so name it.
+        if let Some((_, file)) = values.get("wallpaper").rsplit_once('\\') {
+            shown.push(Row::info("지금 쓰는 내 사진", file));
+        }
         vec![
-            Group::new(vec![pictures]),
+            Group::new(shown),
             Group::new(vec![
                 Row::submit_text("wallpaper.file", "내 사진 쓰기", r"C:\사진\바다.jpg", "쓰기")
                     .note("JPEG 파일의 전체 경로를 적습니다. 파일 앱의 정보 창에서 경로를 볼 수 있습니다.")

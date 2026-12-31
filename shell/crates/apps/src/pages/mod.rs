@@ -43,7 +43,8 @@ pub fn restore(pages: &mut [Box<dyn PageSource>], values: &Values) {
     for page in pages {
         let keys: Vec<&str> = page.defaults().iter().map(|d| d.0).collect();
         for key in keys {
-            if values.has(key) {
+            // What the system keeps itself must not be overwritten by an old copy.
+            if values.has(key) && !page.kept_by_system().contains(&key) {
                 let _ = page.apply(key, values);
             }
         }

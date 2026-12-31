@@ -22,8 +22,6 @@ pub struct Settings {
     pub animations: bool,
     pub clock_24h: bool,
     pub clock_date: bool,
-    /// Minutes east of UTC.
-    pub timezone: i32,
 }
 
 impl Default for Settings {
@@ -40,7 +38,6 @@ impl Default for Settings {
             animations: true,
             clock_24h: true,
             clock_date: true,
-            timezone: clock::DEFAULT_ZONE,
         }
     }
 }
@@ -48,7 +45,7 @@ impl Default for Settings {
 impl Settings {
     /// Whether it should be dark at this hour ("auto" changes on its own).
     pub fn dark_now(&self) -> bool {
-        clock::is_dark(&self.appearance, clock::now(self.timezone).hour)
+        clock::is_dark(&self.appearance, clock::now().hour)
     }
 }
 
@@ -74,7 +71,6 @@ fn parse(text: &str) -> Settings {
             "animations" => s.animations = value != "false",
             "clock_24h" => s.clock_24h = value != "false",
             "clock_date" => s.clock_date = value != "false",
-            "timezone" => s.timezone = clock::zone(value),
             _ => {}
         }
     }

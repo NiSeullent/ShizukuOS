@@ -396,6 +396,12 @@ pub trait PageSource {
     /// `values`, when the window opens or the file changes.
     fn sync(&mut self, _values: &mut Values) {}
 
+    /// Keys whose stored value lives in the system, not in settings.txt: they
+    /// are not applied again at sign-in.
+    fn kept_by_system(&self) -> &[&str] {
+        &[]
+    }
+
     /// Called when the page is shown and then about once a second; `true`
     /// redraws.
     fn refresh(&mut self) -> bool {

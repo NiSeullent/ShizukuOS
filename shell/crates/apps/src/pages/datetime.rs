@@ -24,11 +24,11 @@ impl PageSource for DateTime {
     }
 
     fn defaults(&self) -> &[(&'static str, &'static str)] {
-        &[("timezone", "540"), ("clock_24h", "true"), ("clock_date", "true")]
+        &[("timezone", clock::DEFAULT_ZONE), ("clock_24h", "true"), ("clock_date", "true")]
     }
 
     fn groups(&self, v: &Values) -> Vec<Group> {
-        let now = clock::now(clock::zone(v.get("timezone")));
+        let now = clock::now();
         let date = format!(
             "{}년 {}월 {}일 ({})",
             now.year,
@@ -37,14 +37,14 @@ impl PageSource for DateTime {
             WEEKDAYS[now.weekday as usize % 7]
         );
         let zones: Vec<(String, String)> =
-            clock::ZONES.iter().map(|&(m, name)| (m.to_string(), name.to_string())).collect();
+            clock::ZONES.iter().map(|&(key, name)| (key.to_string(), name.to_string())).collect();
         vec![
             Group::titled(
                 "지금",
                 vec![Row::info("날짜", date), Row::info("시각", clock::hours(now, v.get("clock_24h") != "false"))],
             ),
             Group::new(vec![Row::choice("timezone", "시간대", &zones)])
-                .footer("ShizukuOS의 시계는 UTC로 갑니다. 시간대는 메뉴 막대와 파일 앱의 시각에 적용됩니다."),
+                .footer("이 계정의 시간대입니다. 모든 앱의 시각에 적용됩니다."),
             Group::titled(
                 "메뉴 막대",
                 vec![Row::switch("clock_24h", "24시간 표시"), Row::switch("clock_date", "날짜와 요일 표시")],
@@ -52,9 +52,25 @@ impl PageSource for DateTime {
         ]
     }
 
+    fn apply(&mut self, key: &str, values: &Values) -> Result<(), String> {
+        if key == "timezone" && !clock::set_zone(values.get(key)) {
+            return Err("시간대를 저장할 수 없습니다. 로그인한 계정에서만 바꿀 수 있습니다.".to_string());
+        }
+        Ok(())
+    }
+
+    fn sync(&mut self, values: &mut Values) {
+        // The system keeps the zone: the clock app may have changed it.
+        values.set("timezone", clock::zone());
+    }
+
+    fn kept_by_system(&self) -> &[&str] {
+        &["timezone"]
+    }
+
     fn refresh(&mut self) -> bool {
-        // Redraws when the minute turns; the zone is applied in `groups`.
-        let now = Some(clock::now(0));
+        // Redraws when the minute turns.
+        let now = Some(clock::now());
         let changed = now != self.shown;
         self.shown = now;
         changed

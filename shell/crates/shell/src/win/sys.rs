@@ -75,9 +75,9 @@ pub struct Now {
     pub year: i32,
 }
 
-/// The time `zone` minutes east of UTC.
-pub fn now(zone: i32) -> Now {
-    let t = shz_apps::clock::now(zone);
+/// The local date.
+pub fn now() -> Now {
+    let t = shz_apps::clock::now();
     Now {
         weekday: t.weekday as usize,
         day: t.day,

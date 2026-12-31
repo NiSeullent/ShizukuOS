@@ -298,13 +298,11 @@ fn sidebar() -> (Vec<Section>, Vec<(String, String)>) {
     )
 }
 
-/// Now and the zone offset in seconds, as Settings' time zone has them.
+/// The local time now and its offset from UTC in seconds.
 fn clock() -> (Civil, i64) {
-    let text = std::fs::read_to_string(sys::settings_path()).unwrap_or_default();
-    let zone = crate::clock::zone(macrust_ui::settings::Values::parse(&text).get("timezone"));
-    let t = crate::clock::now(zone);
+    let t = crate::clock::now();
     let now = Civil { year: t.year as i32, month: t.month, day: t.day, hour: t.hour, minute: t.minute };
-    (now, i64::from(zone) * 60)
+    (now, i64::from(crate::clock::offset()) * 60)
 }
 
 fn stamp(path: &str) -> Option<Stamp> {
@@ -1608,7 +1606,7 @@ fn read_settings(b: &mut Browser) -> bool {
     b.list.show_hidden = v.on("files_show_hidden");
     b.show_pathbar = v.get("files_show_pathbar") != "false";
     b.show_preview = v.on("files_show_preview");
-    let hour = crate::clock::now(crate::clock::zone(v.get("timezone"))).hour;
+    let hour = crate::clock::now().hour;
     crate::clock::is_dark(v.get("appearance"), hour)
 }
 

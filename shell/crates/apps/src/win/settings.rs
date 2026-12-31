@@ -39,7 +39,7 @@ fn read_values() -> Values {
 }
 
 fn dark(values: &Values) -> bool {
-    clock::is_dark(values.get("appearance"), clock::now(clock::zone(values.get("timezone"))).hour)
+    clock::is_dark(values.get("appearance"), clock::now().hour)
 }
 
 impl Host {

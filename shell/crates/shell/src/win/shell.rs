@@ -504,8 +504,8 @@ impl Shell {
             Some(w) => self.app_name(&self.app_key(w), Some(w)),
             None => "ShizukuOS".into(),
         };
-        let t = sys::now(self.settings.timezone);
-        let time = shz_apps::clock::hours(shz_apps::clock::now(self.settings.timezone), self.settings.clock_24h);
+        let t = sys::now();
+        let time = shz_apps::clock::hours(shz_apps::clock::now(), self.settings.clock_24h);
         let status = Status {
             app: self.ctx.text.ellipsize(&app, 13.0 * self.scale, macrust_ui::text::Weight::Bold, 220.0 * self.scale),
             clock: if self.settings.clock_date {
@@ -981,7 +981,7 @@ impl Shell {
     }
 
     fn today(&self) -> Today {
-        let t = sys::now(self.settings.timezone);
+        let t = sys::now();
         Today { year: t.year, month: t.month, day: t.day, weekday: t.weekday }
     }
 
