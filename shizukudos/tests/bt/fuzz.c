@@ -62,6 +62,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     sim.fuzzing = 1;
     scenario = take(&f);
     sim.legacy_le = scenario & 1;
+    sim.headset = !!(scenario & 16);                     /* headphones instead of the keyboard: the AVDTP parsers */
     sim.mutate = mutate;
     sim.mutate_context = &f;
     f.skip = take(&f) & 63;
@@ -83,6 +84,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         struct bt_prompt p;
         sim_run(&sim, 1);
         bt_get_prompt(stack, &p);
+        if (sim.headset && sim.audio_id) {
+            static const int16_t pcm[2 * 160];
+            (void)bt_audio_write(stack, sim.audio_id, pcm, 160);
+            if (round == 16) sim_headset_suspends(&sim);
+        }
         if (p.kind && (round & 3) == 3) bt_answer(stack, p.serial, take(&f) & 1, take(&f));
         if (round == 14) { sim_keyboard_types(&sim, 4); sim_mouse_moves(&sim, 1, 1); }
         if (round == 18) { sim_keyboard_disconnects(&sim); sim_mouse_disconnects(&sim); }

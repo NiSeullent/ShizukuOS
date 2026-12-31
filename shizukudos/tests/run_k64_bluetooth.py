@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Bluetooth in the standalone Kernel64 under QEMU: an emulated USB adapter (usb-redir) whose controller and keyboard
-are the simulator of tests/bt. The guest runs btctl, which pairs the keyboard and waits for a key from it. That
-takes the whole path: xHCI class driver, syscall, shzlaunchd, BTHSVC, bluetoothapis, HID input.
+"""Bluetooth in the standalone Kernel64 under QEMU: an emulated USB adapter (usb-redir) whose controller and remote
+device are the simulator of tests/bt. Two boots:
 
-The controller and the keyboard are a model written from the specifications. No radio and no real adapter is used.
+  keyboard    btctl pairs it and waits for a key from it: xHCI class driver, syscall, shzlaunchd, BTHSVC,
+              bluetoothapis, HID input.
+  headphones  btctl pairs them and plays a tone with waveOut: the audio mixer, BTHSVC's SBC encoder and AVDTP. What
+              the headphones received is decoded with the host's ffmpeg (if there is one) and must be that tone.
+
+The controller and the devices are a model written from the specifications. No radio and no real adapter is used.
 
 Needs a built kernel and build/shizukudos/win64/WIN64.IMG.
 """
 import argparse
+import array
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -29,7 +35,8 @@ import run_k64_gamepad as redir  # noqa: E402  (the usb-redir device side)
 BULK_STATUS_CANCELLED = 1
 CANCEL = 21
 EVENT_MPS, BULK_MPS = 16, 64
-ADDRESS = '66:55:44:33:22:11'      # SIM_KB of tests/bt/sim.c
+KEYBOARD = '66:55:44:33:22:11'     # SIM_KB of tests/bt/sim.c
+HEADPHONES = '76:65:54:43:32:21'   # SIM_HEADSET
 
 
 class Dongle(redir.Pad):
@@ -147,13 +154,13 @@ def build_sim(out):
     return exe
 
 
-def archive(out):
+def archive(out, address, what):
     raw = (shzlib.BUILD / 'win64/WIN64.IMG').read_bytes()
     entries = {}
     for i in range(struct.unpack_from('<I', raw, 8)[0]):
         name, off, size = struct.unpack_from('<120sQQ', raw, 16 + i * 136)
         entries[name.split(b'\0', 1)[0].decode('ascii')] = raw[off:off + size]
-    entries['\\SHZ\\BT.TXT'] = (f'image=C:\\SHZ\\SYS64\\BTCTL.EXE\r\ncmdline=btctl pair {ADDRESS} keys\r\n'
+    entries['\\SHZ\\BT.TXT'] = (f'image=C:\\SHZ\\SYS64\\BTCTL.EXE\r\ncmdline=btctl pair {address} {what}\r\n'
                                 f'cwd=C:\\SHZ\r\ntimeout=150\r\n').encode('ascii')
     import importlib.util
     spec = importlib.util.spec_from_file_location('builder', HERE.parent / 'win64/build.py')
@@ -164,17 +171,32 @@ def archive(out):
     return path
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--qemu', default=qemu.DEFAULT_QEMU)
-    ap.add_argument('--accel', choices=('kvm', 'tcg'), default='tcg')
-    ap.add_argument('--timeout', type=int, default=240)
-    ap.add_argument('--out', type=Path, default=shzlib.BUILD / 'kernel64s' / 'bluetooth')
-    args = ap.parse_args()
-    args.out.mkdir(parents=True, exist_ok=True)
-    sim = subprocess.Popen([build_sim(args.out)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
-    image = archive(args.out)
-    serial = args.out / 'serial.log'
+def tone_in(sbc):
+    """Seconds of the loud part of the received stream and its frequency, or None without an ffmpeg to decode it."""
+    ffmpeg = shutil.which('ffmpeg', path='/usr/bin')
+    if not ffmpeg or not sbc.exists():
+        return None
+    pcm = subprocess.run([ffmpeg, '-v', 'error', '-f', 'sbc', '-i', sbc, '-f', 's16le', '-'], capture_output=True)
+    left = array.array('h', pcm.stdout[:len(pcm.stdout) // 4 * 4])[0::2]
+    seconds = crossings = 0
+    for at in range(0, len(left) - 4800, 4800):              # tenths of a second that are loud throughout
+        block = left[at:at + 4800]
+        if all(max(block[i:i + 480]) > 5000 for i in range(0, 4800, 480)):
+            seconds += 0.1
+            crossings += sum((a < 0) != (b < 0) for a, b in zip(block, block[1:]))
+    return seconds, crossings / 2 / seconds if seconds else 0.0
+
+
+def boot(args, simulator, what):
+    out = args.out / what
+    out.mkdir(parents=True, exist_ok=True)
+    media = out / 'received.sbc'
+    media.unlink(missing_ok=True)
+    keyboard = what == 'keys'
+    sim = subprocess.Popen([simulator] if keyboard else [simulator, media], stdin=subprocess.PIPE,
+                           stdout=subprocess.PIPE, bufsize=0)
+    image = archive(out, KEYBOARD if keyboard else HEADPHONES, what)
+    serial = out / 'serial.log'
     serial.unlink(missing_ok=True)
     sockets = Path(tempfile.mkdtemp(prefix='shzbt-'))
     dongle = Dongle(sim)
@@ -197,7 +219,7 @@ def main():
             log = text()
             if re.search(r'K64 autorun: result \S+ exit=', log):
                 break
-            if 'Press A on the keyboard.' in log:
+            if keyboard and 'Press A on the keyboard.' in log:
                 dongle.to_sim(0xf0, b'\x04')             # press A ...
                 time.sleep(0.2)
                 dongle.to_sim(0xf0, b'\x00')             # ... and release it
@@ -218,8 +240,20 @@ def main():
         ('shzlaunchd started the service', re.search(r'shzlaunchd: started shz\.bluetooth', log) is not None),
         ('HCI commands reached the adapter', dongle.commands > 5),
         ('ACL data went out over the bulk pipe', dongle.acl_out > 3),
-        ('the keyboard was paired', 'Paired.' in log),
-        ('a key from the Bluetooth keyboard arrived', 'Key A seen.' in log),
+        ('the device was paired', 'Paired.' in log),
+    ]
+    if keyboard:
+        checks.append(('a key from the Bluetooth keyboard arrived', 'Key A seen.' in log))
+    else:
+        checks.append(('the tone played to its end', 'Tone played.' in log))
+        tone = tone_in(media)
+        if tone is None:
+            print('SKIP: no host ffmpeg to decode what the headphones received')
+        else:
+            seconds, hertz = tone
+            print(f'received {media.stat().st_size} bytes of SBC: {seconds:.1f} s of tone at {hertz:.0f} Hz')
+            checks.append(('the headphones received the 440 Hz tone', 1.5 <= seconds <= 2.2 and 430 <= hertz <= 450))
+    checks += [
         ('btctl exited cleanly', re.search(r'K64 autorun: result \S+ exit=0+ faulted=0', log) is not None),
         ('no kernel panic or exception', not re.search(r'PANIC|K64 EXCEPTION', log)),
     ]
@@ -229,8 +263,26 @@ def main():
         print(f"{'PASS' if good else 'FAIL'}: {name}")
     if failed and output:
         print(output.decode(errors='replace')[-600:])
-    print(f'bluetooth: {len(checks) - failed}/{len(checks)} checks, {dongle.commands} commands, '
+    print(f'bluetooth {what}: {len(checks) - failed}/{len(checks)} checks, {dongle.commands} commands, '
           f'{dongle.acl_out} ACL packets out, serial log {serial}')
+    return failed
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--qemu', default=qemu.DEFAULT_QEMU)
+    ap.add_argument('--accel', choices=('kvm', 'tcg'), default='tcg')
+    ap.add_argument('--timeout', type=int, default=240)
+    ap.add_argument('--device', choices=('keyboard', 'headphones', 'both'), default='both')
+    ap.add_argument('--out', type=Path, default=shzlib.BUILD / 'kernel64s' / 'bluetooth')
+    args = ap.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    simulator = build_sim(args.out)
+    failed = 0
+    if args.device != 'headphones':
+        failed += boot(args, simulator, 'keys')
+    if args.device != 'keyboard':
+        failed += boot(args, simulator, 'tone')
     return 1 if failed else 0
 
 
