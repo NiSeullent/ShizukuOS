@@ -318,7 +318,7 @@ def build_setup(module_libs=(), crt_obj=None):
 
 # windowed programs: no console is created for them
 GUI_APPS = {"editor", "games", "music", "calc", "paint", "taskmgr", "clock", "archive", "sysinfo", "charmap", "snake", "reversi",
-            "sudoku", "mediacenter", "popion", "player", "snip"}
+            "sudoku", "mediacenter", "popion", "player", "snip", "shzaudio"}
 
 
 def build_sys_apps(module_libs=(), crt_obj=None):

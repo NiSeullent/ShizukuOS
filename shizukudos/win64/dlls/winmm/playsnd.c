@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * winmm PlaySoundW/A and sndPlaySoundW/A over the ShizukuOS Core audio service (NtShzSound).
+ * winmm PlaySoundW/A and sndPlaySoundW/A over the ShizukuOS audio service (win64/audio/shza_client.h).
  *
- * Only real RIFF/WAVE PCM (8/16 bit, mono/stereo, 11025/22050/44100/48000 Hz, via wavefile.c) is played, from a file
+ * Only real RIFF/WAVE PCM or float audio (the formats of wavefile.h) is played, from a file
  * (SND_FILENAME, also the meaning of a name without SND_ALIAS/SND_MEMORY/SND_RESOURCE) or from memory (SND_MEMORY).
  * Files are read with ReadFile and are limited to 8 MiB. SND_MEMORY input is bounded by VirtualQuery readability and the RIFF
  * size, then copied. SND_ALIAS resolves a sound-event name (".Default", "SystemStart", "WindowsLogon", ...) through the scheme
@@ -10,10 +10,10 @@
  * Not supported and returning FALSE: SND_ALIAS_ID, SND_RESOURCE, SND_APPLICATION, SND_ALIAS combined with FILENAME/MEMORY.
  * There is no default beep: SND_NODEFAULT is accepted and a failure never plays a substitute sound.
  *
- * SND_SYNC returns TRUE only after Core reported every write cookie completed (hardware consumed the data) or the sound was
+ * SND_SYNC returns TRUE only after the device consumed the last frame or the sound was
  * cancelled. SND_ASYNC copies the parsed PCM into a heap block owned by a worker thread; it returns TRUE once that thread is
  * started; if its stream cannot be opened the worker just ends (no later report). Only one sound plays per process; a new one stops the previous one (SND_NOSTOP: FALSE instead).
- * PlaySound(NULL, ..) / SND_PURGE cancel through Core RESET. Stopping waits for the owned worker, bounded (10 s).
+ * PlaySound(NULL, ..) / SND_PURGE cancel by closing the stream. Stopping waits for the owned worker, bounded (10 s).
  */
 #include "wavxp.h"
 #include "wavefile.h"
@@ -40,7 +40,7 @@
 typedef struct psnd {
     BYTE *data;                 /* PCM frames (heap, owned) */
     uint32_t len;
-    unsigned ch, bits, rate;
+    unsigned ch, bits, rate, format;
     volatile LONG stop;
     int loop;
     HANDLE done, thread;
@@ -135,45 +135,33 @@ static int resolve_alias(const uint16_t *alias, WCHAR *path)
 /* ---------------------------------------------------------------- playback */
 static int play_run(psnd *ps)
 {
-    uint64_t h, cookie = 1;
-    uint32_t off = 0, outstanding = 0, last_prog = 0;
-    uint64_t last_played = ~0ull;
+    const uint32_t block = ps->ch * (ps->bits / 8u);
+    shza_stream *s = shza_open(ps->format, ps->ch, ps->rate, ps->rate / 5);
+    uint32_t off = 0;
+    uint64_t last = 0;
     DWORD stall = GetTickCount();
-    int ok = 0, aborted = 0;
-    shz_snd_caps caps;
-    shz_snd_status st;
-    if (!xp_present(&caps) || !xp_format_ok(ps->ch, ps->bits, ps->rate, &caps)) return 0;
-    if (!NT_SUCCESS(xp_open(ps->ch, ps->bits, ps->rate, &h))) return 0;
+    int ok = 0;
+    if (!s) return 0;
     for (;;) {
-        uint32_t k;
-        if (ps->stop) { aborted = 1; break; }
-        while (off < ps->len || ps->loop) {                             /* submit as much as the ring accepts */
-            uint32_t n, acc, fl;
-            if (off >= ps->len) off = 0;                                /* SND_LOOP: wrap at a frame boundary */
-            n = ps->len - off;
-            NTSTATUS rc;
-            if (n > SHZ_SND_MAX_WRITE_BYTES) n = SHZ_SND_MAX_WRITE_BYTES;
-            rc = xp_write(h, ps->data + off, n, cookie, &acc, &fl);
-            if (rc == STATUS_DEVICE_BUSY) break;
-            if (!NT_SUCCESS(rc)) { aborted = 1; goto out; }
-            if (acc) { off += acc; ++cookie; ++outstanding; stall = GetTickCount(); }
-            if (acc < n || (fl & SHZ_SND_WRITEF_QUEUE_FULL)) break;
+        uint64_t played;
+        if (ps->stop) { ok = 0; break; }
+        for (;;) {                                          /* queue as much as the ring takes */
+            uint32_t n;
+            if (off >= ps->len) {
+                if (!ps->loop) break;
+                off = 0;                                    /* SND_LOOP: wrap at a frame boundary */
+            }
+            n = shza_write(s, ps->data + off, ps->len - off);
+            if (!n) break;
+            off += n;
         }
-        if (!NT_SUCCESS(xp_status(h, &st)) || (st.flags & SHZ_SND_STF_FAULT)) { aborted = 1; break; }
-        for (k = 0; k < st.cookie_count; ++k) {
-            if (st.cookies[k].flags & SHZ_SND_COOKIEF_ABORTED) aborted = 1;
-            if (outstanding) --outstanding;
-        }
-        if (st.cookie_count || st.played_bytes != last_played) { last_played = st.played_bytes; stall = GetTickCount(); }
-        (void)last_prog;
-        if (aborted) break;
-        if (!ps->loop && off >= ps->len && outstanding == 0) { ok = 1; break; }   /* SND_LOOP never completes naturally: only stop/stall/reset end it */
-        if (!(st.flags & SHZ_SND_STF_PAUSED) && GetTickCount() - stall > PS_STALL_MS) { aborted = 1; break; }   /* no hardware progress */
-        WaitForSingleObject(ps->done, 5);       /* manual-reset event, signalled only at the very end: acts as a 5 ms sleep */
+        played = shza_played(s);
+        if (played != last) { last = played; stall = GetTickCount(); }
+        if (!ps->loop && off >= ps->len && played >= ps->len / block) { ok = 1; break; }
+        if (GetTickCount() - stall > PS_STALL_MS) break;    /* the device makes no progress */
+        shza_wait(s, 5);
     }
-out:
-    if (aborted) { xp_reset(h); }
-    xp_close(h);
+    shza_close(s);
     return ok;
 }
 
@@ -258,7 +246,7 @@ static BOOL play_common(const void *snd, BOOL wide, DWORD flags)
     ps->data = buf;
     if (wi.data_off) { memmove(buf, buf + wi.data_off, wi.data_len); }          /* keep only the PCM payload */
     ps->loop = (flags & PS_LOOP) ? 1 : 0;
-    ps->len = wi.data_len; ps->ch = wi.channels; ps->bits = wi.bits; ps->rate = wi.rate;
+    ps->len = wi.data_len; ps->ch = wi.channels; ps->bits = wi.bits; ps->rate = wi.rate; ps->format = wi.format;
     ps->done = CreateEventW(0, TRUE, FALSE, 0);
     if (!ps->done) goto fail;
     if (!stop_current()) goto fail;                                              /* previous worker still running: do not overlap */
