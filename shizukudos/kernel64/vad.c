@@ -442,6 +442,79 @@ static int32_t vad_query_locked(process_t *p, uint64_t addr, uint64_t *base, uin
 
 /* Demand-zero population of one committed page. Returns 0 when the access is legitimate
  * and the page is now mapped, nonzero (an NTSTATUS) otherwise. */
+/* vad_lock held: give the page at `va`, currently mapped to the shared frame `pa`, a frame only this process writes. */
+static int unshare_page(process_t *p, uint64_t va, uint64_t pa, uint64_t flags)
+{
+    if (pmm_claim_frame(pa)) {
+        if (vm_map(p->pml4, va, pa, flags))
+            return STATUS_NO_MEMORY;
+        tlb_shootdown(va, 1);
+        return 0;
+    }
+    const uint64_t own = pmm_alloc();
+    if (!own)
+        return STATUS_NO_MEMORY;
+    memcpy((void *)p2v(own), (const void *)p2v(pa), PAGE_SIZE);
+    if (vm_map(p->pml4, va, own, flags)) {
+        pmm_free(own);
+        return STATUS_NO_MEMORY;
+    }
+    tlb_shootdown(va, 1);                       /* other threads may still read through the old translation */
+    pmm_free(pa);
+    return 0;
+}
+
+/* vad_lock held. Maps the page at `va` to a frame shared with every identical image page, read-only. */
+void vad_share_page(process_t *p, uint64_t va)
+{
+    uint64_t flags = 0, pa = vm_lookup(p->pml4, va, &flags) & ~0xfffull, other;
+    if (!pa || !(flags & PT_U) || pmm_frame_cow(pa))
+        return;
+    if (flags & PT_W) {                         /* stop writes before the contents are compared */
+        if (vm_map(p->pml4, va, pa, flags & ~PT_W))
+            return;
+        tlb_shootdown(va, 1);
+    }
+    other = pmm_share_frame(pa);
+    if (other == pa)
+        return;
+    if (vm_map(p->pml4, va, other, flags & ~PT_W)) {   /* cannot happen: the page table exists */
+        pmm_free(other);
+        return;
+    }
+    tlb_shootdown(va, 1);
+    pmm_free(pa);
+}
+
+/* Shares the resident pages of every image in the process, once the loader has finished relocating and binding them. A page
+ * written later (data, a patched import) is copied on that first write. Locks for a few pages at a time. */
+void vad_share_images(process_t *p)
+{
+    uint64_t at = USER_MIN;
+    while (at < USER_TOP) {
+        const vad_guard_t g = vad_lock(p);
+        unsigned budget = 32;
+        while (budget) {
+            const unsigned i = vad_lower(p, at);
+            if (p->teardown || i >= p->vads.count) {
+                at = USER_TOP;
+                break;
+            }
+            const vad_t *v = &p->vads.v[i];
+            if (at < v->start)
+                at = v->start;
+            if (v->kind != VK_IMAGE || v->state != VAD_COMMITTED) {
+                at = v->end;
+                --budget;
+                continue;
+            }
+            for (; at < v->end && budget; at += PAGE_SIZE, --budget)
+                vad_share_page(p, at);
+        }
+        vad_unlock(p, g);
+    }
+}
+
 static int user_fault_in_locked(process_t *p, uint64_t addr, int write, int exec, vad_guard_t *g)
 {
     vad_t *v = vad_find(p, addr & PAGE_MASK);
@@ -473,6 +546,8 @@ static int user_fault_in_locked(process_t *p, uint64_t addr, int write, int exec
          * descriptor above, so when the entry lacks what the descriptor grants (write, execute, user access) bring it in line
          * instead of restarting the instruction into the same fault forever. */
         const uint64_t want = prot_to_ptflags(v->prot);
+        if (write && !(flags & PT_W) && (want & PT_W) && pmm_frame_cow(pa & ~0xfffull))
+            return unshare_page(p, addr & PAGE_MASK, pa & ~0xfffull, want);
         if (!v->img && ((write && !(flags & PT_W) && (want & PT_W)) || (exec && (flags & PT_NX) && !(want & PT_NX)) ||
                         (!(flags & PT_U) && (want & PT_U))))
             vm_map(p->pml4, addr & PAGE_MASK, pa & ~0xfffull, want);
@@ -518,7 +593,7 @@ static int user_page(process_t *p, uint64_t uva, int write, uint64_t *kva, vad_g
  * temporary unprotect (an IAT inside read-only .rdata is normal for MSVC-linked images). A NOACCESS page is populated
  * without user access, so a later VirtualProtect finds its content. Returns the kernel address of the page, or NULL
  * when `va` is not committed memory of the process. */
-uint8_t *image_kpage(process_t *p, uint64_t va)
+static uint8_t *loader_page(process_t *p, uint64_t va, int write)
 {
     const uint64_t page = va & PAGE_MASK;
     uint64_t pa;
@@ -544,6 +619,13 @@ uint8_t *image_kpage(process_t *p, uint64_t va)
         pa = vm_lookup(p->pml4, page, 0);
         if (!pa) goto none;
     }
+    if (write && pmm_frame_cow(pa & PAGE_MASK)) {
+        uint64_t flags = 0;
+        vm_lookup(p->pml4, page, &flags);
+        if (unshare_page(p, page, pa & PAGE_MASK, flags)) goto none;
+        pa = vm_lookup(p->pml4, page, 0);
+        if (!pa) goto none;
+    }
     vad_unlock(p, g);
     return (uint8_t *)p2v(pa & PAGE_MASK);
 none:
@@ -551,12 +633,14 @@ none:
     return 0;
 }
 
+uint8_t *image_kpage(process_t *p, uint64_t va) { return loader_page(p, va, 1); }
+
 static int image_access(process_t *p, uint64_t va, void *buf, uint64_t n, int write)
 {
     uint8_t *b = buf;
     if (va + n < va) return -1;
     while (n) {
-        uint8_t *pg = image_kpage(p, va);
+        uint8_t *pg = loader_page(p, va, write);
         uint64_t chunk = PAGE_SIZE - (va & 0xfff);
         if (!pg) return -1;
         if (chunk > n) chunk = n;

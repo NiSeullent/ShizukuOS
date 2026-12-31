@@ -92,6 +92,12 @@ uint64_t mem_ram_top(void);                     /* bytes of guest-physical RAM m
 uint64_t pmm_alloc(void);                       /* zeroed physical page, 0 on exhaustion */
 void pmm_free(uint64_t pa);
 uint64_t pmm_alloc_contig(unsigned n);          /* n contiguous zeroed physical pages (top of the map), 0 on exhaustion */
+/* Identical image frames shared copy-on-write (mem.c). pmm_free() drops one mapping of a shared frame. */
+uint64_t pmm_share_frame(uint64_t pa);          /* returns the frame to map read-only instead of `pa` (may be `pa`) */
+int pmm_claim_frame(uint64_t pa);               /* 1: caller's own now; 0: copy it, then pmm_free(pa) */
+int pmm_frame_cow(uint64_t pa);                 /* shared or shareable: never mapped writable */
+unsigned pmm_frame_sharers(uint64_t pa);        /* mappings of this frame */
+uint64_t pmm_shared_saved(void);                /* frames saved by sharing right now */
 void *kmalloc_large(uint64_t bytes);             /* zeroed contiguous pages, for sizes the heap cannot hold */
 void kfree_large(void *p);
 void pmm_free_contig(uint64_t pa, unsigned n);
