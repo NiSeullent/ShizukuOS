@@ -1,0 +1,7 @@
+{
+  "libs": ["ole32", "shzsound", "ucrtbase"],
+  "description": "Windows Core Audio (MMDevice and WASAPI)",
+  "extra_sources": [
+    "shizukudos/win64/audio/shza_client.c"
+  ]
+}

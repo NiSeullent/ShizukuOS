@@ -105,7 +105,8 @@
 #define SYSCALL_LIST_GPU(X) \
     X(NtShzGpuQuery, 0xd0) X(NtShzGpuEdid, 0xd1) X(NtShzGpuCursor, 0xd2) X(NtShzGpuCapset, 0xd3) \
     X(NtShzGpuCtxCreate, 0xd4) X(NtShzGpuCtxDestroy, 0xd5) X(NtShzGpuResourceCreate, 0xd6) \
-    X(NtShzGpuResourceDestroy, 0xd7) X(NtShzGpuSubmit, 0xd8) X(NtShzGpuTransfer, 0xd9)
+    X(NtShzGpuResourceDestroy, 0xd7) X(NtShzGpuSubmit, 0xd8) X(NtShzGpuTransfer, 0xd9) \
+    X(NtShzGpuResourceCreate2, 0x114) X(NtShzGpuTransfer2, 0x115) X(NtShzGpuSubmit2, 0x116) X(NtShzGpuFence, 0x117)
 
 /* Audio service (kernel64/audio.c, ABI abi/shz_audio.h): one multiplexed call, 0xdb-0xdf reserved */
 #define SYSCALL_LIST_AUDIO(X) \
@@ -114,6 +115,9 @@
 /* Bluetooth 0x110 (kernel64/bthci.c, ABI abi/shz_bt.h): accepted only from the BTHSVC.EXE the kernel started */
 #define SYSCALL_LIST_BT(X) \
     X(NtShzBluetooth, 0x110)
+/* Cameras (kernel64/camera.c, ABI abi/shz_camera.h): one multiplexed call */
+#define SYSCALL_LIST_CAMERA(X) \
+    X(NtShzCamera, 0x120)
 
 /* Installer 0xb0-0xbf (kernel64/setup_sys.c): block-device enumeration and raw sector I/O for SHZSETUP.EXE until the
  * storage track's raw-sector syscalls (0xf0-0xff) are merged, plus the post-setup power request. See setup_abi.h. */
@@ -163,6 +167,7 @@ enum {
     SYSCALL_LIST_MISC(X)
     SYSCALL_LIST_GPU(X)
     SYSCALL_LIST_AUDIO(X)
+    SYSCALL_LIST_CAMERA(X)
     SYSCALL_LIST_SETUP(X)
     SYSCALL_LIST_UPDATE(X)
     SYSCALL_LIST_BLK(X)
