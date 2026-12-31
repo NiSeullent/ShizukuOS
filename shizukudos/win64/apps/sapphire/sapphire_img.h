@@ -7,9 +7,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SAP_MAX_FILE   (32u * 1024u * 1024u)
+#define SAP_MAX_FILE   (64u * 1024u * 1024u)
 #define SAP_MAX_DIM    8192u
-#define SAP_MAX_PIXELS (8u * 1024u * 1024u)
+#define SAP_MAX_PIXELS (50u * 1024u * 1024u)
 
 enum sap_status {
     SAP_OK = 0,

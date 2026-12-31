@@ -174,6 +174,8 @@ def suite_host(results):
                expect_marker="\nPASS")
     run_script(results, "Kernel64 random number generator under concurrent callers (host stubs)",
                [SHZ / "tests" / "test_k64_krandom_host.py"], expect_marker="\nPASS")
+    run_script(results, "Bluetooth stack against a simulated controller, keyboard and mouse, plus fuzz (ASan/UBSan)",
+               [SHZ / "tests" / "test_bt_host.py"], expect_marker="\nPASS")
     # Determinism: rebuilding CSMWrap twice must give identical bytes (fixed BUILD_VERSION, no git describe).
     hashes = []
     for _ in range(2):
