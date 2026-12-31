@@ -481,13 +481,15 @@ static int setup_hid(struct xhcih *h,struct xhcih_device *d,const struct candida
             int have=length && length<=SHZ_HID_DESCRIPTOR_MAX && !get(h,d,0x81,6,0x2200,c[i].number,length,length);
             int parsed=have && shz_hid_parse_report(page(d,PAGE_DATA),length,&h->scratch)==SHZ_DRIVER_OK;
             for(k=0;k<XHCIH_LAYOUTS && h->layout_used[k];++k) {}
-            if(parsed && h->scratch.pointer && k<XHCIH_LAYOUTS) {
+            /* a touch screen often describes a mouse too: the sink reads both, this path only the mouse */
+            const int touch=parsed && h->scratch.touchscreen && h->sink.hid_attach;
+            if(parsed && h->scratch.pointer && !touch && k<XHCIH_LAYOUTS) {
                 xhci_i_copy(&h->layout[k],&h->scratch,sizeof(h->scratch));
                 f->kind=XHCIH_MOUSE;f->layout=(uint8_t)k;h->layout_used[k]=1;
                 bytes=report_bytes_of(&h->scratch);
                 if(bytes>f->transfer && bytes<=BUFFER_STRIDE) f->transfer=(uint16_t)bytes;
                 (void)control(h,d,0x21,0x0a,0,c[i].number,0,0);
-            } else if(c[i].subclass==1u && c[i].protocol==2u &&
+            } else if(!touch && c[i].subclass==1u && c[i].protocol==2u &&
                       !control(h,d,0x21,0x0b,0,c[i].number,0,0)) {
                 f->kind=XHCIH_BOOT_MOUSE;
                 if(f->transfer<4u) f->transfer=4u;
