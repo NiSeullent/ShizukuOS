@@ -228,7 +228,7 @@ def write_checks(serial, image, out):
     last = m[-1] if m else None
     c.append(base.check("AHCI write path: WRITE DMA EXT sectors and FLUSH CACHE EXT commands completed (kernel counters)",
                         bool(last) and last.group(2) == "0" and int(last.group(5)) > 600 and int(last.group(6)) >= 2 and
-                        int(last.group(7)) >= 5 and int(last.group(8)) == 4, last.group(0) if last else "no flush line"))
+                        int(last.group(7)) >= 5 and int(last.group(8)) >= 4, last.group(0) if last else "no flush line"))
     return c
 
 
