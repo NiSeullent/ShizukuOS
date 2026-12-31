@@ -10,6 +10,7 @@
 #include "shzport.h"
 #include "shzbt.h"
 #include "bt.h"
+#include "../../audio/shza_client.h"
 #include "../../../abi/shz_bt.h"
 
 extern LONG NTAPI NtShzBluetooth(ULONG op, shz_bt_call *call);
@@ -22,6 +23,9 @@ static struct bt_stack *stack;
 static int present, enabled = 1, keys_dirty, keys_persist = 1;
 static struct { uint32_t stack_id; int32_t kernel_id; } hid_map[HID_MAP];
 static uint8_t settings[SETTINGS_HEADER + BT_KEYS_MAX];
+static volatile uint32_t audio_id;          /* the stack's name for the headphones now playing, or 0; under lock */
+static WCHAR audio_name[SHZA_NAME_CHARS];
+static HANDLE audio_event;
 
 static LONG kernel_call(ULONG op, shz_bt_call *c)
 {
@@ -97,6 +101,67 @@ static void port_detach(void *context, uint32_t id)
 
 static void port_keys(void *context) { (void)context; keys_dirty = 1; }
 static void port_changed(void *context) { (void)context; }
+
+/* ------------------------------------------------------------------------------------------------ headphones ------ */
+
+static void port_audio_start(void *context, uint32_t id, const char *name)
+{
+    (void)context;
+    memset(audio_name, 0, sizeof audio_name);
+    if (!name[0] || MultiByteToWideChar(CP_UTF8, 0, name, -1, audio_name, SHZA_NAME_CHARS - 1) <= 0)
+        lstrcpynW(audio_name, L"Bluetooth", SHZA_NAME_CHARS);
+    audio_id = id;
+    SetEvent(audio_event);
+}
+
+static void port_audio_stop(void *context, uint32_t id)
+{
+    (void)context;
+    if (audio_id == id) audio_id = 0;
+}
+
+/* While headphones play they are an output device of the mixer: what it mixes is read here at the speed it has to be
+ * heard (that rate is the mixer's clock) and handed to the stack. */
+static DWORD WINAPI audio_thread(void *arg)
+{
+    static int16_t pcm[2 * 480];
+    (void)arg;
+    for (;;) {
+        WCHAR name[SHZA_NAME_CHARS];
+        shza_output *out;
+        uint64_t start, done = 0;
+        uint32_t id;
+        WaitForSingleObject(audio_event, INFINITE);
+        EnterCriticalSection(&lock);
+        id = audio_id;
+        memcpy(name, audio_name, sizeof name);
+        LeaveCriticalSection(&lock);
+        if (!id) continue;
+        out = shza_output_register(name);
+        if (!out) {
+            Sleep(1000);                        /* the mixer may still be starting */
+            SetEvent(audio_event);
+            continue;
+        }
+        shza_output_set_latency(out, 7200);     /* about what headphones buffer (150 ms), so video stays in step */
+        start = GetTickCount64();
+        while (audio_id == id) {
+            const uint32_t n = shza_output_read(out, pcm, 480, 20);
+            uint64_t due, now;
+            if (!n) continue;
+            EnterCriticalSection(&lock);
+            (void)bt_audio_write(stack, id, pcm, n);
+            LeaveCriticalSection(&lock);
+            done += n;
+            due = start + done * 1000u / 48000u;
+            now = GetTickCount64();
+            if (due > now) Sleep((DWORD)(due - now));
+            else if (now - due > 200u) { start = now; done = 0; }     /* we stalled: do not race to catch up */
+        }
+        shza_output_close(out);
+    }
+    return 0;
+}
 
 /* -------------------------------------------------------------------------------------------- pairing record ----- */
 
@@ -279,6 +344,10 @@ int main(int argc, char **argv)
     port.hid_detach = port_detach;
     port.keys_changed = port_keys;
     port.changed = port_changed;
+    audio_event = CreateEventW(0, FALSE, FALSE, 0);
+    if (!audio_event) return 1;
+    port.audio_start = port_audio_start;
+    port.audio_stop = port_audio_stop;
     bt_init(stack, &port, name);
     load_settings();
     if (open.id) {
@@ -287,6 +356,9 @@ int main(int argc, char **argv)
         LeaveCriticalSection(&lock);
     }
     thread = CreateThread(0, 0, port_thread, receive, 0, 0);
+    if (!thread) return 1;
+    CloseHandle(thread);
+    thread = CreateThread(0, 0, audio_thread, 0, 0, 0);
     if (!thread) return 1;
     CloseHandle(thread);
     for (;;) {
