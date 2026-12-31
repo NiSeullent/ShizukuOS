@@ -8,7 +8,8 @@
 
 /* ---------------------------------------------------------------- stubs for the rest of the stack */
 net_cfg_t g_net;
-uint8_t g_l4[NET_L4_MAX + 128];
+static uint8_t l4_store[NET_L4_MAX + 128];
+uint8_t *g_l4 = l4_store;
 static uint64_t now_ms = 1000;
 static uint32_t rng = 12345;
 static unsigned tx_frames, delivered_udp, delivered_tcp, live_allocs;
@@ -20,6 +21,7 @@ uint32_t net_rand32(void) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
 void krandom_get(void *p, size_t n) { uint8_t *b = p; while (n--) *b++ = (uint8_t)net_rand32(); }
 void *kmalloc(size_t n) { ++live_allocs; return malloc(n); }
 void *kzalloc(size_t n) { ++live_allocs; return calloc(1, n); }
+void *kmalloc_large(uint64_t n) { return calloc(1, n); }         /* the two buffers are allocated once and kept */
 void kfree(void *p) { if (p) --live_allocs; free(p); }
 int net_lock_held(void) { return 1; }
 void net_wake_all(void) { }

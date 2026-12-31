@@ -189,7 +189,7 @@ void icmp_send_unreach(ip4_t to, uint8_t code, const uint8_t *orig_ip_packet, ui
 ip6_t net_nexthop(const ip6_t *dst);            /* next hop the stack would use, unspecified if unroutable */
 void tcp_host_unreachable(const ip6_t *nexthop);/* ARP / ND failed for nexthop: abort connections waiting on it */
 #define NET_L4_MAX 65536
-extern uint8_t g_l4[];                          /* NET_L4_MAX + 128 bytes: transport composition buffer (lock held) */
+extern uint8_t *g_l4;                           /* NET_L4_MAX + 128 bytes: transport composition buffer (lock held) */
 void net_timers(uint64_t now);                  /* called every ~10 ms by the net thread (lock held) */
 void net_dhcp_apply(ip4_t ip, ip4_t mask, ip4_t gw, ip4_t dns0, ip4_t dns1, ip4_t server, uint32_t lease);
 void net_deconfigure(void);

@@ -14,7 +14,7 @@
 
 net_cfg_t g_net;
 uint32_t g_nstat[NS_COUNT];
-uint8_t g_l4[NET_L4_MAX + 128];                     /* transport-header + payload composition buffer (under the lock) */
+uint8_t *g_l4;                                      /* transport-header + payload composition buffer (under the lock); heap, not bss: the image must end below 4 MiB */
 
 static kmutex_t net_mtx, init_mtx;
 
@@ -1064,6 +1064,10 @@ int net_ensure_init(void)
         return 0;
     mutex_lock(&init_mtx);
     if (!g_net.stack_up) {
+        if (!g_l4 && !(g_l4 = kmalloc_large(NET_L4_MAX + 128))) {
+            mutex_unlock(&init_mtx);
+            return -1;
+        }
         sem_init(&g_nic_kick, 0);
         if (nic_probe_init(g_net.mac) == 0) {
             g_net.nic_present = 1;

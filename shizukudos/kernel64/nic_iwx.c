@@ -122,7 +122,7 @@ const wlan_ops_t wlan_ops_iwx = { .name = "iwx", .match = iwx_none };
 #define RXQ_SLOTS 64u
 #define JOIN_MISSED_BEACONS 30u
 
-iwx_softc_t g_iwx;
+iwx_softc_t *g_iwx_state;
 
 enum { FL_PHY = 1, FL_MAC = 2, FL_BINDING = 4, FL_STA = 8, FL_QUEUE = 16 };
 
@@ -1669,10 +1669,16 @@ static int iwx_match(const pci_dev_t *d) { return id_find(d) != 0; }
 
 static int iwx_probe(const pci_dev_t *d, uint8_t mac[6])
 {
-    iwx_softc_t *sc = &g_iwx;
+    iwx_softc_t *sc = g_iwx_state;
     const iwx_id_t *id = id_find(d);
     if (!id || w.probed)
         return -1;
+    if (!g_iwx_state) {
+        if (!(g_iwx_state = kmalloc_large(sizeof *g_iwx_state)))
+            return -1;
+        memset(g_iwx_state, 0, sizeof *g_iwx_state);
+        sc = g_iwx_state;
+    }
     sc->pci = *d;
     sc->ax210 = !!(id->flags & IWX_ID_AX210);
     sc->integrated = !!(id->flags & IWX_ID_INTEGRATED);

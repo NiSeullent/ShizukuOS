@@ -31,7 +31,8 @@ typedef struct {
     uint8_t bitmap[1024];                        /* one bit per 8-byte unit */
 } reasm6_t;
 static reasm6_t reasm[R6_N];
-static uint8_t g_out6[ETH_HLEN + LO_MTU + 64];   /* outgoing packet under construction */
+#define OUT6_SIZE (ETH_HLEN + LO_MTU + 64)
+static uint8_t *g_out6;                             /* outgoing packet under construction; heap, not bss */
 static uint64_t err_window;
 static unsigned err_count;
 
@@ -113,7 +114,7 @@ int32_t ip6_output(uint8_t next, const ip6_t *src, const ip6_t *dst, const uint8
                    int hbh_alert)
 {
     static const uint8_t alert[8] = {0, 0, 5, 2, 0, 0, 1, 0};       /* router alert (MLD) + PadN */
-    uint8_t *pkt = g_out6 + ETH_HLEN;
+    uint8_t *pkt;
     ip6_t s, hop;
     uint32_t mtu, hl = IP6_HLEN, off;
     int lo;
@@ -121,6 +122,9 @@ int32_t ip6_output(uint8_t next, const ip6_t *src, const ip6_t *dst, const uint8
     KASSERT(net_lock_held());
     if (ip6_is_any(dst) || ip6_is_v4(dst) || (src && ip6_is_v4(src)))
         return NET_ERR(WSAENETUNREACH);
+    if (!g_out6 && !(g_out6 = kmalloc_large(OUT6_SIZE)))
+        return NET_ERR(WSAENOBUFS);
+    pkt = g_out6 + ETH_HLEN;
     lo = ip6_is_loopback(dst) || nd6_is_local(dst);
     hop = *dst;
     if (lo) {

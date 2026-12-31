@@ -84,7 +84,8 @@ typedef struct {
     uint32_t err_count;                 /* REPLY_ERROR notifications */
 } iwx_softc_t;
 
-extern iwx_softc_t g_iwx;
+extern iwx_softc_t *g_iwx_state;                  /* allocated by probe(): 21 KiB that must not sit in the image's bss */
+#define g_iwx (*g_iwx_state)
 
 /* nic_iwx_hw.c */
 int iwx_dma_alloc(iwx_dma_t *d, uint32_t bytes);

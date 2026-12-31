@@ -23,7 +23,7 @@ typedef struct irp irp_t;
 typedef struct { int x; } ksem_t;
 struct regs;
 void *kmalloc(size_t n);
-void *kzalloc(size_t n);
+void *kzalloc(size_t n); void *kmalloc_large(uint64_t);
 void kfree(void *p);
 void krandom_get(void *p, size_t n);
 #define kprintf(...) ((void)0)
