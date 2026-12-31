@@ -6,14 +6,27 @@
  * them, and the ones of processes that no longer exist are released at the next GPU system call (no process-exit hook is
  * needed). Resource ids 1 and 2 are the kernel's own (desktop scanout, cursor); user resources start at 16 and are never
  * reused. Every buffer handed to the device is kernel memory (gfx_pages_alloc): user pages are never given to the device.
+ *
+ * Isolation: the host looks a resource handle in a command stream up in the submitting context's own table, and the
+ * kernel attaches a resource only to contexts of the process that created it, so a stream cannot name another process'
+ * (or the desktop's) memory.
+ *
+ * A device reset (gfx_virtio.c, hung GPU) starts a new generation. Objects of an older one no longer exist on the
+ * device: calls naming them return STATUS_DEVICE_REMOVED until they are destroyed (which only frees kernel memory).
+ *
+ * ResourceCreate (v1) resources belong to their context and go with it. ResourceCreate2 ones are "shared": attached to
+ * every context of the process, and live until destroyed or the process ends.
  */
 #include "gpu.h"
 
-typedef struct { int used; uint32_t id; int pid; } gctx_t;
-typedef struct { int used; uint32_t id, ctx; int pid; void *backing; uint64_t bytes; } gres_t;
+typedef struct { int used; uint32_t id, gen; int pid; } gctx_t;
+typedef struct { int used, shared; uint32_t id, ctx, gen; int pid; void *backing; uint64_t bytes; } gres_t;
+
+#define GPU_PMM_RESERVE_PAGES ((32u << 20) / PAGE_SIZE)  /* GPU backing never takes the last 32 MiB of RAM */
 
 static gctx_t g_ctx[SHZ_GPU_MAX_CONTEXTS];
 static gres_t g_res[SHZ_GPU_MAX_RESOURCES];
+int k64_cmdline_has(const char *word);              /* autorun.c */
 static uint32_t g_next_res = 16;
 static kmutex_t gpu_lock;                           /* the two tables; held across device calls (they never re-enter) */
 
@@ -26,9 +39,19 @@ static int pid_alive(int pid)
 /* gpu_lock held */
 static void res_release(gres_t *r)
 {
-    vg_res3d_destroy(r->ctx, r->id);
+    if (r->gen == vg_generation()) {
+        if (r->shared) vg_res3d_unref(r->id);
+        else vg_res3d_destroy(r->ctx, r->id);
+    }
     gfx_pages_free(r->backing, r->bytes);
     memset(r, 0, sizeof *r);
+}
+
+/* gpu_lock held */
+static void ctx_release(gctx_t *c)
+{
+    if (c->gen == vg_generation()) vg_ctx_destroy(c->id);
+    memset(c, 0, sizeof *c);
 }
 
 /* gpu_lock held: drop everything owned by processes that are gone */
@@ -38,16 +61,23 @@ static void reap(void)
     for (i = 0; i < SHZ_GPU_MAX_RESOURCES; ++i)
         if (g_res[i].used && !pid_alive(g_res[i].pid)) res_release(&g_res[i]);
     for (i = 0; i < SHZ_GPU_MAX_CONTEXTS; ++i)
-        if (g_ctx[i].used && !pid_alive(g_ctx[i].pid)) {
-            vg_ctx_destroy(g_ctx[i].id);
-            g_ctx[i].used = 0;
-        }
+        if (g_ctx[i].used && !pid_alive(g_ctx[i].pid)) ctx_release(&g_ctx[i]);
 }
 
-static gctx_t *ctx_of(process_t *cur, uint64_t id)
+/* gpu_lock held: the caller's context `id`, or 0 with *st saying why not. */
+static gctx_t *ctx_of(process_t *cur, uint64_t id, int32_t *st)
 {
-    if (!id || id > SHZ_GPU_MAX_CONTEXTS || !g_ctx[id - 1].used || g_ctx[id - 1].pid != cur->pid) return 0;
-    return &g_ctx[id - 1];
+    gctx_t *c;
+    if (!id || id > SHZ_GPU_MAX_CONTEXTS || !g_ctx[id - 1].used || g_ctx[id - 1].pid != cur->pid) {
+        *st = STATUS_INVALID_HANDLE;
+        return 0;
+    }
+    c = &g_ctx[id - 1];
+    if (c->gen != vg_generation()) {
+        *st = STATUS_DEVICE_REMOVED;
+        return 0;
+    }
+    return c;
 }
 
 static gres_t *res_of(process_t *cur, uint64_t id)
@@ -56,6 +86,47 @@ static gres_t *res_of(process_t *cur, uint64_t id)
     for (i = 0; i < SHZ_GPU_MAX_RESOURCES; ++i)
         if (g_res[i].used && g_res[i].id == id && g_res[i].pid == cur->pid) return &g_res[i];
     return 0;
+}
+
+/* gpu_lock held: a free resource slot and room for `bytes` more of guest backing for this process. */
+static int32_t res_reserve(process_t *cur, uint64_t bytes, gres_t **out)
+{
+    uint64_t mine = 0;
+    gres_t *slot = 0;
+    unsigned i;
+    for (i = 0; i < SHZ_GPU_MAX_RESOURCES; ++i) {
+        if (!g_res[i].used) { if (!slot) slot = &g_res[i]; }
+        else if (g_res[i].pid == cur->pid) mine += g_res[i].bytes;
+    }
+    if (!slot) return STATUS_INSUFFICIENT_RESOURCES;
+    if (mine + bytes > SHZ_GPU_MAX_PROCESS_BYTES) return STATUS_NO_MEMORY;
+    if (bytes && pmm_free_count() < bytes / PAGE_SIZE + GPU_PMM_RESERVE_PAGES) return STATUS_NO_MEMORY;
+    *out = slot;
+    return STATUS_SUCCESS;
+}
+
+/* gpu_lock held: create on the device and record. `slot` came from res_reserve(). */
+static int32_t res_make(process_t *cur, gres_t *slot, uint32_t ctx, const vg_res_args_t *va, uint64_t bytes, int shared)
+{
+    int32_t st;
+    void *backing = 0;
+    if (bytes && !(backing = gfx_pages_alloc(bytes))) return STATUS_NO_MEMORY;
+    slot->gen = vg_generation();
+    slot->id = g_next_res++;
+    st = vg_res3d_create(ctx, slot->id, va, backing, bytes);
+    if (st) {
+        vg_res3d_unref(slot->id);                   /* in case the device made it and only a later step failed */
+        gfx_pages_free(backing, bytes);
+        memset(slot, 0, sizeof *slot);
+        return st;
+    }
+    slot->used = 1;
+    slot->shared = shared;
+    slot->ctx = ctx;
+    slot->pid = cur->pid;
+    slot->backing = backing;
+    slot->bytes = bytes;
+    return STATUS_SUCCESS;
 }
 
 static int32_t sys_query(process_t *cur, uint64_t uinfo)
@@ -135,7 +206,7 @@ static int32_t sys_ctx_create(process_t *cur, uint64_t uname, uint64_t uout)
 {
     char name[64];
     uint64_t len = 0;
-    unsigned i;
+    unsigned i, k;
     uint32_t id = 0;
     int32_t st;
     if (!vg_has_virgl()) return STATUS_NOT_SUPPORTED;
@@ -147,6 +218,9 @@ static int32_t sys_ctx_create(process_t *cur, uint64_t uname, uint64_t uout)
     reap();
     for (i = 0; i < SHZ_GPU_MAX_CONTEXTS && g_ctx[i].used; ++i)
         ;
+    if (i == SHZ_GPU_MAX_CONTEXTS)                  /* full: take a slot whose context a device reset destroyed */
+        for (i = 0; i < SHZ_GPU_MAX_CONTEXTS && g_ctx[i].gen == vg_generation(); ++i)
+            ;
     if (i == SHZ_GPU_MAX_CONTEXTS) st = STATUS_INSUFFICIENT_RESOURCES;
     else {
         id = i + 1;
@@ -154,7 +228,11 @@ static int32_t sys_ctx_create(process_t *cur, uint64_t uname, uint64_t uout)
         if (!st) {
             g_ctx[i].used = 1;
             g_ctx[i].id = id;
+            g_ctx[i].gen = vg_generation();
             g_ctx[i].pid = cur->pid;
+            for (k = 0; k < SHZ_GPU_MAX_RESOURCES; ++k)
+                if (g_res[k].used && g_res[k].shared && g_res[k].pid == cur->pid && g_res[k].gen == g_ctx[i].gen)
+                    vg_ctx_attach(id, g_res[k].id);
         }
     }
     mutex_unlock(&gpu_lock);
@@ -168,12 +246,14 @@ static int32_t sys_ctx_destroy(process_t *cur, uint64_t id)
     unsigned i;
     int32_t st = STATUS_INVALID_HANDLE;
     mutex_lock(&gpu_lock);
-    c = ctx_of(cur, id);
-    if (c) {
+    if (id && id <= SHZ_GPU_MAX_CONTEXTS && g_ctx[id - 1].used && g_ctx[id - 1].pid == cur->pid) {
+        c = &g_ctx[id - 1];
         for (i = 0; i < SHZ_GPU_MAX_RESOURCES; ++i)
-            if (g_res[i].used && g_res[i].ctx == c->id) res_release(&g_res[i]);
-        st = vg_ctx_destroy(c->id);
-        c->used = 0;
+            if (g_res[i].used && !g_res[i].shared && g_res[i].pid == cur->pid && g_res[i].ctx == c->id &&
+                g_res[i].gen == c->gen)
+                res_release(&g_res[i]);
+        ctx_release(c);
+        st = STATUS_SUCCESS;
     }
     mutex_unlock(&gpu_lock);
     return st;
@@ -184,7 +264,6 @@ static int32_t sys_res_create(process_t *cur, uint64_t ur)
     shz_gpu_res_t a;
     gres_t *slot = 0;
     uint64_t bytes;
-    unsigned i;
     int32_t st;
     if (copy_from_user(cur, &a, ur, sizeof a)) return STATUS_ACCESS_VIOLATION;
     if (!vg_has_virgl()) return STATUS_NOT_SUPPORTED;
@@ -199,29 +278,47 @@ static int32_t sys_res_create(process_t *cur, uint64_t ur)
         return STATUS_NOT_SUPPORTED;
     }
     if (bytes > SHZ_GPU_MAX_BACKING) return STATUS_INVALID_PARAMETER;
-    bytes = (bytes + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+    bytes = (bytes + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
     mutex_lock(&gpu_lock);
     reap();
-    if (!ctx_of(cur, a.ctx)) {
-        mutex_unlock(&gpu_lock);
-        return STATUS_INVALID_HANDLE;
-    }
-    for (i = 0; i < SHZ_GPU_MAX_RESOURCES && !slot; ++i)
-        if (!g_res[i].used) slot = &g_res[i];
-    if (!slot) st = STATUS_INSUFFICIENT_RESOURCES;
-    else if (!(slot->backing = gfx_pages_alloc(bytes))) st = STATUS_NO_MEMORY;
-    else {
+    if (ctx_of(cur, a.ctx, &st) && !(st = res_reserve(cur, bytes, &slot))) {
         const vg_res_args_t va = { a.target, a.format, a.bind, a.width, a.height, a.depth, a.array_size, 0, 0, 0 };
-        slot->id = g_next_res++;
-        st = vg_res3d_create(a.ctx, slot->id, &va, slot->backing, bytes);
-        if (st) {
-            gfx_pages_free(slot->backing, bytes);
-            slot->backing = 0;
-        } else {
-            slot->used = 1;
-            slot->ctx = a.ctx;
-            slot->pid = cur->pid;
-            slot->bytes = bytes;
+        st = res_make(cur, slot, a.ctx, &va, bytes, 0);
+        if (!st) {
+            a.res = slot->id;
+            a.backing_bytes = bytes;
+        }
+    }
+    mutex_unlock(&gpu_lock);
+    if (!st && copy_to_user(cur, ur, &a, sizeof a)) st = STATUS_ACCESS_VIOLATION;
+    return st;
+}
+
+static int32_t sys_res_create2(process_t *cur, uint64_t ur)
+{
+    shz_gpu_res2_t a;
+    gres_t *slot = 0;
+    uint64_t bytes;
+    unsigned i;
+    int32_t st;
+    if (copy_from_user(cur, &a, ur, sizeof a)) return STATUS_ACCESS_VIOLATION;
+    if (a.size != sizeof a) return STATUS_INFO_LENGTH_MISMATCH;
+    if (!vg_has_virgl()) return STATUS_NOT_SUPPORTED;
+    /* formats, targets and their limits are the host's to judge; these bounds keep the numbers sane for it */
+    if (!a.width || !a.height || !a.depth || !a.array_size || a.last_level > 15 || a.nr_samples > 16 ||
+        a.backing_bytes > SHZ_GPU_MAX_BACKING2)
+        return STATUS_INVALID_PARAMETER;
+    bytes = (a.backing_bytes + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+    mutex_lock(&gpu_lock);
+    reap();
+    if (ctx_of(cur, a.ctx, &st) && !(st = res_reserve(cur, bytes, &slot))) {
+        const vg_res_args_t va = { a.target, a.format, a.bind, a.width, a.height, a.depth, a.array_size, a.last_level,
+                                   a.nr_samples, a.flags };
+        st = res_make(cur, slot, a.ctx, &va, bytes, 1);
+        if (!st) {
+            for (i = 0; i < SHZ_GPU_MAX_CONTEXTS; ++i)
+                if (g_ctx[i].used && g_ctx[i].pid == cur->pid && g_ctx[i].id != a.ctx && g_ctx[i].gen == slot->gen)
+                    vg_ctx_attach(g_ctx[i].id, slot->id);
             a.res = slot->id;
             a.backing_bytes = bytes;
         }
@@ -245,22 +342,70 @@ static int32_t sys_res_destroy(process_t *cur, uint64_t id)
     return st;
 }
 
+/* The command stream in kernel memory, or NULL with *st set. */
+static void *copy_stream(process_t *cur, uint64_t ustream, uint64_t bytes, int32_t *st)
+{
+    void *buf;
+    if (!bytes || bytes % 4 || bytes > SHZ_GPU_MAX_SUBMIT) { *st = STATUS_INVALID_PARAMETER; return 0; }
+    buf = gfx_pages_alloc(bytes);
+    if (!buf) { *st = STATUS_NO_MEMORY; return 0; }
+    if (copy_from_user(cur, buf, ustream, bytes)) {
+        gfx_pages_free(buf, bytes);
+        *st = STATUS_ACCESS_VIOLATION;
+        return 0;
+    }
+    return buf;
+}
+
 static int32_t sys_submit(process_t *cur, uint64_t ctx, uint64_t ustream, uint64_t bytes)
 {
     void *buf;
     int32_t st;
     if (!vg_has_virgl()) return STATUS_NOT_SUPPORTED;
-    if (!bytes || bytes % 4 || bytes > SHZ_GPU_MAX_SUBMIT) return STATUS_INVALID_PARAMETER;
-    buf = gfx_pages_alloc(bytes);
-    if (!buf) return STATUS_NO_MEMORY;
-    if (copy_from_user(cur, buf, ustream, bytes)) {
-        gfx_pages_free(buf, bytes);
-        return STATUS_ACCESS_VIOLATION;
-    }
+    buf = copy_stream(cur, ustream, bytes, &st);
+    if (!buf) return st;
     mutex_lock(&gpu_lock);
-    st = ctx_of(cur, ctx) ? vg_submit3d((uint32_t)ctx, buf, (uint32_t)bytes) : STATUS_INVALID_HANDLE;
+    if (ctx_of(cur, ctx, &st)) st = vg_submit3d((uint32_t)ctx, buf, (uint32_t)bytes);
     mutex_unlock(&gpu_lock);
     gfx_pages_free(buf, bytes);
+    return st;
+}
+
+static int32_t sys_submit2(process_t *cur, uint64_t us)
+{
+    shz_gpu_submit2_t a;
+    void *buf;
+    int hang;
+    int32_t st;
+    if (copy_from_user(cur, &a, us, sizeof a)) return STATUS_ACCESS_VIOLATION;
+    if (a.size != sizeof a) return STATUS_INFO_LENGTH_MISMATCH;
+    if (!vg_has_virgl()) return STATUS_NOT_SUPPORTED;
+    hang = (a.flags & SHZ_GPU_SUBMIT_TEST_HANG) != 0;
+    if ((a.flags & ~SHZ_GPU_SUBMIT_TEST_HANG) || (hang && !k64_cmdline_has("shz.gpu.hangtest")))
+        return STATUS_INVALID_PARAMETER;
+    buf = copy_stream(cur, a.stream, a.bytes, &st);
+    if (!buf) return st;
+    mutex_lock(&gpu_lock);
+    if (ctx_of(cur, a.ctx, &st)) st = vg_submit3d_async(a.ctx, buf, (uint32_t)a.bytes, hang, &a.fence);
+    mutex_unlock(&gpu_lock);
+    if (st) {
+        gfx_pages_free(buf, a.bytes);               /* on success the driver owns it */
+        return st;
+    }
+    return copy_to_user(cur, us, &a, sizeof a) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
+}
+
+/* No gpu_lock: waiting must not keep other programs off the GPU. Fences are global numbers and carry no data. */
+static int32_t sys_fence(process_t *cur, uint64_t uf)
+{
+    shz_gpu_fence_t a;
+    int32_t st = STATUS_SUCCESS;
+    if (copy_from_user(cur, &a, uf, sizeof a)) return STATUS_ACCESS_VIOLATION;
+    if (a.size != sizeof a) return STATUS_INFO_LENGTH_MISMATCH;
+    if (!vg_has_virgl()) return STATUS_NOT_SUPPORTED;
+    if (a.wait) st = vg_fence_wait(a.fence, a.timeout_ms);
+    a.signaled = vg_fence_signaled();
+    if (copy_to_user(cur, uf, &a, sizeof a)) return STATUS_ACCESS_VIOLATION;
     return st;
 }
 
@@ -275,8 +420,10 @@ static int32_t sys_transfer(process_t *cur, uint64_t ux)
     if (x.direction != SHZ_GPU_TO_HOST && x.direction != SHZ_GPU_FROM_HOST) return STATUS_INVALID_PARAMETER;
     mutex_lock(&gpu_lock);
     r = res_of(cur, x.res);
-    if (!r || r->ctx != x.ctx || !ctx_of(cur, x.ctx)) st = STATUS_INVALID_HANDLE;
-    else if (x.data_len > r->bytes) st = STATUS_INVALID_PARAMETER;
+    if (!ctx_of(cur, x.ctx, &st)) { }
+    else if (!r || (!r->shared && r->ctx != x.ctx)) st = STATUS_INVALID_HANDLE;
+    else if (r->gen != vg_generation()) st = STATUS_DEVICE_REMOVED;
+    else if (x.data_len > r->bytes || !r->backing) st = STATUS_INVALID_PARAMETER;
     else if (x.direction == SHZ_GPU_TO_HOST && x.data_len && copy_from_user(cur, r->backing, x.data, x.data_len))
         st = STATUS_ACCESS_VIOLATION;
     else {
@@ -289,12 +436,47 @@ static int32_t sys_transfer(process_t *cur, uint64_t ux)
     return st;
 }
 
+static int32_t sys_transfer2(process_t *cur, uint64_t ux)
+{
+    shz_gpu_xfer2_t x;
+    gres_t *r;
+    vg_box_t box;
+    uint8_t *at;
+    int32_t st;
+    if (copy_from_user(cur, &x, ux, sizeof x)) return STATUS_ACCESS_VIOLATION;
+    if (x.size != sizeof x) return STATUS_INFO_LENGTH_MISMATCH;
+    if (!vg_has_virgl()) return STATUS_NOT_SUPPORTED;
+    if (x.direction != SHZ_GPU_TO_HOST && x.direction != SHZ_GPU_FROM_HOST) return STATUS_INVALID_PARAMETER;
+    mutex_lock(&gpu_lock);
+    r = res_of(cur, x.res);
+    if (!ctx_of(cur, x.ctx, &st)) { }
+    else if (!r || (!r->shared && r->ctx != x.ctx)) st = STATUS_INVALID_HANDLE;
+    else if (r->gen != vg_generation()) st = STATUS_DEVICE_REMOVED;
+    else if (!r->backing || x.offset > r->bytes || x.data_len > r->bytes - x.offset) st = STATUS_INVALID_PARAMETER;
+    else {
+        at = (uint8_t *)r->backing + x.offset;
+        box.x = x.x; box.y = x.y; box.z = x.z; box.w = x.w; box.h = x.h; box.d = x.d;
+        if (x.direction == SHZ_GPU_TO_HOST && x.data_len && copy_from_user(cur, at, x.data, x.data_len))
+            st = STATUS_ACCESS_VIOLATION;
+        else {
+            st = vg_transfer3d(x.ctx, x.res, x.direction == SHZ_GPU_TO_HOST, &box, x.level, x.stride, x.layer_stride,
+                               x.offset);
+            if (!st && x.direction == SHZ_GPU_FROM_HOST && x.data_len && copy_to_user(cur, x.data, at, x.data_len))
+                st = STATUS_ACCESS_VIOLATION;
+        }
+    }
+    mutex_unlock(&gpu_lock);
+    return st;
+}
+
 int32_t sys_ext_gpu(process_t *cur, struct regs *r, uint32_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4)
 {
     int32_t st;
     (void)r;
     (void)a4;
-    if (num < SYS_NtShzGpuQuery || num > SYS_NtShzGpuTransfer) return STATUS_INVALID_SYSTEM_SERVICE;
+    if ((num < SYS_NtShzGpuQuery || num > SYS_NtShzGpuTransfer) &&
+        (num < SYS_NtShzGpuResourceCreate2 || num > SYS_NtShzGpuFence))
+        return STATUS_INVALID_SYSTEM_SERVICE;
     st = gfx_fb_init();                                 /* lazily brings the display up (STATUS_NO_SUCH_DEVICE without one) */
     if (st) return st;
     switch (num) {
@@ -308,6 +490,10 @@ int32_t sys_ext_gpu(process_t *cur, struct regs *r, uint32_t num, uint64_t a1, u
     case SYS_NtShzGpuResourceDestroy: return sys_res_destroy(cur, a1);
     case SYS_NtShzGpuSubmit: return sys_submit(cur, a1, a2, a3);
     case SYS_NtShzGpuTransfer: return sys_transfer(cur, a1);
+    case SYS_NtShzGpuResourceCreate2: return sys_res_create2(cur, a1);
+    case SYS_NtShzGpuTransfer2: return sys_transfer2(cur, a1);
+    case SYS_NtShzGpuSubmit2: return sys_submit2(cur, a1);
+    case SYS_NtShzGpuFence: return sys_fence(cur, a1);
     default: return STATUS_INVALID_SYSTEM_SERVICE;
     }
 }

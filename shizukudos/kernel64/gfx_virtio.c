@@ -562,7 +562,7 @@ void vg_fill_info(shz_gpu_info_t *info)
     if (!vg_active()) return;
     mutex_lock(&vg.lock);
     info->features = SHZ_GPU_FEAT_2D | SHZ_GPU_FEAT_CURSOR | (vg.edid_len ? SHZ_GPU_FEAT_EDID : 0) |
-                     (vg.dev.driver_features >> VGPU_F_VIRGL & 1 ? SHZ_GPU_FEAT_VIRGL : 0) | (vg.irq ? SHZ_GPU_FEAT_IRQ : 0);
+                     (vg.dev.driver_features >> VGPU_F_VIRGL & 1 ? SHZ_GPU_FEAT_VIRGL | SHZ_GPU_FEAT_V2 : 0) | (vg.irq ? SHZ_GPU_FEAT_IRQ : 0);
     info->host_width = vg.host_w;
     info->host_height = vg.host_h;
     info->num_scanouts = vg.num_scanouts;
