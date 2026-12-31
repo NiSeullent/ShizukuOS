@@ -477,9 +477,16 @@ void mc_art_backdrop(const mc_item *it, mc_surface *dst)
             }
     }
     mc_blur(small, SW, SH, 6, 3);
-    /* darken: text must stay readable on any picture */
+    /* darken: text must stay readable on any picture, so a bright one (a day sky) is shaded more */
+    unsigned long long light = 0;
+    unsigned base;
+    for (x = 0; x < SW * SH; ++x)
+        light += ((small[x] >> 16 & 255) * 2 + (small[x] >> 8 & 255) * 5 + (small[x] & 255)) / 8;
+    light /= SW * SH;
+    base = 110 + (light > 80 ? (unsigned)(light - 80) * 2 / 3 : 0);
+    if (base > 190) base = 190;
     for (y = 0; y < SH; ++y) {
-        unsigned t = 110 + (unsigned)(y > SH / 3 ? (y - SH / 3) * 140 / (SH * 2 / 3) : 0);
+        unsigned t = base + (unsigned)(y > SH / 3 ? (y - SH / 3) * (250 - base) / (SH * 2 / 3) : 0);
         for (x = 0; x < SW; ++x) small[y * SW + x] = mix(small[y * SW + x], 0x05070D, t);
     }
     upscale(dst, small, SW, SH);

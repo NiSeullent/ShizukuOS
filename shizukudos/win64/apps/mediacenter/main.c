@@ -841,8 +841,10 @@ static void tick(void)
     }
     if (mc_game_poll()) game_ended();
     /* the menu bar and dock re-raise themselves when the window list changes; stay over them while in front */
-    /* but not over the snipping tool's "saved" note, which is up for a few seconds */
-    if (GetForegroundWindow() == wnd && !FindWindowW(L"ShzSnipNote", NULL)) set_front(1);
+    /* but not over a game started here (in a window, or a program that is only maximized), a file picker, or the
+     * snipping tool's "saved" note */
+    if (GetForegroundWindow() == wnd && IsWindowEnabled(wnd) && !mc_game_running() && !FindWindowW(L"ShzSnipNote", NULL))
+        set_front(1);
     if (U.overlay == OV_PHOTO && U.slideshow && (LONG)(now - U.slide_due) >= 0) photo_step(1);
     if (mc_painting_needs_frames()) { redraw(); set_timer(15); return; }
     /* idle: decode one cover, nearest to the selection first */

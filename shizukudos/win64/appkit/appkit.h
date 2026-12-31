@@ -916,6 +916,7 @@ static inline int ak_pick_file(HWND owner, const WCHAR *title, const WCHAR *exts
     if (!w) return 0;
     if (owner) EnableWindow(owner, FALSE);
     ShowWindow(w, SW_SHOW);
+    SetForegroundWindow(w);                     /* a full-screen owner must not stay over it */
     SetFocus(w);
     while (!p.done && GetMessageW(&m, NULL, 0, 0) > 0) {
         TranslateMessage(&m);
