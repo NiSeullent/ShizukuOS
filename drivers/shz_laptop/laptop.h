@@ -58,7 +58,7 @@ int shz_ec_recover(struct shz_ec *,int (*recover)(void *),void *);
 #define SHZ_HID_DESCRIPTOR_MAX 2048u
 #define SHZ_HID_FIELDS 128u
 #define SHZ_HID_REPORTS 16u
-#define SHZ_HID_CONTACTS 5u
+#define SHZ_HID_CONTACTS 10u             /* finger collections of a ten-point touch screen */
 struct shz_hid_descriptor {
     uint16_t report_bytes,report_register,input_register,input_bytes;
     uint16_t output_register,output_bytes,command_register,data_register;
@@ -76,6 +76,7 @@ struct shz_hid_layout {
     struct shz_hid_report reports[SHZ_HID_REPORTS];
     uint16_t count; uint8_t report_count,numbered,touchpad,pointer;
     uint8_t gamepad,keyboard;          /* application collections present: joystick/gamepad, keyboard */
+    uint8_t touchscreen;               /* a Touch Screen application collection is present */
 };
 struct shz_hid_value { uint16_t page,usage; uint8_t group,flags; int32_t value; };
 struct shz_contact { int32_t x,y; uint16_t id; uint8_t active,has_x,has_y; };

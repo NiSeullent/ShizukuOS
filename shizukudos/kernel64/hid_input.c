@@ -1,17 +1,20 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * Bus-independent HID input (see hid_input.h): keyboards, mice and game controllers from their report descriptors. */
+ * Bus-independent HID input (see hid_input.h): keyboards, mice, game controllers and touch screens from their report
+ * descriptors. A touch screen's first finger is the pointer with the left button held. */
 #include "hid_input.h"
 
 #ifdef SHZ_STANDALONE
 #include "pad.h"
 #include "laptop_input_native.h"
 #include "../../drivers/shz_laptop/gamepad.h"
+#include "../../drivers/shz_laptop/touch.h"
 #include "../../drivers/xhci_usb/hid_keyboard.h"
 
 #define HID_DEVICES 8u
 
 struct hid_device {
-    uint8_t used, keyboard, mouse, sony, numbered;
+    uint8_t used, keyboard, mouse, sony, numbered, touch;
+    struct shztouch_state finger;
     uint8_t buttons;                    /* mouse buttons held */
     uint8_t leds, keyboard_report;      /* what was last sent; the report ID keys arrive on */
     int slot;                           /* game controller slot, -1: not a controller */
@@ -82,6 +85,7 @@ int k64_hid_attach(const uint8_t *descriptor, uint32_t length, uint16_t vendor, 
         d->numbered = d->layout.numbered;
         d->keyboard = d->layout.keyboard && has_field(&d->layout, 7u, 0);
         d->mouse = d->layout.pointer && has_field(&d->layout, 1u, 0x30u) && has_field(&d->layout, 1u, 0x31u);
+        d->touch = d->layout.touchscreen && has_field(&d->layout, 0x0du, 0x42u) && has_field(&d->layout, 1u, 0x30u);
     } else if (sony) d->numbered = 1;
     if (sony || (parsed && d->layout.gamepad)) {
         const uint8_t type = sony ? SHZ_PAD_PLAYSTATION : SHZ_PAD_HID;
@@ -90,12 +94,13 @@ int k64_hid_attach(const uint8_t *descriptor, uint32_t length, uint16_t vendor, 
         if (d->slot < 0) kprintf("K64 hid: controller %04x:%04x ignored, all %u slots are taken\n",
                                  vendor, product, (unsigned)SHZ_PADS);
     }
-    if (!d->keyboard && !d->mouse && d->slot < 0) {
+    if (!d->keyboard && !d->mouse && !d->touch && d->slot < 0) {
         d->used = 0;
         return -1;
     }
     if (d->keyboard) gin_hw_present(1);
-    if (d->mouse) gin_hw_present(0);
+    if (d->mouse || d->touch) gin_hw_present(0);
+    if (d->touch) kprintf("K64 hid: touch screen %04x:%04x\n", vendor, product);
     d->leds = 0xff;
     if (d->slot >= 0)
         kprintf("K64 hid: controller %04x:%04x in slot %d\n", vendor, product, d->slot);
@@ -176,6 +181,12 @@ void k64_hid_input(int id, const uint8_t *report, uint32_t length)
         const int got = d->sony ? shzpad_sony_input(d->sony, report, length, &d->pad)
                                 : shzpad_hid_input(&d->layout, report, length, &d->pad);
         if (got) { pad_publish(d); if (d->sony) return; }
+    }
+    if (d->touch && shztouch_report(&d->layout, report, length, &d->finger)) {
+        d->buttons = d->finger.down;
+        gin_hw_pointer((int32_t)((uint32_t)d->finger.x * (g_fb.width - 1u) / 0xffffu),
+                       (int32_t)((uint32_t)d->finger.y * (g_fb.height - 1u) / 0xffffu), 1, k64_lin_buttons(), 0);
+        return;
     }
     if (!d->keyboard && !d->mouse) return;
     if (shz_hid_decode(&d->layout, report, length, v, SHZ_HID_FIELDS, &count) != SHZ_DRIVER_OK) return;
