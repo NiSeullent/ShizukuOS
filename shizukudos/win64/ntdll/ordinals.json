@@ -532,7 +532,15 @@
     "ZwShzWlan": 529,
     "NtSetSystemTime": 530,
     "ZwSetSystemTime": 531,
-    "NtShzBox": 532,
-    "ZwShzBox": 533
+    "NtShzGpuFence": 532,
+    "ZwShzGpuFence": 533,
+    "NtShzGpuResourceCreate2": 534,
+    "ZwShzGpuResourceCreate2": 535,
+    "NtShzGpuSubmit2": 536,
+    "ZwShzGpuSubmit2": 537,
+    "NtShzGpuTransfer2": 538,
+    "ZwShzGpuTransfer2": 539,
+    "NtShzBox": 540,
+    "ZwShzBox": 541
   }
 }

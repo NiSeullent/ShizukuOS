@@ -80,6 +80,9 @@ int virtio_pci_negotiate(virtio_dev_t *d, uint64_t wanted);
  * and enables it. NULL when the queue does not exist or memory is exhausted. Call between negotiate and driver_ok. */
 virtq_t *virtio_pci_queue_setup(virtio_dev_t *d, unsigned index, unsigned max_size);
 void virtio_pci_driver_ok(virtio_dev_t *d);
+/* After a reset and a new virtio_pci_negotiate(): empties the ring of a queue made by virtio_pci_queue_setup() and hands
+ * the same memory to the device again. Chains that were outstanding are gone. 0 = ok. */
+int virtio_pci_queue_rearm(virtio_dev_t *d, virtq_t *q);
 /* Writes device_status = 0: the device stops using every ring and buffer it was given (the queues' memory is not freed). */
 void virtio_pci_reset(virtio_dev_t *d);
 /* Writes the queue index to its notification address; call when virtq_kick_prepare() returned 1. */
