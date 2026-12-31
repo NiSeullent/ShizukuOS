@@ -198,7 +198,13 @@ DLLAPI COLORREF WINAPI GetPixel(HDC hdc, int x, int y)
     x = dc_lx(dc, x); y = dc_ly(dc, y);
     for (i = 0; i < clip->n; ++i)
         if (x >= clip->r[i].left && x < clip->r[i].right && y >= clip->r[i].top && y < clip->r[i].bottom) {
-            c = pixel_to_colorref(*bm_px(bm, x, y));
+            if (gdi_dc_is_screen(dc)) {
+                bitmap_t *shot = gdi_screen_snapshot(x, y, 1, 1);
+                if (shot) c = pixel_to_colorref(*bm_px(shot, 0, 0));
+                gdi_screen_discard(shot);
+            } else {
+                c = pixel_to_colorref(*bm_px(bm, x, y));
+            }
             break;
         }
     RET(c);
@@ -675,10 +681,16 @@ static BOOL do_blit(dc_t *dst, int dx, int dy, int dw, int dh, dc_t *src, int sx
     if (rop_uses_src(b.rop3)) {
         bitmap_t *raw;
         if (!src) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-        raw = gdi_dc_target(src);
-        if (!raw || !raw->bits) return FALSE;
         sx = dc_lx(src, sx); sy = dc_ly(src, sy);
-        if (raw == g.bm && !(sw == dw && sh == dh && sw > 0 && sh > 0 && dw > 0 && dh > 0)) {   /* stretched copy inside one bitmap: a snapshot */
+        if (gdi_dc_is_screen(src)) {                          /* a screenshot: the composed screen */
+            if (!sw || !sh) return TRUE;
+            tmp = gdi_screen_snapshot(sw < 0 ? sx + sw : sx, sh < 0 ? sy + sh : sy, sw < 0 ? -sw : sw, sh < 0 ? -sh : sh);
+            if (!tmp) return FALSE;
+            b.src = tmp;
+            sx = sw < 0 ? -sw : 0; sy = sh < 0 ? -sh : 0;
+        } else if (!(raw = gdi_dc_target(src)) || !raw->bits) {
+            return FALSE;
+        } else if (raw == g.bm && !(sw == dw && sh == dh && sw > 0 && sh > 0 && dw > 0 && dh > 0)) {   /* stretched copy inside one bitmap: a snapshot */
             tmp = gdi_alloc(sizeof *tmp);
             if (!tmp) return FALSE;
             *tmp = *raw;
@@ -742,7 +754,7 @@ DLLAPI BOOL WINAPI GdiAlphaBlend(HDC hdcd, int xd, int yd, int wd, int hd, HDC h
 {
     dc_t *d, *s;
     gctx_t g;
-    bitmap_t *sb;
+    bitmap_t *sb, *shot = 0;
     int i, y;
     GDI_ENTER();
     d = gdi_dc_get(hdcd);
@@ -752,9 +764,14 @@ DLLAPI BOOL WINAPI GdiAlphaBlend(HDC hdcd, int xd, int yd, int wd, int hd, HDC h
         RET(FALSE);
     }
     if (!gctx_begin(&g, d)) RET(TRUE);
-    sb = gdi_dc_target(s);
-    if (!sb || !sb->bits) RET(FALSE);
     xd = dc_lx(d, xd); yd = dc_ly(d, yd); xs = dc_lx(s, xs); ys = dc_ly(s, ys);
+    if (gdi_dc_is_screen(s)) {
+        sb = shot = gdi_screen_snapshot(xs, ys, ws, hs);
+        xs = ys = 0;
+    } else {
+        sb = gdi_dc_target(s);
+    }
+    if (!sb || !sb->bits) RET(FALSE);
     for (i = 0; i < g.clip->n; ++i) {
         RECT want, o;
         want.left = xd; want.top = yd; want.right = xd + wd; want.bottom = yd + hd;
@@ -786,6 +803,7 @@ DLLAPI BOOL WINAPI GdiAlphaBlend(HDC hdcd, int xd, int yd, int wd, int hd, HDC h
         mark(&g, o.left, o.top, o.right, o.bottom);
     }
     gctx_end(&g);
+    gdi_screen_discard(shot);
     RET(TRUE);
 }
 

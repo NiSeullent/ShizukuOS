@@ -13,9 +13,11 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import shutil
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
@@ -148,8 +150,8 @@ def build_kernel32(ntdll_names):
     names = scan_exports(src, "K32API")
     forwards = [f"{n} = ntdll.{n}" for n in ("RtlCaptureContext", "RtlLookupFunctionEntry", "RtlVirtualUnwind", "RtlUnwindEx",
                                                  "RtlUnwind", "RtlPcToFileHeader", "RtlRaiseException", "RtlCaptureStackBackTrace",
-                                                 "VerSetConditionMask")
-                if n in ntdll_names or n == "RtlCaptureContext"]
+                                                 "VerSetConditionMask", "__C_specific_handler")
+                if n in ntdll_names or n in ("RtlCaptureContext", "__C_specific_handler")]
     names = [n for n in names if n not in ("RtlUnwindKernel32",)]
     # Windows kernel32 forwards these to ntdll too (V8 and Chromium import them from kernel32); delay-load resolution is
     # the api-ms-win-core-delayload contract, hosted by kernel32 here (kernelbase on Windows).
@@ -271,6 +273,14 @@ def load_gfxlibs():
     return mod
 
 
+def load_media():
+    """media/build.py (the media engine), loaded by path like gfxlibs."""
+    spec = importlib.util.spec_from_file_location("media_build", W64 / "media" / "build.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def build_apps(module_libs=(), crt_obj=None):
     apps = {}
     for src in sorted((W64 / "tests").glob("t_*.c")):
@@ -308,7 +318,7 @@ def build_setup(module_libs=(), crt_obj=None):
 
 # windowed programs: no console is created for them
 GUI_APPS = {"editor", "games", "music", "calc", "paint", "taskmgr", "clock", "archive", "sysinfo", "charmap", "snake", "reversi",
-            "sudoku", "mediacenter", "popion"}
+            "sudoku", "mediacenter", "popion", "player", "snip"}
 
 
 def build_sys_apps(module_libs=(), crt_obj=None):
@@ -332,6 +342,12 @@ def build_sys_apps(module_libs=(), crt_obj=None):
         run(cmd)
         apps[d.name] = (exe, cmd)
     return apps
+
+
+def service_files():
+    """Service declarations for shzlaunchd (docs/SERVICES.md): every win64/services/<name>.ini."""
+    root = W64 / "services"
+    return [(f"\\SHZ\\SERVICES\\{p.name}", p.read_bytes()) for p in sorted(root.glob("*.ini"))] if root.is_dir() else []
 
 
 def design_files():
@@ -382,6 +398,31 @@ def build_desktop(crt_obj):
     files += [(target.removeprefix("C:"), content) for target, content in sorted(data.items())]
     return files, {"SHZDESK.EXE": sha256_file(exe), "sources": [p.name for p in sources],
                    "themes": sorted(data)}
+
+
+RUST_SHELL_TARGET = "x86_64-pc-windows-gnu"
+
+
+def build_rust_shell():
+    """SHZSHELL.EXE, the ShizukuOS desktop (shell/: macRust's UI crate under ShizukuOS's own Win32 host, with Files and
+    Settings). Kernel64 starts it as the desktop when it is in the image (kernel64/autorun.c). Without cargo and the
+    Rust windows-gnu target the image keeps the C desktop, and the receipt says so."""
+    root = REPO / "shell"
+    cargo = shutil.which("cargo")
+    have = cargo and subprocess.run(["rustc", "--print", "target-libdir", "--target", RUST_SHELL_TARGET],
+                                    cwd=root, capture_output=True, text=True)
+    if not have or have.returncode or not Path(have.stdout.strip()).is_dir():
+        why = f"cargo or the Rust target {RUST_SHELL_TARGET} is not installed"
+        print(f"warning: SHZSHELL.EXE not built: {why} (rustup target add {RUST_SHELL_TARGET})")
+        return None, {"skipped": why}
+    target = OUT / "rust"
+    env = dict(os.environ, CARGO_TARGET_DIR=str(target),
+               # no link time stamp and no build-machine paths: two builds give the same file
+               RUSTFLAGS=f"-C link-arg=-Wl,--no-insert-timestamp --remap-path-prefix={root}=shell")
+    subprocess.run([cargo, "build", "--release", "--locked", "--target", RUST_SHELL_TARGET, "-p", "shz-shell"],
+                   cwd=root, env=env, check=True)
+    exe = target / RUST_SHELL_TARGET / "release" / "shzshell.exe"
+    return exe, {"SHZSHELL.EXE": sha256_file(exe)}
 
 
 CLANGXX = "clang++"
@@ -580,6 +621,8 @@ def runtime_source_paths():
                    for p in directory.rglob("*") if p.is_file() and p.suffix.lower() in suffixes}
                   | {p for p in (REPO / "integration" / "shizuku-font").glob("*.[ch]")}
                   | {p for p in (W64 / "design").rglob("*") if p.suffix.lower() in {".png", ".jpg", ".svg", ".rs"}}
+                  | {p for sub in ("crates", ".") for p in (REPO / "shell" / sub).glob("**/*" if sub == "crates" else "*")
+                     if p.is_file() and p.suffix.lower() in {".rs", ".toml", ".lock", ".ttf", ".otf", ".png"}}
                   | {p for sub in ("src", "res", "tools", "themes", "font23-native")
                      for p in (REPO / "integration" / "shizuku-shell" / sub).rglob("*")
                      if p.is_file() and p.suffix.lower() in suffixes | {".in", ".txt"}}
@@ -613,7 +656,8 @@ def main():
     wine_paths = {path.replace("/", "\\").upper() for path, _ in wine_files}
     overrides = {name for name in modules if f"\\SHZ\\SYS64\\{name}.dll".upper() in wine_paths}
     gfx_files, gfx_info = gfx.link_dlls()           # needs the ucrtbase and vcruntime140 import libraries
-    runtime_libs = sorted(set(modules) | set(wine_info) | set(gfx_info))
+    media_files, media_info = load_media().build(OUT)    # shzmedia.dll (FFmpeg, dav1d); needs the module import libraries
+    runtime_libs = sorted(set(modules) | set(wine_info) | set(gfx_info) | {"shzmedia"})
     crt_obj, crt_cmd = build_crt()
     apps = build_apps(runtime_libs, crt_obj)
     setup_exe, _ = build_setup(runtime_libs, crt_obj)
@@ -621,6 +665,7 @@ def main():
     apps.update(build_cxx_apps(runtime_libs))
     test_dlls = build_test_dlls()
     desktop_files, desktop_info = build_desktop(crt_obj)
+    rust_shell, rust_shell_info = build_rust_shell()
     files = [("\\SHZ\\SYS64\\ntdll.dll", ntdll.read_bytes()), ("\\SHZ\\SYS64\\kernel32.dll", k32.read_bytes())]
     for name, m in sorted(modules.items()):
         if name not in overrides:
@@ -628,9 +673,11 @@ def main():
     files += wine_files
     files += [entry for m in modules.values() for entry in m["image_files"]]     # TLS root bundle and notices
     files += gfx_files
+    files += media_files
     packed = {path.upper() for path, _ in files}     # wineport may already pack NotoSans.ttf (same pinned file)
     files += [f for f in load_gfxlibs().font_files(gfx.tree) if f[0].upper() not in packed]
     files += design_files()
+    files += service_files()
     files += trust_files
     files += catalog_files
     files += __import__("runpy").run_path(str(W64 / "trident" / "build.py"))["build"](OUT)  # W2 hook: ShizukuTrident (trident/)
@@ -663,6 +710,13 @@ def main():
             raise RuntimeError("SHZDESK.EXE has unresolved imports: " + ", ".join(bad))
         files += desktop_files if native_desktop else desktop_files[1:]
     desktop_info["default"] = "native shell" if native_desktop else "development desktop (apps/shzdesk)"
+    if rust_shell is not None:
+        packed_dlls = {p.rsplit("\\", 1)[-1].lower(): d for p, d in files
+                       if p.upper().startswith("\\SHZ\\SYS64\\") and p.upper().endswith(".DLL")}
+        bad = import_audit.audit(rust_shell.read_bytes(), packed_dlls)
+        if bad:
+            raise RuntimeError("SHZSHELL.EXE has unresolved imports: " + ", ".join(bad))
+        files.append(("\\SHZ\\SYS64\\SHZSHELL.EXE", rust_shell.read_bytes()))
     files += webkit_browser_files({path.upper() for path, _ in files})
     data_dir = W64 / "tests" / "data"
     if data_dir.exists():
@@ -717,6 +771,7 @@ def main():
         "wineport": wine_info,
         "third_party": {n: m["thirdparty"] for n, m in modules.items() if m["thirdparty"]},
         "gfxlibs": gfx_info,
+        "media": media_info,
         "desktop": desktop_info,
         "shell": {"default_image": "\\SHZ\\SYS64\\SHIZUKU_SHELL.EXE", "built": "shizuku_shell" in sys_apps,
                   "import_audit": shell_import_audit, "legacy_selectable": "shz.shell=shzdesk"},

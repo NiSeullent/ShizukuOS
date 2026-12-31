@@ -11,7 +11,9 @@ Windows98 retains its VMM/USER/GDI/Explorer environment.
 | Fixed ACPI power | SCI enable handshake, enabled event read, masked W1C acknowledgement, advertised reset register write | Serialized fixed-register owner and real monotonic clock |
 | Embedded controller | RD_EC0x80, WR_EC0x81, QR_EC0x84, IBF/OBF handshake, one elapsed transaction budget | Exclusive EC resources, SCI/GPE routing and real clock |
 | HID over I2C | Descriptor read, SET_POWER/RESET, new reset acknowledgement, report descriptor, input, stop/suspend/resume | Verified I2C/GPIO resources,7-bit controller transport, drain and interrupt provider |
-| Mouse/touchpad | Descriptor-derived bit fields, signed relative motion, buttons, up to5 complete-frame contacts | Native Windows98 input bridge and device tests |
+| Intel LPSS I2C | PCI ID list, LPSS reset, DesignWare polled write/repeated-START/read with timeouts and abort recovery | Standalone Kernel64 binding (`i2c_touchpad_native.c`); host model only |
+| HID-I2C touchpad | Probe without ACPI, polled mouse-mode reports, clicks, wheel | Same binding; see limits below |
+| Mouse/touchpad | Descriptor-derived bit fields, signed relative motion, buttons, up to 10 complete-frame contacts | Native Windows98 input bridge and device tests |
 | Keyboard/sensors | Exact contiguous keyboard array selectors; arbitrary variable HID usage/value decode | Class consumers, sensor usage/unit interpretation and firmware policy |
 | Battery/thermal/lid/AC | Typed `_STA`/`_BIF`/`_BST`, `_RTV`/`_TMP`/`_LID`/`_PSR` evaluation and checked decoding | Real AML evaluator or equally verified firmware provider |
 | EC sensor | Checked per-device offset/scale/range, no guessed default EC offsets | Verified OEM binding |
@@ -81,7 +83,7 @@ timeout/recovery and malformed input cases:
 python3 drivers/shz_laptop/test.py --build-dir /dev/shm/fd5c-laptop-driver-validation-20261002
 ```
 
-The receipt records exact source hashes, three host compiler/sanitizer profiles,
+The receipt records exact source hashes, four host compiler/sanitizer profiles,
 linked freestanding i486 objects, runtime imports and stack frames. A native
 binding must budget its worker stack from those frames plus its callback chain;
 it must not assume a small legacy IRQ stack can host descriptor parsing.
@@ -102,10 +104,34 @@ decoder or unverified NT binary ABI is introduced. Driver success is named
 `SHZ_DRIVER_OK` (still zero), separate from Supervisor IPC's `SHZ_OK` so both
 public interfaces may be included in an actual native binding.
 
-The native binding is explicit after `shz_hidi2c_open` succeeds with verified
-I2C/GPIO resources. No discovered OEM/I2C resource provider currently calls it
-on live hardware; actual Win98 mouse-driver/USER input and hardware tests are
+For Win98 the native binding is explicit after `shz_hidi2c_open` succeeds with
+verified I2C/GPIO resources. No discovered OEM/I2C resource provider currently
+calls it there; actual Win98 mouse-driver/USER input and hardware tests are
 still required. See the native bridge's `POINTER_BRIDGE.md` for that gate.
+
+## HID-over-I2C touchpads in standalone Kernel64
+
+`lpss_i2c.c` drives the Intel LPSS (DesignWare) controllers and
+`touchpad_i2c.c` finds and polls the pad through the same `hidi2c.c`, `hid.c`
+and `pointer_adapter.c`; `shizukudos/kernel64/i2c_touchpad_native.c` binds
+them to PCI and the desktop pointer. Evidence level: HOST_TESTED
+(`test_touchpad_i2c.c`). QEMU has no LPSS I2C and no real laptop has run it.
+
+There is no AML interpreter and no GPIO interrupt. `hidi2c` therefore accepts a
+NULL `interrupt` op (polled mode): RESET completion is timed, a zero or all-ones
+length means nothing is pending, and a NAKed input read is counted, not fatal.
+Only addresses 15h and 2Ch with descriptor registers 0001h and 0020h are tried,
+and a device receives only reads and those two-byte register selections until it
+returns a valid HID descriptor. A chip that is not HID-I2C at 15h or 2Ch could
+still take such a selection as a register write; other addresses are never
+touched.
+
+Not found or not supported: other addresses or descriptor registers, pads that
+ACPI must power on or release from reset, AMD and ACPI-enumerated controllers,
+Intel THC-attached pads, unlisted PCI IDs, multitouch and gestures (the pad
+stays in mouse mode, so two-finger scrolling exists only if the pad reports a
+wheel itself). A bus that replays the last report when nothing is pending would
+move the pointer until the replay guard (250 identical polls) stops it.
 
 `ps2_touchpad.h` adds the i8042 auxiliary-port path used by most legacy
 laptop touchpads: a trusted byte transport (`write_aux`/`read_aux`/`drain`,
@@ -134,3 +160,14 @@ Protocol references used for this independently authored implementation:
 - [Microsoft HID-over-I2C enumeration and power](https://learn.microsoft.com/en-us/windows-hardware/drivers/hid/plug-and-play-support-and-power-management)
 - [Microsoft required HID descriptors](https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/required-hid-descriptors)
 - [USB HID1.11 report descriptor specification](https://www.usb.org/document-library/device-class-definition-hid-111)
+
+## USB touch screens in standalone Kernel64
+
+`touch.c` follows the first finger of a HID digitizer touch screen (application usage 0D/04). `kernel64/hid_input.c`
+turns it into an absolute pointer: the cursor goes where the finger is and the left button is held while it stays
+down. Other fingers are ignored until the glass is clear, so a resting second finger never clicks. The screen's
+compatibility mouse collection is not used.
+
+Tests: `test_touch.c` (host, run by `test.py`) and `shizukudos/tests/run_k64_touch.py` (QEMU with an emulated
+two-finger screen over usb-redir). No real screen has run it. Not done: gestures, multitouch delivery to programs
+(`WM_TOUCH`), mapping the screen to one of several monitors, I2C HID touch screens.

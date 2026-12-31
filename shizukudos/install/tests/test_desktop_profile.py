@@ -54,6 +54,13 @@ class ProductionInstallTests(unittest.TestCase):
         self.assertEqual(selected[chain[0]], chain[1])
         self.assertNotIn(fixture[0], selected)
 
+    def test_installed_runtime_keeps_icons_wallpapers_and_library_notices(self):
+        assets = [("\\SHZ\\ICONS\\files_128.png", b"icon"), ("\\SHZ\\WALL\\drop-light.jpg", b"wallpaper"),
+                  ("\\SHZ\\LICENSES\\libpng\\LICENSE", b"notice")]
+        selected = dict(self.select(self.files + assets))
+        for path, data in assets:
+            self.assertEqual(selected[path], data)
+
     def test_missing_bundled_app_rejects_a_broken_installed_launcher(self):
         with self.assertRaisesRegex(ValueError, "T_HELLO.EXE"):
             self.select(self.files[:-1])

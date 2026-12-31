@@ -149,11 +149,12 @@ static void Notice(FB_VIEW *v,const WCHAR *ko,const WCHAR *en) {
     ShzWcsCopy(v->message,240,Words(v,ko,en));InvalidateRect(v->window,NULL,FALSE);
 }
 static void Layout(FB_VIEW *v,RECT fields[3],RECT *button,RECT *close) {
-    RECT client;int width,y,i;
-    GetClientRect(v->window,&client);width=client.right; y=client.bottom<520?155:185;
-    for(i=0;i<3;i++){fields[i].left=48;fields[i].right=width-48;fields[i].top=y+i*(client.bottom<520?62:70);fields[i].bottom=fields[i].top+(client.bottom<520?32:38);}
-    button->left=width-240;button->right=width-48;button->top=client.bottom-70;button->bottom=client.bottom-30;
-    close->left=48;close->right=180;close->top=button->top;close->bottom=button->bottom;
+    RECT client;int width,y,i,low;
+    /* Every metric follows the UI scale, like the text drawn into it. */
+    GetClientRect(v->window,&client);width=client.right; low=client.bottom<ShzPx(520); y=ShzPx(low?155:185);
+    for(i=0;i<3;i++){fields[i].left=ShzPx(48);fields[i].right=width-ShzPx(48);fields[i].top=y+i*ShzPx(low?62:70);fields[i].bottom=fields[i].top+ShzPx(low?32:38);}
+    button->left=width-ShzPx(240);button->right=width-ShzPx(48);button->top=client.bottom-ShzPx(70);button->bottom=client.bottom-ShzPx(30);
+    close->left=ShzPx(48);close->right=ShzPx(180);close->top=button->top;close->bottom=button->bottom;
 }
 static void Text(HDC dc,const WCHAR *text,RECT rc,UINT format,uint32_t color) {
     SetTextColor(dc,TC(color));ShzDrawText(dc,text,&rc,format);
@@ -162,42 +163,43 @@ static void Fill(HDC dc,const RECT *r,uint32_t color) {
     HBRUSH b=CreateSolidBrush(TC(color));if(b){FillRect(dc,r,b);DeleteObject(b);}
 }
 static void Paint(FB_VIEW *v,HDC dc) {
-    RECT client,fields[3],button,close,r;WCHAR mask[129],diagnostic[100],code[32];int i,count;
+    RECT client,fields[3],button,close,r;WCHAR mask[129],diagnostic[100],code[32];int i,count,low;
     const SHZ_THEME *theme=TH();GetClientRect(v->window,&client);Layout(v,fields,&button,&close);
     Fill(dc,&client,theme->background_surface);
-    r=client;r.bottom=client.bottom<520?90:110;ShzFillGradientV(dc,&r,TC(theme->titlebar_active_top),TC(theme->titlebar_active_bottom));
-    r.left=48;r.top=18;r.bottom=52;Text(dc,L"ShizukuOS",r,DT_SINGLELINE|DT_VCENTER,theme->titlebar_text_active);
-    r.top=client.bottom<520?50:58;r.bottom=client.bottom<520?80:90;Text(dc,Words(v,v->complete?L"준비 마무리":v->setup.accounts?L"로그인":L"시작하기",
+    low=client.bottom<ShzPx(520);
+    r=client;r.bottom=ShzPx(low?90:110);ShzFillGradientV(dc,&r,TC(theme->titlebar_active_top),TC(theme->titlebar_active_bottom));
+    r.left=ShzPx(48);r.top=ShzPx(18);r.bottom=ShzPx(52);Text(dc,L"ShizukuOS",r,DT_SINGLELINE|DT_VCENTER,theme->titlebar_text_active);
+    r.top=ShzPx(low?50:58);r.bottom=ShzPx(low?80:90);Text(dc,Words(v,v->complete?L"준비 마무리":v->setup.accounts?L"로그인":L"시작하기",
                                         v->complete?L"Getting ready":v->setup.accounts?L"Sign in":L"Let's get started"),r,DT_SINGLELINE|DT_VCENTER,theme->titlebar_text_active);
-    r.left=48;r.right=client.right-48;r.top=client.bottom<520?98:125;r.bottom=client.bottom<520?133:170;
+    r.left=ShzPx(48);r.right=client.right-ShzPx(48);r.top=ShzPx(low?98:125);r.bottom=ShzPx(low?133:170);
     Text(dc,Words(v,v->complete?L"계정과 저장 위치를 확인하고 있습니다.":v->setup.accounts?L"기존 로컬 계정의 암호를 입력하세요.":L"이 컴퓨터에서 사용할 로컬 계정을 만드세요.",
                  v->complete?L"Checking your account and storage.":v->setup.accounts?L"Enter your existing local account password.":L"Create a local account for this computer."),r,DT_WORDBREAK,theme->background_surface_text);
     count=v->complete?0:v->setup.accounts?2:3;
     for(i=0;i<count;i++) {
-        r=fields[i];r.top-=24;r.bottom=r.top+22;
+        r=fields[i];r.top-=ShzPx(24);r.bottom=r.top+ShzPx(22);
         Text(dc,Words(v,i==0?L"계정 ID":i==1?L"암호":L"암호 확인",i==0?L"Account ID":i==1?L"Password":L"Confirm password"),r,DT_SINGLELINE,theme->background_surface_dim_text);
         Fill(dc,&fields[i],theme->background_input_bg);ShzFrame(dc,&fields[i],TC(v->focus==i&&!v->thread?theme->border_focus:theme->background_input_border),1);
-        r=fields[i];r.left+=12;r.right-=12;
+        r=fields[i];r.left+=ShzPx(12);r.right-=ShzPx(12);
         if(!i)Text(dc,v->user,r,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS,theme->background_surface_text);
         else {shz_secret_mask(i==1?&v->password:&v->confirm,(uint16_t *)mask);Text(dc,mask,r,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS,theme->background_surface_text);SecureZeroMemory(mask,sizeof mask);}
     }
     if(v->complete) {
-        r.left=48;r.right=client.right-48;r.top=185;r.bottom=245;
+        r.left=ShzPx(48);r.right=client.right-ShzPx(48);r.top=ShzPx(185);r.bottom=ShzPx(245);
         Text(dc,v->ready?Words(v,L"준비되었습니다. 시작하면 데스크톱으로 이동합니다.",L"You're ready. Start to open your desktop."):
                        Words(v,L"프로필과 완료 상태를 저장하는 중…",L"Saving your profile and setup state…"),r,DT_WORDBREAK,theme->background_surface_text);
-        r.top=260;r.bottom=310;
+        r.top=ShzPx(260);r.bottom=ShzPx(310);
         if(v->ready) {WCHAR home[48];for(i=0;i<48;i++){home[i]=(unsigned char)v->setup.home[i];if(!home[i])break;}Text(dc,home,r,DT_WORDBREAK,theme->background_surface_dim_text);}
     }
-    r.left=48;r.right=client.right-48;r.top=client.bottom-(client.bottom<520?135:170);r.bottom=r.top+58;   /* two 28 px lines of hint */
+    r.left=ShzPx(48);r.right=client.right-ShzPx(48);r.top=client.bottom-ShzPx(low?135:170);r.bottom=r.top+ShzPx(58);   /* two 28 px lines of hint */
     Text(dc,Words(v,L"계정 ID: 영문·숫자·_·-  |  암호: UTF-8 8–128바이트\n물리 키보드: US · 한글 IME 미제공",
                    L"Account ID: a–z, 0–9, _ and -  |  Password: 8–128 UTF-8 bytes\nPhysical keyboard: US · Korean IME unavailable"),r,DT_WORDBREAK,theme->background_surface_dim_text);
-    r.top=client.bottom-112;r.bottom=client.bottom-74;
+    r.top=client.bottom-ShzPx(112);r.bottom=client.bottom-ShzPx(74);
     Text(dc,v->thread?Words(v,L"확인 중…",L"Checking…"):v->message,r,DT_WORDBREAK,v->status?theme->files_error_text:theme->background_surface_text);
     if(v->status||v->error) {
         /* Diagnostics contain only actual error codes, never entered secrets. */
         unsigned err=v->status?(unsigned)v->status:(unsigned)v->error;
         char digits[11];snprintf(digits,sizeof digits,"%08x",err);for(i=0;i<9;i++)code[i]=(unsigned char)digits[i];
-        ShzWcsCopy(diagnostic,100,L"Error: ");ShzWcsCat(diagnostic,100,code);r.right=client.right-48;r.left=r.right-180;r.top=112;r.bottom=135;
+        ShzWcsCopy(diagnostic,100,L"Error: ");ShzWcsCat(diagnostic,100,code);r.right=client.right-ShzPx(48);r.left=r.right-ShzPx(180);r.top=ShzPx(112);r.bottom=ShzPx(135);
         Text(dc,diagnostic,r,DT_SINGLELINE|DT_RIGHT,theme->files_error_text);
     }
     if(!v->thread&&(v->ready||v->initialized||v->status||v->error)) {
@@ -297,9 +299,9 @@ static int Run(int complete) {
     klass.style=CS_HREDRAW|CS_VREDRAW;klass.lpfnWndProc=WindowProc;klass.hInstance=g_shell.inst;klass.hCursor=LoadCursorW(NULL,IDC_ARROW);klass.lpszClassName=FB_CLASS;
     if(!RegisterClassW(&klass)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS){view=NULL;return 1;}
     width=GetSystemMetrics(SM_CXSCREEN);height=GetSystemMetrics(SM_CYSCREEN);
-    x=(width-760)/2;y=(height-570)/2;if(x<0)x=0;if(y<0)y=0;
+    x=(width-ShzPx(760))/2;y=(height-ShzPx(570))/2;if(x<0)x=0;if(y<0)y=0;
     local.window=CreateWindowExW(0,FB_CLASS,L"ShizukuOS",WS_POPUP|WS_CAPTION|WS_SYSMENU,
-                x,y,width<760?width:760,height<570?height:570,NULL,NULL,g_shell.inst,NULL);
+                x,y,width<ShzPx(760)?width:ShzPx(760),height<ShzPx(570)?height:ShzPx(570),NULL,NULL,g_shell.inst,NULL);
     if(!local.window){view=NULL;return 1;}
     ShowWindow(local.window,SW_SHOW);SetForegroundWindow(local.window);SetFocus(local.window);UpdateWindow(local.window);
     StartJob(&local,complete?FB_COMPLETE:FB_QUERY);

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * ShizukuOS 시계: analogue and digital local time, a month calendar, a stopwatch and a countdown timer. */
+ * ShizukuOS 시계: analogue and digital local time, a month calendar, a stopwatch, a countdown timer and the time zone. */
 #include "appkit.h"
 
 double sin(double);
@@ -8,7 +8,34 @@ double cos(double);
 #define TWO_PI 6.28318530717958647692
 
 enum { TAB_CLOCK = 1, TAB_CALENDAR, TAB_STOPWATCH, TAB_TIMER, SW_START, SW_LAP, SW_RESET, TM_START, TM_RESET,
-       TM_ADD1, TM_ADD5, TM_ADD10, TM_SUB1, TM_SEC, CAL_PREV, CAL_NEXT, CAL_TODAY };
+       TM_ADD1, TM_ADD5, TM_ADD10, TM_SUB1, TM_SEC, CAL_PREV, CAL_NEXT, CAL_TODAY, TAB_ZONE, ZONE_FIRST = 100 };
+
+/* Windows time zone key names (kernel32/k32_zone.c keeps the list and the rules) and what the user reads. */
+static const struct { const WCHAR *key, *label; } ZONES[] = {
+    {L"Korea Standard Time", L"서울 (UTC+9)"}, {L"Tokyo Standard Time", L"도쿄 (UTC+9)"},
+    {L"China Standard Time", L"베이징 (UTC+8)"}, {L"Singapore Standard Time", L"싱가포르 (UTC+8)"},
+    {L"SE Asia Standard Time", L"방콕 (UTC+7)"}, {L"India Standard Time", L"뉴델리 (UTC+5:30)"},
+    {L"Arabian Standard Time", L"두바이 (UTC+4)"}, {L"Russian Standard Time", L"모스크바 (UTC+3)"},
+    {L"W. Europe Standard Time", L"베를린 (UTC+1)"}, {L"Romance Standard Time", L"파리 (UTC+1)"},
+    {L"GMT Standard Time", L"런던 (UTC+0)"}, {L"UTC", L"협정 세계시 (UTC)"},
+    {L"E. South America Standard Time", L"상파울루 (UTC−3)"}, {L"Eastern Standard Time", L"뉴욕 (UTC−5)"},
+    {L"Central Standard Time", L"시카고 (UTC−6)"}, {L"Mountain Standard Time", L"덴버 (UTC−7)"},
+    {L"Pacific Standard Time", L"로스앤젤레스 (UTC−8)"}, {L"Alaskan Standard Time", L"앵커리지 (UTC−9)"},
+    {L"Hawaiian Standard Time", L"호놀룰루 (UTC−10)"}, {L"AUS Eastern Standard Time", L"시드니 (UTC+10)"},
+    {L"New Zealand Standard Time", L"오클랜드 (UTC+12)"},
+};
+#define NZONES (int)(sizeof ZONES / sizeof ZONES[0])
+static int zone_failed;
+
+static int current_zone(void)
+{
+    DYNAMIC_TIME_ZONE_INFORMATION d;
+    int i;
+    if (GetDynamicTimeZoneInformation(&d) == TIME_ZONE_ID_INVALID) return -1;
+    for (i = 0; i < NZONES; ++i)
+        if (!lstrcmpW(d.TimeZoneKeyName, ZONES[i].key)) return i;
+    return -1;
+}
 
 static ak_canvas cv;
 static ak_buttons bs;
@@ -102,7 +129,21 @@ static void paint_clock(void)
     ak_cat_u(t, 64, s.wYear, 4); ak_cat(t, 64, L"년 "); ak_cat_u(t, 64, s.wMonth, 1); ak_cat(t, 64, L"월 ");
     ak_cat_u(t, 64, s.wDay, 1); ak_cat(t, 64, L"일 ");
     ak_cat(t, 64, DAY[s.wDayOfWeek % 7]); ak_cat(t, 64, L"요일");
+    i = current_zone();
+    if (i >= 0) { ak_cat(t, 64, L" · "); ak_cat(t, 64, ZONES[i].label); }
     ak_text(&cv, 0, (int)(cy + r) + 74, cv.w, 26, t, 15, 0, AK_MUTED, DT_CENTER);
+}
+
+static void paint_zone(void)
+{
+    const int now = current_zone(), rows = (NZONES + 1) / 2, cw = (cv.w - 44) / 2;
+    int rh = (cv.h - BAR - 56) / rows, i;
+    if (rh < 24) rh = 24;
+    ak_text(&cv, 22, BAR + 8, cv.w - 44, 28, zone_failed ? L"시간대를 바꿀 수 없습니다" : L"시간대를 고르면 바로 적용됩니다", 13, 0,
+            zone_failed ? AK_DANGER : AK_MUTED, DT_LEFT);
+    for (i = 0; i < NZONES; ++i)
+        ak_button_add(&cv, &bs, 18 + (i / rows) * (cw + 8), BAR + 42 + (i % rows) * rh, cw, rh - 6, ZONE_FIRST + i,
+                      ZONES[i].label, i == now ? AK_PRIMARY : AK_NORMAL, 13);
 }
 
 static void paint_calendar(void)
@@ -199,16 +240,17 @@ static void paint_timer(void)
 
 static void paint(void)
 {
-    static const WCHAR *const names[4] = {L"시계", L"달력", L"스톱워치", L"타이머"};
-    static const int ids[4] = {TAB_CLOCK, TAB_CALENDAR, TAB_STOPWATCH, TAB_TIMER};
-    int tw = cv.w - 40 > 400 ? 400 : cv.w - 40;
+    static const WCHAR *const names[5] = {L"시계", L"달력", L"스톱워치", L"타이머", L"시간대"};
+    static const int ids[5] = {TAB_CLOCK, TAB_CALENDAR, TAB_STOPWATCH, TAB_TIMER, TAB_ZONE};
+    int tw = cv.w - 40 > 420 ? 420 : cv.w - 40;
     ak_clear(&cv, AK_BG);
     ak_buttons_reset(&bs);
     ak_toolbar(&cv, BAR);
-    ak_segmented(&cv, &bs, (cv.w - tw) / 2, 11, tw, 36, 4, ids, names, tab);
+    ak_segmented(&cv, &bs, (cv.w - tw) / 2, 11, tw, 36, 5, ids, names, tab);
     if (tab == TAB_CLOCK) paint_clock();
     else if (tab == TAB_CALENDAR) paint_calendar();
     else if (tab == TAB_STOPWATCH) paint_stopwatch();
+    else if (tab == TAB_ZONE) paint_zone();
     else paint_timer();
 }
 
@@ -226,7 +268,15 @@ static void tm_adjust(long long delta_ms)
 static void press(int id)
 {
     SYSTEMTIME now;
-    if (id >= TAB_CLOCK && id <= TAB_TIMER) tab = id;
+    if ((id >= TAB_CLOCK && id <= TAB_TIMER) || id == TAB_ZONE) tab = id;
+    else if (id >= ZONE_FIRST && id < ZONE_FIRST + NZONES) {
+        DYNAMIC_TIME_ZONE_INFORMATION d;
+        memset(&d, 0, sizeof d);
+        lstrcpynW(d.TimeZoneKeyName, ZONES[id - ZONE_FIRST].key, 128);
+        zone_failed = !SetDynamicTimeZoneInformation(&d);
+        GetLocalTime(&now);
+        cal_year = now.wYear; cal_month = now.wMonth;
+    }
     else if (id == SW_START) {
         if (sw_running) { sw_accum = sw_now(); sw_running = 0; }
         else { sw_base = GetTickCount64(); sw_running = 1; }

@@ -42,15 +42,33 @@ static int discard_old_input(struct shz_hidi2c *h) {
         h->ops.relax(h->ops.context);
     }
 }
-static int enumerate(struct shz_hidi2c *h) {
-    struct shz_budget budget;struct shz_hid_descriptor d;struct shz_hid_layout l;
-    uint8_t tx[2];unsigned i;int r,level;
-    tx[0]=(uint8_t)h->descriptor_register;tx[1]=(uint8_t)(h->descriptor_register>>8);
-    r=transfer(h,tx,2,30);if(r)return r;
-    r=shz_hid_parse_descriptor(h->buffer,30,&d);if(r)return r;
-    /* Command register is trusted only after validating the complete descriptor. */
-    h->descriptor=d;h->command_known=1;
-    r=command(h,8,0);if(r)return r; /* SET_POWER(ON) */
+/* Polled mode (ops.interrupt == NULL): there is no GPIO line to sample, so
+ * fixed settle times stand in for the interrupt edge. */
+static int settle(struct shz_hidi2c *h,uint32_t us) {
+    struct shz_budget budget;int r;
+    shz_budget_start(&budget,h->ops.now_us(h->ops.context),us);
+    while((r=shz_budget_poll(&budget,h->ops.now_us(h->ops.context)))==SHZ_DRIVER_OK)
+        h->ops.relax(h->ops.context);
+    return r==SHZ_TIMEOUT ? valid(h):r;
+}
+/* After RESET the device answers a zero length. An idle device answers the
+ * same, so polled mode cannot prove that this reply belongs to this RESET; it
+ * waits first and discards any older input. A busy device may NAK. */
+static int reset_polled(struct shz_hidi2c *h) {
+    struct shz_budget budget;int r;
+    r=command(h,1,0);if(r)return r; /* RESET */
+    r=settle(h,SHZ_HIDI2C_RESET_SETTLE_US);if(r)return r;
+    shz_budget_start(&budget,h->ops.now_us(h->ops.context),h->timeout_us);
+    for(;;) {
+        r=transfer(h,0,0,2);
+        if(!r && !h->buffer[0] && !h->buffer[1])return SHZ_DRIVER_OK;
+        if(r && r!=SHZ_IO)return r;
+        r=shz_budget_poll(&budget,h->ops.now_us(h->ops.context));if(r)return r;
+        h->ops.relax(h->ops.context);
+    }
+}
+static int reset_interrupt(struct shz_hidi2c *h) {
+    struct shz_budget budget;int r,level;
     r=discard_old_input(h);if(r)return r;
     shz_budget_start(&budget,h->ops.now_us(h->ops.context),h->timeout_us);
     r=command(h,1,0);if(r)return r; /* RESET */
@@ -63,6 +81,20 @@ static int enumerate(struct shz_hidi2c *h) {
     /* Input is a direct read; do not turn it into a vendor register protocol. */
     r=transfer(h,0,0,2);if(r)return r;
     if(h->buffer[0] || h->buffer[1])return SHZ_MALFORMED;
+    return SHZ_DRIVER_OK;
+}
+static int enumerate(struct shz_hidi2c *h) {
+    struct shz_hid_descriptor d;struct shz_hid_layout l;
+    uint8_t tx[2];unsigned i;int r;
+    tx[0]=(uint8_t)h->descriptor_register;tx[1]=(uint8_t)(h->descriptor_register>>8);
+    r=transfer(h,tx,2,30);if(r)return r;
+    r=shz_hid_parse_descriptor(h->buffer,30,&d);if(r)return r;
+    /* Command register is trusted only after validating the complete descriptor. */
+    h->descriptor=d;h->command_known=1;
+    r=command(h,8,0);if(r)return r; /* SET_POWER(ON) */
+    if(h->ops.interrupt)r=reset_interrupt(h);
+    else {r=settle(h,SHZ_HIDI2C_POWER_SETTLE_US);if(!r)r=reset_polled(h);}
+    if(r)return r;
     tx[0]=(uint8_t)d.report_register;tx[1]=(uint8_t)(d.report_register>>8);
     r=transfer(h,tx,2,d.report_bytes);if(r)return r;
     r=shz_hid_parse_report(h->buffer,d.report_bytes,&l);if(r)return r;
@@ -75,7 +107,7 @@ static int enumerate(struct shz_hidi2c *h) {
 int shz_hidi2c_open(struct shz_hidi2c *h,const struct shz_i2c_ops *o,
     uint64_t owner,uint64_t generation,uint16_t address,uint16_t reg,uint32_t timeout) {
     int r;
-    if(!h || !o || !o->validate || !o->transfer || !o->interrupt || !o->drain ||
+    if(!h || !o || !o->validate || !o->transfer || !o->drain ||
        !o->now_us || !o->relax || !owner || !generation || !timeout || timeout>30000000u ||
        address<8 || address>0x77) return SHZ_INVALID;
     if(h->state!=SHZ_I2C_EMPTY && h->state!=SHZ_I2C_CLOSED)return SHZ_BUSY;
@@ -92,10 +124,18 @@ int shz_hidi2c_input(struct shz_hidi2c *h,uint8_t *out,size_t capacity,size_t *b
     if(!h || !out || !bytes)return SHZ_INVALID;
     if(h->state==SHZ_I2C_QUARANTINED)return SHZ_QUARANTINED;
     if(h->state!=SHZ_I2C_READY)return SHZ_BUSY;
-    r=interrupt(h,&level);if(!r && !level)return SHZ_NO_EVENT;
-    if(!r)r=transfer(h,0,0,h->descriptor.input_bytes);
+    if(h->ops.interrupt) {
+        r=interrupt(h,&level);if(!r && !level)return SHZ_NO_EVENT;
+        if(!r)r=transfer(h,0,0,h->descriptor.input_bytes);
+    } else {
+        r=transfer(h,0,0,h->descriptor.input_bytes);
+        /* An idle device may NAK a read nobody signalled: the caller counts
+         * consecutive failures and decides when the device is gone. */
+        if(r==SHZ_IO){h->last_error=r;return r;}
+    }
     if(r){h->last_error=r;h->state=SHZ_I2C_QUARANTINED;return r;}
     length=shz_le16(h->buffer);
+    if(!h->ops.interrupt && (!length || length==0xffffu))return SHZ_NO_EVENT;
     if(!length){h->last_error=SHZ_STALE;h->state=SHZ_I2C_QUARANTINED;return SHZ_STALE;}
     if(length<2 || length>h->descriptor.input_bytes)return SHZ_MALFORMED;
     r=shz_hid_decode(&h->layout,h->buffer+2,length-2,0,0,&fields);if(r)return r;
