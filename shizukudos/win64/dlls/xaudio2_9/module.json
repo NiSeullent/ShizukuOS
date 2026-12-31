@@ -1,0 +1,7 @@
+{
+  "libs": ["ucrtbase"],
+  "description": "XAudio2 and X3DAudio",
+  "extra_sources": [
+    "shizukudos/win64/audio/shza_client.c"
+  ]
+}
