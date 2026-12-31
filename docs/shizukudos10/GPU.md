@@ -87,7 +87,7 @@ Win64 앱 ──user32/gdi32──► NtGdiPresent ──► gfx_wm.c 합성기 
          ▼                                                                         ▼
   Bochs VBE: rep movs → LFB                     gfx_virtio.c: TRANSFER_TO_HOST_2D(rect) + RESOURCE_FLUSH(rect)
                                                                    │
-Win64 앱 ──shzgpu.dll──► NtShzGpu* (0xd0-0xd9, 0x110-0x113) ──► gpu_sys.c ──► gfx_virtio.c (EDID, 커서, capset, CTX/3D 리소스/SUBMIT_3D/전송)
+Win64 앱 ──shzgpu.dll──► NtShzGpu* (0xd0-0xd9, 0x114-0x117) ──► gpu_sys.c ──► gfx_virtio.c (EDID, 커서, capset, CTX/3D 리소스/SUBMIT_3D/전송)
                  ▲                                                 │
            shzvirgl.h (virgl 스트림 인코더)                          ▼
                                        virtio_pci.c (modern 전송: capability, 기능 협상, split virtqueue, INTx/폴링)
@@ -124,10 +124,10 @@ Win64 앱 ──shzgpu.dll──► NtShzGpu* (0xd0-0xd9, 0x110-0x113) ──►
 | `NtShzGpuResourceCreate/Destroy` | 0xd6/0xd7 | `ShzGpuCreateResource/DestroyResource` | `RESOURCE_CREATE_3D` + 백킹 + 컨텍스트 연결 (버퍼, 32비트 2D 텍스처) |
 | `NtShzGpuSubmit` | 0xd8 | `ShzGpuSubmit` | `SUBMIT_3D` (fence: 호스트가 끝낸 뒤 응답) |
 | `NtShzGpuTransfer` | 0xd9 | `ShzGpuReadback/Upload` | `TRANSFER_FROM/TO_HOST_3D` |
-| `NtShzGpuResourceCreate2` | 0x110 | `ShzGpuCreateResource2` | v2: 임의의 virgl target/format/bind, mip, 샘플, 백킹 64 MiB까지 |
-| `NtShzGpuTransfer2` | 0x111 | `ShzGpuTransfer2` | v2: 상자 전체, stride, layer stride, 백킹 offset |
-| `NtShzGpuSubmit2` | 0x112 | `ShzGpuSubmit2` | v2: 기다리지 않는 제출, 64비트 fence 반환 |
-| `NtShzGpuFence` | 0x113 | `ShzGpuWaitFence/SignaledFence` | v2: fence 대기(시간 제한)와 조회 |
+| `NtShzGpuResourceCreate2` | 0x114 | `ShzGpuCreateResource2` | v2: 임의의 virgl target/format/bind, mip, 샘플, 백킹 64 MiB까지 |
+| `NtShzGpuTransfer2` | 0x115 | `ShzGpuTransfer2` | v2: 상자 전체, stride, layer stride, 백킹 offset |
+| `NtShzGpuSubmit2` | 0x116 | `ShzGpuSubmit2` | v2: 기다리지 않는 제출, 64비트 fence 반환 |
+| `NtShzGpuFence` | 0x117 | `ShzGpuWaitFence/SignaledFence` | v2: fence 대기(시간 제한)와 조회 |
 
 v2 구조체는 크기 필드를 가지며 크기가 다르면 `STATUS_INFO_LENGTH_MISMATCH`다. 프로세스당 리소스 백킹은 합계 256 MiB까지이고,
 커널은 RAM의 마지막 32 MiB를 GPU 백킹에 내주지 않는다.
