@@ -93,6 +93,19 @@ int blk_authority_register(blk_dev_t *d)
     e->identity.sector_size=d->sector_size;e->identity.flags=d->flags&~BLK_F_MOUNTED;
     bump(e);used++;mutex_unlock(&lock);return 0;
 }
+int blk_authority_media_change(blk_dev_t *d)
+{
+    struct blk_authority_claim *e;int rc=-1;
+    acquire();e=entry(d);
+    if(e && !e->owner && (d->flags&BLK_F_REMOVABLE)) {
+        /* Another medium is another source: pins and observations of the old one no longer match. */
+        krandom_get(e->identity.whole_id,16);
+        e->snapshot=*d;e->identity.sectors=d->sectors;e->identity.sector_size=d->sector_size;
+        e->identity.flags=d->flags&~BLK_F_MOUNTED;e->poisoned=0;
+        rc=bump(e);
+    }
+    mutex_unlock(&lock);return rc;
+}
 int blk_authority_enter(blk_dev_t *d,int mutation)
 {
     struct blk_authority_claim *e;unsigned i;

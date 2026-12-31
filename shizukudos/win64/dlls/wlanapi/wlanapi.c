@@ -15,7 +15,7 @@
 #include "wlan_ipc.h"
 #include "wlan_reason.h"
 
-#define WLANAPI __declspec(dllexport)
+#define DLLAPI __declspec(dllexport)
 
 long NtShzWlan(ULONG op, void *buffer, ULONG length, ULONG *returned);
 
@@ -64,8 +64,8 @@ static void *alloc(SIZE_T n) { return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMO
 static void release(void *p) { if (p) HeapFree(GetProcessHeap(), 0, p); }
 static void wipe(void *p, size_t n) { volatile unsigned char *v = p; while (n--) *v++ = 0; }
 
-WLANAPI PVOID WINAPI WlanAllocateMemory(DWORD size) { return alloc(size); }
-WLANAPI VOID WINAPI WlanFreeMemory(PVOID p) { release(p); }
+DLLAPI PVOID WINAPI WlanAllocateMemory(DWORD size) { return alloc(size); }
+DLLAPI VOID WINAPI WlanFreeMemory(PVOID p) { release(p); }
 
 /* ------------------------------------------------------------------ handles: (generation << 8 | slot + 1) */
 static client *lookup(HANDLE h)
@@ -186,7 +186,7 @@ static void set_ssid(DOT11_SSID *d, const uint8_t *ssid, unsigned len)
 }
 
 /* ------------------------------------------------------------------ open and close */
-WLANAPI DWORD WINAPI WlanOpenHandle(DWORD version, PVOID reserved, PDWORD negotiated, PHANDLE handle)
+DLLAPI DWORD WINAPI WlanOpenHandle(DWORD version, PVOID reserved, PDWORD negotiated, PHANDLE handle)
 {
     HANDLE pipe;
     DWORD r;
@@ -227,7 +227,7 @@ static void listener_stop(listener *l)
     listener_release(l);
 }
 
-WLANAPI DWORD WINAPI WlanCloseHandle(HANDLE handle, PVOID reserved)
+DLLAPI DWORD WINAPI WlanCloseHandle(HANDLE handle, PVOID reserved)
 {
     client *c;
     listener *l;
@@ -255,7 +255,7 @@ static DWORD info_request(wlipc_info *out)
     return r;
 }
 
-WLANAPI DWORD WINAPI WlanEnumInterfaces(HANDLE handle, PVOID reserved, PWLAN_INTERFACE_INFO_LIST *list)
+DLLAPI DWORD WINAPI WlanEnumInterfaces(HANDLE handle, PVOID reserved, PWLAN_INTERFACE_INFO_LIST *list)
 {
     static const char name[] = "Shizuku Wi-Fi";
     wlipc_info info;
@@ -284,7 +284,7 @@ WLANAPI DWORD WINAPI WlanEnumInterfaces(HANDLE handle, PVOID reserved, PWLAN_INT
     return ERROR_SUCCESS;
 }
 
-WLANAPI DWORD WINAPI WlanScan(HANDLE handle, const GUID *guid, const PDOT11_SSID ssid, const PWLAN_RAW_DATA ie,
+DLLAPI DWORD WINAPI WlanScan(HANDLE handle, const GUID *guid, const PDOT11_SSID ssid, const PWLAN_RAW_DATA ie,
                               PVOID reserved)
 {
     wlipc_ssid s;
@@ -301,7 +301,7 @@ WLANAPI DWORD WINAPI WlanScan(HANDLE handle, const GUID *guid, const PDOT11_SSID
     return call(WLIPC_SCAN, 0, &s, sizeof s, 0, 0, 0);
 }
 
-WLANAPI DWORD WINAPI WlanGetAvailableNetworkList(HANDLE handle, const GUID *guid, DWORD flags, PVOID reserved,
+DLLAPI DWORD WINAPI WlanGetAvailableNetworkList(HANDLE handle, const GUID *guid, DWORD flags, PVOID reserved,
                                                  PWLAN_AVAILABLE_NETWORK_LIST *list)
 {
     WLAN_AVAILABLE_NETWORK_LIST *l;
@@ -343,7 +343,7 @@ WLANAPI DWORD WINAPI WlanGetAvailableNetworkList(HANDLE handle, const GUID *guid
 }
 
 /* ------------------------------------------------------------------ profiles */
-WLANAPI DWORD WINAPI WlanGetProfileList(HANDLE handle, const GUID *guid, PVOID reserved, PWLAN_PROFILE_INFO_LIST *list)
+DLLAPI DWORD WINAPI WlanGetProfileList(HANDLE handle, const GUID *guid, PVOID reserved, PWLAN_PROFILE_INFO_LIST *list)
 {
     WLAN_PROFILE_INFO_LIST *l;
     uint8_t *p = 0;
@@ -366,7 +366,7 @@ WLANAPI DWORD WINAPI WlanGetProfileList(HANDLE handle, const GUID *guid, PVOID r
     return ERROR_SUCCESS;
 }
 
-WLANAPI DWORD WINAPI WlanSetProfile(HANDLE handle, const GUID *guid, DWORD flags, LPCWSTR xml, LPCWSTR security,
+DLLAPI DWORD WINAPI WlanSetProfile(HANDLE handle, const GUID *guid, DWORD flags, LPCWSTR xml, LPCWSTR security,
                                     BOOL overwrite, PVOID reserved, DWORD *reason)
 {
     char *utf8;
@@ -405,7 +405,7 @@ static DWORD name_request(uint32_t op, uint32_t arg, HANDLE handle, const GUID *
     return call(op, arg, utf8, (uint32_t)n, rsp, len, 0);
 }
 
-WLANAPI DWORD WINAPI WlanGetProfile(HANDLE handle, const GUID *guid, LPCWSTR name, PVOID reserved, LPWSTR *xml,
+DLLAPI DWORD WINAPI WlanGetProfile(HANDLE handle, const GUID *guid, LPCWSTR name, PVOID reserved, LPWSTR *xml,
                                     DWORD *flags, PDWORD access)
 {
     uint8_t *p = 0;
@@ -425,20 +425,20 @@ WLANAPI DWORD WINAPI WlanGetProfile(HANDLE handle, const GUID *guid, LPCWSTR nam
     return ERROR_SUCCESS;
 }
 
-WLANAPI DWORD WINAPI WlanDeleteProfile(HANDLE handle, const GUID *guid, LPCWSTR name, PVOID reserved)
+DLLAPI DWORD WINAPI WlanDeleteProfile(HANDLE handle, const GUID *guid, LPCWSTR name, PVOID reserved)
 {
     if (reserved) return ERROR_INVALID_PARAMETER;
     return name_request(WLIPC_PROFILE_DELETE, 0, handle, guid, name, 0, 0);
 }
 
-WLANAPI DWORD WINAPI WlanSetProfilePosition(HANDLE handle, const GUID *guid, LPCWSTR name, DWORD position, PVOID reserved)
+DLLAPI DWORD WINAPI WlanSetProfilePosition(HANDLE handle, const GUID *guid, LPCWSTR name, DWORD position, PVOID reserved)
 {
     if (reserved) return ERROR_INVALID_PARAMETER;
     return name_request(WLIPC_PROFILE_POSITION, position, handle, guid, name, 0, 0);
 }
 
 /* ------------------------------------------------------------------ connections */
-WLANAPI DWORD WINAPI WlanConnect(HANDLE handle, const GUID *guid, const PWLAN_CONNECTION_PARAMETERS params, PVOID reserved)
+DLLAPI DWORD WINAPI WlanConnect(HANDLE handle, const GUID *guid, const PWLAN_CONNECTION_PARAMETERS params, PVOID reserved)
 {
     wlipc_connect c;
     uint8_t *request;
@@ -481,7 +481,7 @@ WLANAPI DWORD WINAPI WlanConnect(HANDLE handle, const GUID *guid, const PWLAN_CO
     return r;
 }
 
-WLANAPI DWORD WINAPI WlanDisconnect(HANDLE handle, const GUID *guid, PVOID reserved)
+DLLAPI DWORD WINAPI WlanDisconnect(HANDLE handle, const GUID *guid, PVOID reserved)
 {
     const DWORD r = check_interface(handle, guid);
     if (r) return r;
@@ -501,7 +501,7 @@ static DWORD connection_request(wlipc_connection *out)
     return r;
 }
 
-WLANAPI DWORD WINAPI WlanQueryInterface(HANDLE handle, const GUID *guid, WLAN_INTF_OPCODE op, PVOID reserved, PDWORD size,
+DLLAPI DWORD WINAPI WlanQueryInterface(HANDLE handle, const GUID *guid, WLAN_INTF_OPCODE op, PVOID reserved, PDWORD size,
                                         PVOID *data, PWLAN_OPCODE_VALUE_TYPE type)
 {
     wlipc_connection c;
@@ -589,7 +589,7 @@ WLANAPI DWORD WINAPI WlanQueryInterface(HANDLE handle, const GUID *guid, WLAN_IN
     return ERROR_SUCCESS;
 }
 
-WLANAPI DWORD WINAPI WlanSetInterface(HANDLE handle, const GUID *guid, WLAN_INTF_OPCODE op, DWORD size, const PVOID data,
+DLLAPI DWORD WINAPI WlanSetInterface(HANDLE handle, const GUID *guid, WLAN_INTF_OPCODE op, DWORD size, const PVOID data,
                                       PVOID reserved)
 {
     const DWORD r = check_interface(handle, guid);
@@ -670,7 +670,7 @@ static DWORD WINAPI listen_thread(LPVOID arg)
     return 0;
 }
 
-WLANAPI DWORD WINAPI WlanRegisterNotification(HANDLE handle, DWORD source, BOOL ignore_duplicate,
+DLLAPI DWORD WINAPI WlanRegisterNotification(HANDLE handle, DWORD source, BOOL ignore_duplicate,
                                               WLAN_NOTIFICATION_CALLBACK callback, PVOID context, PVOID reserved,
                                               PDWORD previous)
 {
@@ -712,7 +712,7 @@ WLANAPI DWORD WINAPI WlanRegisterNotification(HANDLE handle, DWORD source, BOOL 
 }
 
 /* ------------------------------------------------------------------ reason codes */
-WLANAPI DWORD WINAPI WlanReasonCodeToString(DWORD code, DWORD size, PWCHAR text, PVOID reserved)
+DLLAPI DWORD WINAPI WlanReasonCodeToString(DWORD code, DWORD size, PWCHAR text, PVOID reserved)
 {
     static const struct { DWORD code; const char *text; } table[] = {
         { WL_REASON_SUCCESS, "The operation was successful." },
