@@ -167,6 +167,10 @@ SHZ_EXPORT BOOLEAN NTAPI RtlTryEnterCriticalSection(RTL_CRITICAL_SECTION *cs)
     }
     return FALSE;
 }
+SHZ_EXPORT BOOL NTAPI RtlIsCriticalSectionLockedByThread(RTL_CRITICAL_SECTION *cs)
+{
+    return cs->OwningThread == (HANDLE)(ULONG_PTR)shz_tid() && cs->RecursionCount > 0;
+}
 SHZ_EXPORT NTSTATUS NTAPI RtlEnterCriticalSection(RTL_CRITICAL_SECTION *cs)
 {
     const HANDLE me = (HANDLE)(ULONG_PTR)shz_tid();

@@ -1125,7 +1125,9 @@
    ]
   },
   {"name": "d3dcompiler_47", "comment": "HLSL compiler and reflection (Wine's d3dcompiler over vkd3d-shader, linked in instead of through wined3d)", "makedep": true, "link": ["advapi32"], "static": ["vkd3d_utils", "vkd3d", "musl", "uuid"], "shizuku_sources": ["shizuku/d3dcompiler_crt.c"], "keep": ["dlls/d3dcompiler_43", "libs/vkd3d"]},
-  {"name": "d3dcompiler_43", "makedep": true, "link": ["advapi32"], "static": ["vkd3d_utils", "vkd3d", "musl", "uuid"], "shizuku_sources": ["shizuku/d3dcompiler_crt.c"], "keep": ["libs/vkd3d"]}
+  {"name": "d3dcompiler_43", "makedep": true, "link": ["advapi32"], "static": ["vkd3d_utils", "vkd3d", "musl", "uuid"], "shizuku_sources": ["shizuku/d3dcompiler_crt.c"], "keep": ["libs/vkd3d"]},
+  {"name": "wined3d", "comment": "Direct3D on OpenGL, used by DirectDraw", "makedep": true, "link": ["opengl32", "user32", "gdi32", "advapi32"], "static": ["vkd3d_utils", "vkd3d", "musl", "uuid"], "shizuku_sources": ["shizuku/d3dcompiler_crt.c"], "keep": ["libs/vkd3d"]},
+  {"name": "ddraw", "comment": "DirectDraw and Direct3D 1 to 7", "makedep": true, "link": ["wined3d", "user32", "gdi32", "advapi32"], "static": ["dxguid", "uuid"]}
  ],
  "image_files": [
   {

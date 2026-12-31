@@ -303,6 +303,7 @@
     "RtlWakeAllConditionVariable": 290,
     "RtlWakeConditionVariable": 291,
     "RtlWalkHeap": 292,
+    "RtlIsCriticalSectionLockedByThread": 528,
     "ShzGuardCheckICall": 293,
     "ShzGuardDispatchICall": 294,
     "ShzIpcStatusToDosError": 295,
