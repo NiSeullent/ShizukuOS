@@ -151,7 +151,7 @@ static void bt_detach(void *context, struct xhcih_function *fn)
     k64_bt_adapter_remove();
 }
 
-const struct xhcih_class k64_bt_usb_class = { "bluetooth", bt_claim, bt_attach, bt_data, bt_detach, bt_poll, 0 };
+const struct xhcih_class k64_bt_usb_class = { "bluetooth", bt_claim, bt_attach, bt_data, bt_detach, bt_poll, 0, 0 };
 #else  /* Supervisor profile: no USB host */
-const struct xhcih_class k64_bt_usb_class = { "bluetooth", 0, 0, 0, 0, 0, 0 };
+const struct xhcih_class k64_bt_usb_class = { "bluetooth", 0, 0, 0, 0, 0, 0, 0 };
 #endif

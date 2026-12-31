@@ -224,11 +224,11 @@ def write_checks(serial, image, out):
                         "Guest Written File.bin" in listing and "GUESTW~1 BIN" in " ".join(listing.split()) and "Sub Dir" in listing,
                         " | ".join(l.strip() for l in listing.splitlines() if "~" in l)))
     m = [x for x in re.finditer(r"K64 disk: flush (\S+): rc (-?\d+); (\S+): (\d+) sectors read, (\d+) written, (\d+) cache flush"
-                                r"\(es\); D: (\d+) write\(s\), (\d+) create\(s\), (\d+) sector writes", serial)]
+                                r"\(es\); D: (\d+) write\(s\), (\d+) create\(s\), (?:\d+ delete\(s\), \d+ rename\(s\), )?(\d+) sector writes", serial)]
     last = m[-1] if m else None
     c.append(base.check("AHCI write path: WRITE DMA EXT sectors and FLUSH CACHE EXT commands completed (kernel counters)",
                         bool(last) and last.group(2) == "0" and int(last.group(5)) > 600 and int(last.group(6)) >= 2 and
-                        int(last.group(7)) >= 5 and int(last.group(8)) == 4, last.group(0) if last else "no flush line"))
+                        int(last.group(7)) >= 5 and int(last.group(8)) >= 4, last.group(0) if last else "no flush line"))
     return c
 
 

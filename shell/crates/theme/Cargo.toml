@@ -1,0 +1,9 @@
+[package]
+name = "shz-theme"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only"
+description = "ShizukuOS desktop themes: built-in looks, the .shztheme file format and the structure the window manager keeps"
+publish = false
+
+[dependencies]
