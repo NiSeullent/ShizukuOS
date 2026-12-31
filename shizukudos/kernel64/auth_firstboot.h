@@ -95,7 +95,9 @@ int32_t shz_auth_logon_prepare(process_t *p,void *origin_context) {
     shz_subject s={0};binding *b;int32_t st=0;unsigned i;uint64_t f;uint8_t digest[32];
     const fsnode_t *origin=origin_context;init();
     if(!p||!p->used||!p->saw_generation||!firstboot_origin_digest(origin,digest))return STATUS_ACCESS_DENIED;
-    for(i=1;i<=64;i++){process_t *other=process_slot(i);if(other&&other!=p&&other->used&&(!other->terminated||other->threads_alive))return STATUS_ACCESS_DENIED;}
+    /* After a sign-out, the kernel's own services (no account) keep running; nothing of any account may. */
+    for(i=1;i<=64;i++){process_t *other=process_slot(i);if(other&&other!=p&&other->used&&(!other->terminated||other->threads_alive)&&
+        !(ended_sessions&&!subject(other).uid&&!subject(other).flags))return STATUS_ACCESS_DENIED;}
     mutex_lock(&authority_lock);
     if(!store_attached||sealed)st=STATUS_ACCESS_DENIED;
     else if(!authority.count) {
