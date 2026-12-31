@@ -110,6 +110,9 @@
 #define SYSCALL_LIST_AUDIO(X) \
     X(NtShzSound, 0xda)
 
+/* Bluetooth 0x110 (kernel64/bthci.c, ABI abi/shz_bt.h): accepted only from the BTHSVC.EXE the kernel started */
+#define SYSCALL_LIST_BT(X) \
+    X(NtShzBluetooth, 0x110)
 /* Cameras (kernel64/camera.c, ABI abi/shz_camera.h): one multiplexed call */
 #define SYSCALL_LIST_CAMERA(X) \
     X(NtShzCamera, 0x120)
@@ -164,6 +167,7 @@ enum {
     SYSCALL_LIST_NTDRV(X)
     SYSCALL_LIST_IPC_MISC(X)
     SYSCALL_LIST_IPC(X)
+    SYSCALL_LIST_BT(X)
 #undef X
     SYS_MAX = 0x150                 /* every number below goes to sys_extended(); sysext.c rejects unrouted ranges */
 };

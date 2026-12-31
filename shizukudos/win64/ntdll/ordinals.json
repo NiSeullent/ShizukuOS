@@ -526,7 +526,9 @@
     "ZwShzPortReceive": 523,
     "NtShzPortReply": 524,
     "ZwShzPortReply": 525,
-    "NtShzCamera": 526,
-    "ZwShzCamera": 527
+    "NtShzBluetooth": 526,
+    "ZwShzBluetooth": 527,
+    "NtShzCamera": 528,
+    "ZwShzCamera": 529
   }
 }

@@ -26,6 +26,7 @@ void __attribute__((weak)) ipc_process_terminating(process_t *p) { (void)p; }   
 void __attribute__((weak)) sched_user_report(void) {}                              /* sched.c */
 void __attribute__((weak)) ipc_process_teardown(process_t *p) { (void)p; }         /* IRPs, views, job accounting */
 void __attribute__((weak)) audio_process_teardown(process_t *p) { (void)p; }        /* stops an owned audio stream (audio.c) */
+void __attribute__((weak)) bt_process_teardown(process_t *p) { (void)p; }           /* releases the radio's input devices (bthci.c) */
 void __attribute__((weak)) midi_process_teardown(process_t *p) { (void)p; }         /* closes its MIDI ports (midi.c) */
 void __attribute__((weak)) camera_process_teardown(process_t *p) { (void)p; }       /* stops its camera (camera.c) */
 void __attribute__((weak)) pad_process_teardown(process_t *p) { (void)p; }          /* stops its rumble (pad.c) */
@@ -295,6 +296,7 @@ void process_teardown(process_t *p)
     irq_restore(f);
     ipc_process_teardown(p);
     audio_process_teardown(p);                  /* DMA stopped before the owner slot or address space is reused */
+    bt_process_teardown(p);
     midi_process_teardown(p);
     camera_process_teardown(p);
     pad_process_teardown(p);
