@@ -40,8 +40,15 @@ DLLAPI BOOL WINAPI WinHttpCrackUrl(LPCWSTR url, DWORD len, DWORD flags, LPURL_CO
     at = 0;
     for (hend = host; hend < path; ++hend) if (*hend == '@') at = hend;
     if (at) host = at + 1;
-    for (hend = path; hend > host && *(hend - 1) != ':'; --hend) ;
-    if (hend > host && *host != '[' && *(hend - 1) == ':') { INTERNET_PORT port = 0; const WCHAR *d = hend; for (; d < path; ++d) { if (*d < '0' || *d > '9') { SetLastError(ERROR_WINHTTP_INVALID_URL); return FALSE; } port = (INTERNET_PORT)(port * 10 + (*d - '0')); } uc->nPort = port; hend = hend - 1; }
+    if (*host == '[') {                        /* an IPv6 literal: the port follows the closing bracket */
+        const WCHAR *close = host;
+        while (close < path && *close != ']') ++close;
+        if (close == path || (close + 1 < path && close[1] != ':')) { SetLastError(ERROR_WINHTTP_INVALID_URL); return FALSE; }
+        hend = close + 1 < path ? close + 2 : host;
+    } else {
+        for (hend = path; hend > host && *(hend - 1) != ':'; --hend) ;
+    }
+    if (hend > host && *(hend - 1) == ':') { INTERNET_PORT port = 0; const WCHAR *d = hend; for (; d < path; ++d) { if (*d < '0' || *d > '9') { SetLastError(ERROR_WINHTTP_INVALID_URL); return FALSE; } port = (INTERNET_PORT)(port * 10 + (*d - '0')); } uc->nPort = port; hend = hend - 1; }
     else { hend = path; uc->nPort = scheme == INTERNET_SCHEME_HTTPS ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT; }
     if (hend == host) { SetLastError(ERROR_WINHTTP_INVALID_URL); return FALSE; }
     uc->nScheme = scheme;

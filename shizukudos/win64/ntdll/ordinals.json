@@ -528,13 +528,17 @@
     "ZwShzPortReply": 525,
     "NtShzBluetooth": 526,
     "ZwShzBluetooth": 527,
-    "NtShzGpuFence": 528,
-    "ZwShzGpuFence": 529,
-    "NtShzGpuResourceCreate2": 530,
-    "ZwShzGpuResourceCreate2": 531,
-    "NtShzGpuSubmit2": 532,
-    "ZwShzGpuSubmit2": 533,
-    "NtShzGpuTransfer2": 534,
-    "ZwShzGpuTransfer2": 535
+    "NtShzWlan": 528,
+    "ZwShzWlan": 529,
+    "NtSetSystemTime": 530,
+    "ZwSetSystemTime": 531,
+    "NtShzGpuFence": 532,
+    "ZwShzGpuFence": 533,
+    "NtShzGpuResourceCreate2": 534,
+    "ZwShzGpuResourceCreate2": 535,
+    "NtShzGpuSubmit2": 536,
+    "ZwShzGpuSubmit2": 537,
+    "NtShzGpuTransfer2": 538,
+    "ZwShzGpuTransfer2": 539
   }
 }

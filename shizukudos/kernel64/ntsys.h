@@ -18,7 +18,7 @@
     X(NtWaitForSingleObject, 0x0c) X(NtWaitForMultipleObjects, 0x0d) X(NtCreateEvent, 0x0e) \
     X(NtSetEvent, 0x0f) X(NtResetEvent, 0x10) X(NtCreateMutant, 0x11) X(NtReleaseMutant, 0x12) \
     X(NtCreateSemaphore, 0x13) X(NtReleaseSemaphore, 0x14) X(NtDelayExecution, 0x15) \
-    X(NtQuerySystemTime, 0x16) X(NtQueryPerformanceCounter, 0x17) X(NtYieldExecution, 0x18) \
+    X(NtQuerySystemTime, 0x16) X(NtSetSystemTime, 0x1b) X(NtQueryPerformanceCounter, 0x17) X(NtYieldExecution, 0x18) \
     X(NtQueryInformationProcess, 0x19) X(NtQueryInformationThread, 0x1a) X(NtContinue, 0x1c) \
     X(NtRaiseException, 0x1d) X(NtDuplicateObject, 0x20) X(NtQueryInformationFile, 0x21) \
     X(NtSetInformationFile, 0x22) X(NtOpenFile, 0x23) X(NtQueryDirectoryFile, 0x24) \
@@ -59,10 +59,11 @@
 
 #define SYSCALL_LIST_K32(X) \
     X(NtQueryVolumeInformationFile, 0x90) X(NtLockFile, 0x91) X(NtUnlockFile, 0x92) X(NtShzQueryK32, 0x93) X(NtShzSetK32, 0x94) \
+    X(NtShzWlan, 0x95) /* Wi-Fi control, kernel64/wlan_core.c; abi/shz_wlan.h */ \
     X(NtShzToken, 0x9d) X(NtShzSecurityObject, 0x9e) X(NtShutdownSystem, 0x9f)
 /* 0x9d-0x9e (kernel64/sysk32_sec.c): access tokens and stored security descriptors for advapi32, multiplexed by an
  * operation code in the first argument (ntdll exposes NtOpenProcessToken[Ex], NtOpenThreadToken[Ex], NtDuplicateToken).
- * 0x95-0x9c are free. 0x9f: NtShutdownSystem (SHUTDOWN_ACTION: 0 no restart, 1 restart, 2 power off). */
+ * 0x95 (NtShzWlan) is served by kernel64/wlan_core.c. 0x96-0x9c are free. 0x9f: NtShutdownSystem (SHUTDOWN_ACTION: 0 no restart, 1 restart, 2 power off). */
 #define SHZ_TOK_OPEN_PROCESS 1  /* (op, process, ACCESS_MASK, PHANDLE) */
 #define SHZ_TOK_OPEN_THREAD 2   /* (op, thread, ACCESS_MASK, PHANDLE): STATUS_NO_TOKEN when the thread does not impersonate */
 #define SHZ_TOK_QUERY 3         /* (op, token, shz_token_info *, length) */

@@ -144,7 +144,7 @@ static void legacy_tests(void)
     const unsigned char ip[4] = {127,0,0,1}, unknown[4] = {192,0,2,255};
     DWORD length;
     int udp[] = {17,0}, empty[] = {253,0}, repeated[] = {6,17,6,0};
-    WSAPROTOCOL_INFOA info[2];
+    WSAPROTOCOL_INFOA info[4];
     char path[MAX_PATH], saved[MAX_PATH+8];
     unsigned i;
     pthread_t legacy_thread;
@@ -200,15 +200,17 @@ static void legacy_tests(void)
     fail_read=1;CHECK(!getprotobynumber(6) && GetLastError()==WSANO_RECOVERY);CHECK(!gethostbyaddr((const char *)ip,4,AF_INET) && GetLastError()==WSANO_RECOVERY);fail_read=0;
     CHECK(atomic_load(&file_live)==0);
     CHECK(WSAEnumProtocolsA(NULL,NULL,NULL)==SOCKET_ERROR && GetLastError()==WSAEFAULT);
-    length=0;CHECK(WSAEnumProtocolsA(NULL,NULL,&length)==SOCKET_ERROR && GetLastError()==WSAENOBUFS && length==2*sizeof(WSAPROTOCOL_INFOA));
+    length=0;CHECK(WSAEnumProtocolsA(NULL,NULL,&length)==SOCKET_ERROR && GetLastError()==WSAENOBUFS && length==4*sizeof(WSAPROTOCOL_INFOA));
     memset(info,0xa5,sizeof info);length=sizeof info-1;
     CHECK(WSAEnumProtocolsA(NULL,info,&length)==SOCKET_ERROR && length==sizeof info);
     for (i=0;i<sizeof info;++i) CHECK(((unsigned char *)info)[i]==0xa5);
-    length=sizeof info;CHECK(WSAEnumProtocolsA(repeated,info,&length)==2 && length==sizeof info);
+    length=sizeof info;CHECK(WSAEnumProtocolsA(repeated,info,&length)==4 && length==sizeof info);
     CHECK(info[0].iProtocol==6 && info[0].iSocketType==SOCK_STREAM && info[1].iProtocol==17 && info[1].iSocketType==SOCK_DGRAM);
     CHECK(info[0].dwCatalogEntryId==1001 && info[1].dwCatalogEntryId==1002 && !memcmp(&info[0].ProviderId,&g_provider,sizeof g_provider));
     CHECK(!strcmp(info[0].szProtocol,"Shizuku Tcpip [TCP/IP]") && !strcmp(info[1].szProtocol,"Shizuku Tcpip [UDP/IP]"));
-    length=sizeof info;CHECK(WSAEnumProtocolsA(udp,info,&length)==1 && length==sizeof info[0] && info[0].iProtocol==17);
+    CHECK(info[2].iAddressFamily==AF_INET6 && info[2].dwCatalogEntryId==1003 && info[2].iMaxSockAddr==sizeof(struct sockaddr_in6) &&
+          info[3].dwCatalogEntryId==1004 && info[3].dwMessageSize==65527 && !strcmp(info[3].szProtocol,"Shizuku Tcpip [UDP/IPv6]"));
+    length=sizeof info;CHECK(WSAEnumProtocolsA(udp,info,&length)==2 && length==2*sizeof info[0] && info[0].iProtocol==17 && info[1].iProtocol==17);
     length=1;CHECK(WSAEnumProtocolsA(empty,NULL,&length)==0 && length==0);
     reset_storage();
     for (i=0;i<3;++i) {

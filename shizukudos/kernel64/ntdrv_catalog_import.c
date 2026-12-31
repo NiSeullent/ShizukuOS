@@ -219,6 +219,9 @@ uint32_t shz_catalog_builtin_driver(const shz_cat_match_t *m)
         if (nic_e1000_family_of(m->vendor, m->device_lo)) return SHZ_BRINGUP_DRV_NET_E1000;     /* nic_e1000.c */
         if (nic_is_rtl8168(m->vendor, m->device_lo)) return SHZ_BRINGUP_DRV_NET_RTL8168;        /* nic_rtl8168.c */
         if (nic_is_virtio_net(m->vendor, m->device_lo)) return SHZ_BRINGUP_DRV_NET_VIRTIO;      /* nic_virtio.c */
+        if (nic_igc_family_of(m->vendor, m->device_lo)) return SHZ_BRINGUP_DRV_NET_IGC;         /* nic_igc.c */
+        if (nic_is_rtl8125(m->vendor, m->device_lo)) return SHZ_BRINGUP_DRV_NET_RTL8125;        /* nic_rtl8125.c */
+        if (nic_is_iwx(m->vendor, m->device_lo)) return SHZ_BRINGUP_DRV_NET_IWX;                /* nic_iwx.c */
         return SHZ_BRINGUP_DRV_NONE;
     }
     if (m->type != SHZ_CAT_MATCH_CLASS) return SHZ_BRINGUP_DRV_NONE;

@@ -37,18 +37,21 @@ static void test_catalog(void)
     int n;
     GUID bogus = { 1, 2, 3, { 4, 5, 6, 7, 8, 9, 10, 11 } };
     n = WSAEnumProtocolsW(0, 0, &len);
-    CHECK(n == SOCKET_ERROR && WSAGetLastError() == WSAENOBUFS && len == 2 * sizeof p[0], "WSAEnumProtocolsW sizes two entries (TCP and UDP over IPv4)");
+    CHECK(n == SOCKET_ERROR && WSAGetLastError() == WSAENOBUFS && len == 4 * sizeof p[0], "WSAEnumProtocolsW sizes four entries (TCP and UDP over IPv4 and IPv6)");
     n = WSAEnumProtocolsW(0, p, &len);
-    CHECK(n == 2, "WSAEnumProtocolsW returns 2 protocols");
-    CHECK(n == 2 && p[0].iAddressFamily == AF_INET && p[0].iSocketType == SOCK_STREAM && p[0].iProtocol == IPPROTO_TCP &&
+    CHECK(n == 4, "WSAEnumProtocolsW returns 4 protocols");
+    CHECK(n == 4 && p[0].iAddressFamily == AF_INET && p[0].iSocketType == SOCK_STREAM && p[0].iProtocol == IPPROTO_TCP &&
           (p[0].dwServiceFlags1 & XP1_GUARANTEED_DELIVERY) && (p[0].dwServiceFlags1 & XP1_GUARANTEED_ORDER) && p[0].ProtocolChain.ChainLen == BASE_PROTOCOL &&
           p[0].iMaxSockAddr == sizeof(struct sockaddr_in), "entry 1: a reliable, ordered TCP base protocol");
-    CHECK(n == 2 && p[1].iSocketType == SOCK_DGRAM && p[1].iProtocol == IPPROTO_UDP && (p[1].dwServiceFlags1 & XP1_CONNECTIONLESS) &&
+    CHECK(n == 4 && p[1].iSocketType == SOCK_DGRAM && p[1].iProtocol == IPPROTO_UDP && (p[1].dwServiceFlags1 & XP1_CONNECTIONLESS) &&
           (p[1].dwServiceFlags1 & XP1_MESSAGE_ORIENTED) && p[1].dwMessageSize == 65507, "entry 2: connectionless, message-oriented UDP (65507-byte datagrams)");
+    CHECK(n == 4 && p[2].iAddressFamily == AF_INET6 && p[2].iProtocol == IPPROTO_TCP && p[3].iAddressFamily == AF_INET6 &&
+          p[3].iProtocol == IPPROTO_UDP && p[2].iMaxSockAddr == sizeof(struct sockaddr_in6) && p[3].dwMessageSize == 65527 &&
+          p[2].dwCatalogEntryId != p[0].dwCatalogEntryId, "entries 3 and 4: the same over IPv6");
     len = sizeof p;
-    CHECK(WSAEnumProtocolsW(filt, p, &len) == 1 && p[0].iProtocol == IPPROTO_UDP, "the protocol filter selects UDP only");
+    CHECK(WSAEnumProtocolsW(filt, p, &len) == 2 && p[0].iProtocol == IPPROTO_UDP && p[1].iProtocol == IPPROTO_UDP, "the protocol filter selects UDP only");
     len = sizeof p;
-    CHECK(WSCEnumProtocols(0, p, &len, &err) == 2, "WSCEnumProtocols");
+    CHECK(WSCEnumProtocols(0, p, &len, &err) == 4, "WSCEnumProtocols");
     CHECK(WSCGetProviderPath(&p[0].ProviderId, 0, &plen, &err) == SOCKET_ERROR && err == WSAEFAULT && plen > 0, "WSCGetProviderPath sizes the path");
     CHECK(WSCGetProviderPath(&p[0].ProviderId, path, &plen, &err) == 0 && wtail(path, "\\ws2_32.dll"), "the provider is implemented by ws2_32.dll");
     CHECK(WSCGetProviderPath(&bogus, path, &plen, &err) == SOCKET_ERROR && err == WSAEINVAL, "an unknown provider id is WSAEINVAL");
@@ -122,8 +125,10 @@ static void test_getaddrinfoex(void)
     CHECK(res && res->ai_provider != 0, "the answer names its namespace provider");
     FreeAddrInfoExW(res);
     res = 0;
-    CHECK(GetAddrInfoExW(W("localhost"), 0, NS_DNS, 0, 0, &res, 0, 0, 0, 0) == 0 && res && ((struct sockaddr_in *)res->ai_addr)->sin_addr.s_addr == LO,
-          "GetAddrInfoExW(localhost) in the DNS namespace");
+    CHECK(GetAddrInfoExW(W("localhost"), 0, NS_DNS, 0, 0, &res, 0, 0, 0, 0) == 0 && res && res->ai_family == AF_INET6 && res->ai_next &&
+          res->ai_next->ai_next && res->ai_next->ai_next->ai_family == AF_INET &&      /* ::1 (TCP, UDP), then 127.0.0.1 */
+          ((struct sockaddr_in *)res->ai_next->ai_next->ai_addr)->sin_addr.s_addr == LO,
+          "GetAddrInfoExW(localhost) in the DNS namespace: ::1 first, then 127.0.0.1");
     FreeAddrInfoExW(res);
     res = 0;
     CHECK(GetAddrInfoExW(W("localhost"), 0, NS_NLA, 0, 0, &res, 0, 0, 0, 0) == WSAEINVAL, "a namespace without a provider is WSAEINVAL");
