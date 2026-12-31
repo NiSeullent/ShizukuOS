@@ -213,7 +213,7 @@ static struct shz_lpss_i2c bus;
 static struct shz_i2ctp pad;
 static struct target dev,other;
 static struct seen out;
-static const struct shz_i2ctp_sink sink={&out,on_event};
+static const struct shz_i2ctp_sink sink={&out,on_event,0};
 
 static int start(struct target *a,struct target *b) {
     struct shz_lpss_ops o;
@@ -355,7 +355,57 @@ static void replaying_bus(void) {
     C(out.events==SHZ_I2CTP_REPLAY_LIMIT+1);n=out.events;
     dev.replay[4]=9;C(shz_i2ctp_poll(&pad)==SHZ_DRIVER_OK && out.events==n+1 && out.dx==9);
 }
+struct touched {unsigned events;uint16_t x,y;uint8_t down;};
+static struct touched finger;
+static void on_screen(void *context,uint16_t x,uint16_t y,uint8_t down) {
+    (void)context;++finger.events;finger.x=x;finger.y=y;finger.down=down;
+}
+static const struct shz_i2ctp_sink both={&out,on_event,on_screen};
+/* A device the firmware declares: only its address is used. */
+static int declared(struct target *a,struct target *b,const struct shz_i2ctp_sink *s,uint16_t address) {
+    struct shz_lpss_ops o;
+    model_init(&m,a,b);o=ops_for(&m);
+    memset(&pad,0,sizeof(pad));memset(&out,0,sizeof(out));memset(&bus,0,sizeof(bus));memset(&finger,0,sizeof(finger));
+    C(shz_lpss_i2c_open(&bus,&o)==SHZ_DRIVER_OK);
+    return shz_i2ctp_open_declared(&pad,&bus,s,address);
+}
+static void queue_touch(struct target *t,unsigned down,unsigned x,unsigned y) {
+    uint8_t *p=t->queue[t->queued++];
+    assert(t->queued<=8);
+    put16(p,8);p[2]=1;p[3]=(uint8_t)down;put16(p+4,x);put16(p+6,y);
+}
+static void firmware_declared(void) {
+    static const uint16_t registers[]={0x0001,0x0020,0x0000};
+    unsigned i;
+    for(i=0;i<3;i++) {
+        hid_init(&dev,0x0a,registers[i],no_mouse,sizeof(no_mouse));
+        C(declared(&dev,0,&both,0x0a)==SHZ_DRIVER_OK && pad.open && pad.screen);
+        queue_touch(&dev,1,0x0fff,0);
+        C(shz_i2ctp_poll(&pad)==SHZ_DRIVER_OK && finger.events==1 && finger.down==1 && finger.x==0xffff && !finger.y);
+        queue_touch(&dev,0,0x0fff,0);
+        C(shz_i2ctp_poll(&pad)==SHZ_DRIVER_OK && finger.events==2 && !finger.down);
+        C(shz_i2ctp_poll(&pad)==SHZ_NO_EVENT && finger.events==2 && !out.events && !dev.bad_writes);
+        shz_i2ctp_close(&pad);C(!pad.open && finger.events==2);
+    }
+    /* closing while the finger is down lifts it */
+    hid_init(&dev,0x0a,0x0001,no_mouse,sizeof(no_mouse));
+    C(declared(&dev,0,&both,0x0a)==SHZ_DRIVER_OK);
+    queue_touch(&dev,1,100,100);C(shz_i2ctp_poll(&pad)==SHZ_DRIVER_OK && finger.down);
+    shz_i2ctp_close(&pad);C(finger.events==2 && !finger.down);
+    /* a touchpad at a declared address is the same mouse as before */
+    hid_init(&dev,0x2c,0x0020,ptp,sizeof(ptp));
+    C(declared(&dev,0,&both,0x2c)==SHZ_DRIVER_OK && !pad.screen);
+    queue_mouse(&dev,1,3,4,0);C(shz_i2ctp_poll(&pad)==SHZ_DRIVER_OK && out.dx==3 && out.dy==4 && !finger.events);
+    /* no screen wanted */
+    hid_init(&dev,0x0a,0x0001,no_mouse,sizeof(no_mouse));
+    C(declared(&dev,0,&sink,0x0a)==SHZ_UNSUPPORTED && !pad.open);
+    /* nothing there: a chip at another address is never written */
+    memset(&other,0,sizeof(other));other.kind=OTHER_CHIP;other.address=0x1a;
+    C(declared(&other,0,&both,0x0a)==SHZ_NOT_FOUND && !other.writes);
+    C(declared(&other,0,&both,0x05)==SHZ_INVALID && declared(&other,0,&both,0x78)==SHZ_INVALID);
+}
 int main(void) {
+    firmware_declared();
     controller_identity();success();absent_and_foreign();malformed();nak();timeout();replaying_bus();
     printf("LPSS I2C / HID-over-I2C touchpad host model: %u assertions PASS\n",checks);return 0;
 }

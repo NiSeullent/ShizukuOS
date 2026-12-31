@@ -199,7 +199,7 @@ fn quote(arg: &str) -> String {
     format!("\"{arg}{}\"", "\\".repeat(trailing))
 }
 
-pub(super) fn start(program: &Path, arguments: &str, folder: Option<&Path>) -> std::io::Result<()> {
+fn start(program: &Path, arguments: &str, folder: Option<&Path>) -> std::io::Result<()> {
     let application = wide(&program.to_string_lossy());
     let mut line = wide(&format!("{} {arguments}", quote(&program.to_string_lossy())));
     let folder = folder.map(|f| wide(&f.to_string_lossy()));
@@ -227,6 +227,11 @@ pub(super) fn start(program: &Path, arguments: &str, folder: Option<&Path>) -> s
         CloseHandle(info.hProcess);
     }
     Ok(())
+}
+
+/// Starts `program` with `arguments`.
+pub fn run(program: &str, arguments: &str) -> bool {
+    start(Path::new(program), arguments, None).is_ok()
 }
 
 /// The program of the image that opens this kind of file, and what goes

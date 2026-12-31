@@ -532,7 +532,17 @@
     "ZwShzWlan": 529,
     "NtSetSystemTime": 530,
     "ZwSetSystemTime": 531,
-    "NtShzFirewall": 532,
-    "ZwShzFirewall": 533
+    "NtShzGpuFence": 532,
+    "ZwShzGpuFence": 533,
+    "NtShzGpuResourceCreate2": 534,
+    "ZwShzGpuResourceCreate2": 535,
+    "NtShzGpuSubmit2": 536,
+    "ZwShzGpuSubmit2": 537,
+    "NtShzGpuTransfer2": 538,
+    "ZwShzGpuTransfer2": 539,
+    "NtShzCamera": 540,
+    "ZwShzCamera": 541,
+    "NtShzFirewall": 542,
+    "ZwShzFirewall": 543
   }
 }

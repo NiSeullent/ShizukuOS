@@ -31,6 +31,7 @@
 #define SHZ_GPU_FEAT_EDID 0x04u             /* EDID of scanout 0 available through ShzGpuGetEdid */
 #define SHZ_GPU_FEAT_VIRGL 0x08u            /* VIRTIO_GPU_F_VIRGL negotiated: 3D contexts, SUBMIT_3D, capsets */
 #define SHZ_GPU_FEAT_IRQ 0x10u              /* command completion is signalled by interrupt (otherwise polled) */
+#define SHZ_GPU_FEAT_V2 0x20u               /* ABI v2: Resource2, Transfer2, asynchronous Submit2 and fences (with VIRGL) */
 
 /* Counters since boot. `presents` counts every rectangle the compositor pushed to the display (both backends); the
  * others are virtio-gpu commands. A small invalidation must cost one small transfer, never a full frame. */
@@ -96,10 +97,62 @@ typedef struct {
     uint64_t data_len;
 } shz_gpu_xfer_t;
 
-#define SHZ_GPU_MAX_CONTEXTS 8u
-#define SHZ_GPU_MAX_RESOURCES 32u
-#define SHZ_GPU_MAX_SUBMIT (256u << 10)     /* bytes per NtShzGpuSubmit */
-#define SHZ_GPU_MAX_BACKING (16u << 20)     /* bytes per 3D resource */
+#define SHZ_GPU_MAX_CONTEXTS 32u            /* system-wide */
+#define SHZ_GPU_MAX_RESOURCES 1024u         /* system-wide */
+#define SHZ_GPU_MAX_SUBMIT (256u << 10)     /* bytes per NtShzGpuSubmit / Submit2 */
+#define SHZ_GPU_MAX_BACKING (16u << 20)     /* bytes per 3D resource (ResourceCreate) */
+#define SHZ_GPU_MAX_BACKING2 (64u << 20)    /* bytes per 3D resource (ResourceCreate2) */
+#define SHZ_GPU_MAX_PROCESS_BYTES (256u << 20)  /* guest backing of all resources of one process */
+
+/* ---- ABI v2 (SHZ_GPU_FEAT_V2). Every structure starts with its size; the kernel refuses other sizes with
+ * STATUS_INFO_LENGTH_MISMATCH.
+ *
+ * After the host GPU stops answering, the kernel resets the device and keeps the desktop running. Contexts and
+ * resources created before that are lost: every call naming them returns STATUS_DEVICE_REMOVED (0xC00002B6), and the
+ * program creates new ones (OpenGL "context lost", D3D DXGI_ERROR_DEVICE_REMOVED). */
+
+/* NtShzGpuResourceCreate2: any virgl resource. The host validates target/format/dimensions; `backing_bytes` is the
+ * guest memory Transfer2 moves data through (0 = none: render targets that are never read or written by the CPU). The
+ * resource is visible to every context of the calling process, existing and future, and lives until
+ * NtShzGpuResourceDestroy or process exit (destroying a context does not destroy it). */
+typedef struct {
+    uint32_t size, ctx;
+    uint32_t target, format, bind, width, height, depth, array_size, last_level, nr_samples, flags;
+    uint32_t res;                           /* out: the host resource handle, as encoded in virgl command streams */
+    uint32_t pad;
+    uint64_t backing_bytes;                 /* in: requested; out: allocated (page rounded) */
+} shz_gpu_res2_t;
+
+/* NtShzGpuTransfer2. TO_HOST: data[0..data_len) is copied to backing[offset..], then TRANSFER_TO_HOST_3D reads the box
+ * starting at `offset`. FROM_HOST: TRANSFER_FROM_HOST_3D writes the box starting at `offset`, then backing[offset..]
+ * is copied to data[0..data_len). data_len 0 copies nothing. Ordered after the submissions made before it. */
+typedef struct {
+    uint32_t size, ctx, res, direction, level;
+    uint32_t x, y, z, w, h, d;
+    uint32_t stride, layer_stride, pad;
+    uint64_t offset;
+    uint64_t data, data_len;
+} shz_gpu_xfer2_t;
+
+/* NtShzGpuSubmit2: queues a virgl command stream and returns without waiting for the GPU. `fence` (out) is a number
+ * that grows with every submission of any process; NtShzGpuFence tells when it has been reached. */
+typedef struct {
+    uint32_t size, ctx, flags, pad;
+    uint64_t stream, bytes;
+    uint64_t fence;                         /* out */
+} shz_gpu_submit2_t;
+#define SHZ_GPU_SUBMIT_TEST_HANG 0x80000000u    /* only with `shz.gpu.hangtest` on the kernel command line: treat the
+                                                   device as hung, to exercise the reset path */
+
+/* NtShzGpuFence: `signaled` (out) = the highest fence such that it and all earlier ones are done. With wait=1 the call
+ * returns when `fence` is reached, or STATUS_TIMEOUT (0x102, not an error) after timeout_ms. */
+typedef struct {
+    uint32_t size, wait;
+    uint64_t fence;
+    uint64_t timeout_ms;
+    uint64_t signaled;                      /* out */
+} shz_gpu_fence_t;
+#define SHZ_GPU_WAIT_INFINITE 0xffffffffffffffffull
 
 #ifdef _WIN32
 /* ---- system calls (ntdll stubs generated from SYSCALL_LIST_GPU) */
@@ -114,6 +167,10 @@ int32_t SHZ_GPU_NT NtShzGpuResourceCreate(shz_gpu_res_t *r);
 int32_t SHZ_GPU_NT NtShzGpuResourceDestroy(uint64_t res);
 int32_t SHZ_GPU_NT NtShzGpuSubmit(uint64_t ctx, const void *stream, uint64_t bytes);
 int32_t SHZ_GPU_NT NtShzGpuTransfer(shz_gpu_xfer_t *x);
+int32_t SHZ_GPU_NT NtShzGpuResourceCreate2(shz_gpu_res2_t *r);
+int32_t SHZ_GPU_NT NtShzGpuTransfer2(shz_gpu_xfer2_t *x);
+int32_t SHZ_GPU_NT NtShzGpuSubmit2(shz_gpu_submit2_t *s);
+int32_t SHZ_GPU_NT NtShzGpuFence(shz_gpu_fence_t *f);
 
 /* ---- shzgpu.dll: thin, documented wrappers. Every function returns an NTSTATUS (>= 0 success). */
 #ifdef BUILDING_SHZGPU
@@ -139,5 +196,13 @@ SHZGPU_API int32_t __stdcall ShzGpuDestroyResource(uint32_t res);
 SHZGPU_API int32_t __stdcall ShzGpuSubmit(uint32_t ctx, const uint32_t *stream, uint32_t dwords);
 SHZGPU_API int32_t __stdcall ShzGpuReadback(uint32_t ctx, uint32_t res, uint32_t w, uint32_t h, void *pixels, uint32_t stride);
 SHZGPU_API int32_t __stdcall ShzGpuUpload(uint32_t ctx, uint32_t res, uint32_t x, uint32_t w, const void *data);
+/* ABI v2 (the size field is set by these functions). */
+SHZGPU_API int32_t __stdcall ShzGpuCreateResource2(shz_gpu_res2_t *r);
+SHZGPU_API int32_t __stdcall ShzGpuTransfer2(shz_gpu_xfer2_t *x);
+SHZGPU_API int32_t __stdcall ShzGpuSubmit2(uint32_t ctx, const uint32_t *stream, uint32_t dwords, uint32_t flags,
+                                          uint64_t *fence);
+/* STATUS_SUCCESS when `fence` is reached, STATUS_TIMEOUT (0x102) otherwise. timeout_ms 0 only polls. */
+SHZGPU_API int32_t __stdcall ShzGpuWaitFence(uint64_t fence, uint64_t timeout_ms);
+SHZGPU_API int32_t __stdcall ShzGpuSignaledFence(uint64_t *signaled);
 #endif
 #endif
