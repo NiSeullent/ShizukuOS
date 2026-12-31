@@ -109,6 +109,26 @@ static inline int ml_lrc(const char *d, size_t n, ml_lyric *out, int cap)
     return count;
 }
 
+/* Shuffle: a song not yet played in this round, chosen by r; current counts as played. With every song played, wrap
+ * starts a new round, otherwise -1. played[] has count entries and count > 0, 0 <= current < count. */
+static inline int ml_shuffle_next(unsigned char *played, int count, int current, int wrap, unsigned r)
+{
+    int i, left = 0, k;
+    played[current] = 1;
+    for (i = 0; i < count; ++i) left += !played[i];
+    if (!left) {
+        if (!wrap) return -1;
+        if (count < 2) return current;
+        memset(played, 0, (size_t)count);
+        played[current] = 1;
+        left = count - 1;
+    }
+    k = (int)(r % (unsigned)left);
+    for (i = 0; i < count; ++i)
+        if (!played[i] && !k--) return i;
+    return -1;
+}
+
 /* The line being sung at ms, or -1 before the first. */
 static inline int ml_at(const ml_lyric *l, int count, long long ms)
 {

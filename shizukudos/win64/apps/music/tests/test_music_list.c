@@ -23,6 +23,20 @@ int main(void)
     assert(n == 4 && l[0].ms == 1000 && l[1].ms == 12000 && l[2].ms == 19623 && l[3].ms == 59500);
     assert(l[0].len == 4 && !memcmp(lrc + l[0].off, "both", 4));
     assert(ml_at(l, n, 0) == -1 && ml_at(l, n, 1000) == 0 && ml_at(l, n, 12001) == 1 && ml_at(l, n, 999999) == 3);
+    {                                                       /* shuffle: each song once a round, then stop or restart */
+        unsigned char played[5] = {0};
+        int current = 2, seen = 1 << 2, k;
+        for (k = 0; k < 4; ++k) {
+            current = ml_shuffle_next(played, 5, current, 0, (unsigned)(k * 2654435761u));
+            assert(current >= 0 && current < 5 && !(seen & (1 << current)));
+            seen |= 1 << current;
+        }
+        assert(ml_shuffle_next(played, 5, current, 0, 7) == -1);
+        i = ml_shuffle_next(played, 5, current, 1, 7);
+        assert(i >= 0 && i < 5 && i != current);
+        played[0] = 0;
+        assert(ml_shuffle_next(played, 1, 0, 0, 3) == -1 && ml_shuffle_next(played, 1, 0, 1, 3) == 0);
+    }
     srand(1);
     for (round = 0; round < 300000; ++round) {              /* exact-size buffers so ASan sees any overrun */
         static const char alphabet[] = "[]:.0123456789offset#/\\\r\n \t-+a\xEF\xBB\xBF";

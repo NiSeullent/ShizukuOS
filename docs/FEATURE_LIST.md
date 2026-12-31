@@ -81,3 +81,39 @@ E 구획(일상 기능)과 M 구획(멀티미디어)은 각 담당이 자기 구
 | M17 | 안전한 저장, 다른 이름으로 PNG·JPEG·BMP 저장 (게스트 확인은 PNG) | 완료 | GUEST_RUN |
 | M18 | 폴더 일괄 JPEG 변환 (Ctrl+B) | 완료 | GUEST_RUN |
 | M19 | 폴더의 사진으로 움직이는 GIF 만들기 (Ctrl+G) | 완료 | GUEST_RUN |
+
+둘째 묶음의 게스트 확인은 같은 스크립트의 `music`, `music_order`, `archive`, `record`, `paint` 시나리오입니다
+(QEMU TCG, 실기기 미확인). 목록 해석기(M3U·LRC·ISO9660)는 `apps/music/tests/run.py`, `apps/archive/tests/run.py`가
+ASan·UBSan으로 확인합니다. 그림판은 표식 줄이 없어 화면 사진으로 확인했습니다.
+
+| 번호 | 기능 (음악 앱 Music) | 현재 | 증거 |
+|---|---|---|---|
+| M20 | 재생 목록(.m3u8·.m3u) 열기와 저장 (Ctrl+S) | 완료 | GUEST_RUN |
+| M21 | 셔플: 한 바퀴에 곡마다 한 번 (S) | 완료 | GUEST_RUN |
+| M22 | 반복: 끔·전체·한 곡 (R) | 완료 | GUEST_RUN |
+| M23 | .lrc 가사를 재생 시간에 맞춰 보기 (L) | 완료 | GUEST_RUN |
+| M24 | 구간 반복 (A, B) | 완료 | GUEST_RUN |
+| M25 | 취침 타이머 15·30·60분 (T). 시간이 다 되어 멈추는 것은 게스트 미확인 | 완료 | GUEST_RUN (설정) |
+| M26 | 글자를 입력해 곡 찾기 | 완료 | GUEST_RUN |
+| M27 | 듣던 곡과 위치 이어서 열기 | 완료 | GUEST_RUN |
+| M28 | 키보드의 미디어 키 (재생·정지·이전·다음). 다음·재생 키만 게스트 확인 | 완료 | GUEST_RUN |
+
+| 번호 | 기능 (압축 풀기, 화면 녹화) | 현재 | 증거 |
+|---|---|---|---|
+| M29 | 디스크 이미지(.iso, Joliet) 열어 목록 보기 | 완료 | GUEST_RUN |
+| M30 | 디스크 이미지의 파일 모두 풀기 | 완료 | GUEST_RUN |
+| M31 | 화면을 움직이는 GIF로 녹화 (최대 2분, `SNIP.EXE /record`, 표시 창을 눌러 멈춤). 시작 메뉴 항목과 Win+Shift+R은 빌드만 확인 | 완료 | GUEST_RUN |
+
+| 번호 | 기능 (그림판 Paint) | 현재 | 증거 |
+|---|---|---|---|
+| M32 | 사각형 영역 선택 후 끌어서 옮기기 | 완료 | GUEST_RUN |
+| M33 | 선택 영역 복사·삭제·붙여 넣기 (Ctrl+C, Del, Ctrl+V. 잘라내기 Ctrl+X는 게스트 미확인) | 완료 | GUEST_RUN |
+| M34 | 선택 영역만 남기고 자르기 | 완료 | GUEST_RUN |
+| M35 | 글자 넣기 (게스트 확인은 영문·숫자) | 완료 | GUEST_RUN |
+| M36 | 화살표 도구 | 완료 | GUEST_RUN |
+| M37 | 별 도구 | 완료 | GUEST_RUN |
+| M38 | 스프레이 도구 | 완료 | GUEST_RUN |
+| M39 | 좌우 대칭으로 그리기 | 완료 | GUEST_RUN |
+| M40 | 그림 90도 회전 | 완료 | GUEST_RUN |
+| M41 | 그림 좌우 뒤집기 | 완료 | GUEST_RUN |
+| M42 | 확대 보기 100~800% (휠로 넘기기는 게스트 미확인) | 완료 | GUEST_RUN |

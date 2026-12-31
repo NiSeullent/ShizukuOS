@@ -46,6 +46,7 @@ static int nlyrics;
 static WCHAR query[64], note[160];
 static int shown[MAX_TRACKS], nshown;                       /* the tracks that match the search */
 static int history[MAX_TRACKS], nhistory;                   /* what shuffle already played, newest last */
+static unsigned char played[MAX_TRACKS];                     /* songs of this shuffle round */
 
 /* ---------------------------------------------------------------- tracks */
 
@@ -339,10 +340,10 @@ static int neighbour(int step, int wrap)
         if (!seed) seed = GetTickCount() | 1;
         if (nhistory == MAX_TRACKS) { memmove(history, history + 1, (MAX_TRACKS - 1) * sizeof history[0]); --nhistory; }
         history[nhistory++] = current;
-        if (ntracks < 2) return wrap ? current : -1;
+        /* every song once per round; without repeat the round ends the list */
         seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
-        n = (int)(seed % (unsigned)(ntracks - 1));
-        return n >= current ? n + 1 : n;
+        n = ml_shuffle_next(played, ntracks, current, wrap, seed);
+        return n;
     }
     n = current + step;
     if (n < 0) n = wrap ? ntracks - 1 : 0;
@@ -594,6 +595,7 @@ static void command(int id)
     case ID_OPEN: open_dialog(); break;
     case ID_SHUFFLE:
         shuffle = !shuffle; nhistory = 0;
+        ZeroMemory(played, sizeof played);
         ak_copy(note, 160, shuffle ? L"셔플 켬" : L"셔플 끔");
         printf("MUSIC SHUFFLE on=%d\n", shuffle);
         break;

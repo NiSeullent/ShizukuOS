@@ -286,6 +286,35 @@ SCENARIOS["music"] = {
     ],
 }
 
+def make_short(root):
+    """Three ten-second tones, so that the end of a song and the end of the list are reached quickly."""
+    import math
+    import struct
+    import wave
+    music = root / "SHORT"
+    music.mkdir()
+    for name, freq in (("one", 330), ("two", 440), ("three", 550)):
+        with wave.open(str(music / f"{name}.wav"), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(22050)
+            w.writeframes(b"".join(struct.pack("<h", int(6000 * math.sin(2 * math.pi * freq * i / 22050)))
+                                   for i in range(22050 * 10)))
+    (music / "list.m3u8").write_text("one.wav\ntwo.wav\nthree.wav\n", encoding="utf-8")
+
+
+# repeat off runs through the list, repeat all wraps, repeat one stays, shuffle without repeat ends after one round
+SCENARIOS["music_order"] = {
+    "image": "C:\\SHZ\\SYS64\\MUSIC.EXE", "args": "D:\\SHORT\\list.m3u8", "files": make_short, "qemu": AUDIO,
+    "steps": [
+        ("wait", r"MUSIC PLAY index=0 paused=0"), ("wait", r"MUSIC PLAY index=1 "), ("wait", r"MUSIC PLAY index=2 "),
+        ("key", "r"), ("wait", r"MUSIC REPEAT mode=1"), ("wait", r"MUSIC PLAY index=0 "),
+        ("key", "r"), ("wait", r"MUSIC REPEAT mode=2"), ("wait", r"MUSIC PLAY index=0 "),
+        ("key", "r"), ("wait", r"MUSIC REPEAT mode=0"), ("key", "s"), ("wait", r"MUSIC SHUFFLE on=1"),
+        ("wait", r"MUSIC PLAY index=[12] "), ("wait", r"MUSIC PLAY index=[12] "), ("sleep", 25), ("shot", "ended"),
+    ],
+}
+
 SCENARIOS["archive"] = {
     "image": "C:\\SHZ\\SYS64\\ARCHIVE.EXE", "args": "D:\\DISC.ISO", "files": make_disc,
     "steps": [
