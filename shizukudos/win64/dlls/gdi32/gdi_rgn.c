@@ -520,3 +520,177 @@ DLLAPI BOOL WINAPI RectVisible(HDC hdc, const RECT *rc)
         if (rc_intersect(&o, &c->r[i], &d)) RET(TRUE);
     RET(FALSE);
 }
+
+/* ---------------------------------------------------------------- shaped regions */
+/* Appends one scan-line span, extending the previous rectangle when the row above had the same extent. */
+static void span_add(rlist_t *l, int x0, int x1, int y)
+{
+    RECT rc;
+    if (x1 <= x0) return;
+    if (l->n) {
+        RECT *p = &l->r[l->n - 1];
+        if (p->left == x0 && p->right == x1 && p->bottom == y) { p->bottom = y + 1; return; }
+    }
+    rc.left = x0; rc.right = x1; rc.top = y; rc.bottom = y + 1;
+    rl_add_rect(l, &rc);
+}
+
+static HRGN rgn_from_list(rlist_t *l)                       /* takes the list over */
+{
+    rgn_t *g = gdi_alloc(sizeof *g);
+    HGDIOBJ h;
+    if (!g) { rl_free(l); return 0; }
+    g->rl = *l;
+    h = gdi_obj_new(OBJ_REGION, g, 0);
+    if (!h) { rl_free(&g->rl); gdi_free(g); }
+    return (HRGN)h;
+}
+
+#define RGN_COORD_LIMIT (1 << 16)
+static int coord_ok(int v) { return v > -RGN_COORD_LIMIT && v < RGN_COORD_LIMIT; }
+
+DLLAPI HRGN WINAPI CreateRoundRectRgn(int l, int t, int r, int b, int ew, int eh)
+{
+    rlist_t out;
+    HRGN h;
+    int y, xl, xr;
+    if (!coord_ok(l) || !coord_ok(t) || !coord_ok(r) || !coord_ok(b)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    if (l > r) { int s = l; l = r; r = s; }
+    if (t > b) { int s = t; t = b; b = s; }
+    ew = ew < 0 ? -ew : ew; eh = eh < 0 ? -eh : eh;
+    if (ew > r - l) ew = r - l;
+    if (eh > b - t) eh = b - t;
+    rl_init(&out);
+    for (y = t; y < b; ++y)
+        if (gdi_roundrect_row(l, t, r, b, ew, eh, y, &xl, &xr)) span_add(&out, xl, xr, y);
+    GDI_ENTER();
+    h = rgn_from_list(&out);
+    RET(h);
+}
+
+DLLAPI HRGN WINAPI CreateEllipticRgn(int l, int t, int r, int b) { return CreateRoundRectRgn(l, t, r, b, r - l, b - t); }
+
+DLLAPI HRGN WINAPI CreateEllipticRgnIndirect(const RECT *rc)
+{
+    if (!rc) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    return CreateEllipticRgn(rc->left, rc->top, rc->right, rc->bottom);
+}
+
+static void span_collect(gctx_t *g, int x0, int x1, int y, void *ctx) { (void)g; span_add(ctx, x0, x1, y); }
+
+DLLAPI HRGN WINAPI CreatePolyPolygonRgn(const POINT *pts, const INT *counts, int nfig, int mode)
+{
+    rlist_t out;
+    HRGN h;
+    int f, i, n = 0;
+    if (!pts || !counts || nfig <= 0 || nfig > 4096) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    for (f = 0; f < nfig; ++f) {
+        if (counts[f] < 2 || counts[f] > 65536) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+        n += counts[f];
+    }
+    for (i = 0; i < n; ++i)
+        if (!coord_ok(pts[i].x) || !coord_ok(pts[i].y)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    rl_init(&out);
+    gdi_poly_fill(0, pts, (const int *)counts, nfig, mode == WINDING, span_collect, &out);
+    GDI_ENTER();
+    h = rgn_from_list(&out);
+    RET(h);
+}
+
+DLLAPI HRGN WINAPI CreatePolygonRgn(const POINT *pts, int n, int mode)
+{
+    const INT count = n;
+    return CreatePolyPolygonRgn(pts, &count, 1, mode);
+}
+
+DLLAPI HRGN WINAPI ExtCreateRegion(const XFORM *xf, DWORD count, const RGNDATA *data)
+{
+    rlist_t out, one, sum;
+    const RECT *rc;
+    HRGN h;
+    DWORD i;
+    if (!data || count < sizeof(RGNDATAHEADER) || data->rdh.dwSize < sizeof(RGNDATAHEADER) || data->rdh.iType != RDH_RECTANGLES ||
+        data->rdh.nCount > (count - data->rdh.dwSize) / sizeof(RECT)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    if (xf && (xf->eM11 != 1.0f || xf->eM22 != 1.0f || xf->eM12 != 0.0f || xf->eM21 != 0.0f)) {
+        SetLastError(ERROR_NOT_SUPPORTED);                       /* translation only */
+        return 0;
+    }
+    rc = (const RECT *)((const uint8_t *)data + data->rdh.dwSize);
+    rl_init(&out); rl_init(&one); rl_init(&sum);
+    for (i = 0; i < data->rdh.nCount; ++i) {                       /* the rectangles may overlap: union them */
+        if (rc_is_empty(&rc[i])) continue;
+        one.n = 0;
+        if (!rl_add_rect(&one, &rc[i]) || !rl_union(&sum, &out, &one)) { rl_free(&out); rl_free(&one); rl_free(&sum); return 0; }
+        { rlist_t t = out; out = sum; sum = t; }
+    }
+    rl_free(&one); rl_free(&sum);
+    if (xf) rl_offset(&out, (int)xf->eDx, (int)xf->eDy);
+    GDI_ENTER();
+    h = rgn_from_list(&out);
+    RET(h);
+}
+
+/* The border of a region: what remains after removing the points that are at least w/h pixels inside it. */
+DLLAPI BOOL WINAPI FrameRgn(HDC hdc, HRGN hrgn, HBRUSH brush, int w, int h)
+{
+    static const int dir[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+    rgn_t *r;
+    rlist_t inner, moved, out, border;
+    HRGN frame = 0;
+    BOOL ok = TRUE;
+    int i;
+    if (w <= 0 || h <= 0) return FALSE;
+    rl_init(&inner); rl_init(&moved); rl_init(&out); rl_init(&border);
+    GDI_ENTER();
+    r = gdi_obj_get((HGDIOBJ)hrgn, OBJ_REGION, 0);
+    if (!r) { SetLastError(ERROR_INVALID_HANDLE); RET(FALSE); }
+    ok = rl_copy(&inner, &r->rl);
+    for (i = 0; ok && i < 4; ++i) {
+        ok = rl_copy(&moved, &r->rl);
+        if (!ok) break;
+        rl_offset(&moved, dir[i][0] * w, dir[i][1] * h);
+        ok = rl_intersect(&out, &inner, &moved);
+        if (ok) { rlist_t t = inner; inner = out; out = t; }
+    }
+    if (ok) ok = rl_subtract(&border, &r->rl, &inner);
+    if (ok) frame = rgn_from_list(&border);
+    GDI_LEAVE();
+    rl_free(&inner); rl_free(&moved); rl_free(&out);
+    if (!frame) return FALSE;
+    ok = FillRgn(hdc, frame, brush);
+    DeleteObject((HGDIOBJ)frame);
+    return ok;
+}
+
+DLLAPI int WINAPI ExtSelectClipRgn(HDC hdc, HRGN h, int mode)
+{
+    dc_t *dc;
+    rgn_t *r;
+    rlist_t base, add, out, t1, t2;
+    int ok, ty = ERROR;
+    if (mode < RGN_AND || mode > RGN_COPY) { SetLastError(ERROR_INVALID_PARAMETER); return ERROR; }
+    if (mode == RGN_COPY) return SelectClipRgn(hdc, h);
+    GDI_ENTER();
+    dc = gdi_dc_get(hdc);
+    r = gdi_obj_get((HGDIOBJ)h, OBJ_REGION, 0);
+    if (!dc || !r) { SetLastError(ERROR_INVALID_HANDLE); RET(ERROR); }
+    rl_init(&base); rl_init(&add); rl_init(&out); rl_init(&t1); rl_init(&t2);
+    ok = user_clip_base(dc, &base) && rl_copy(&add, &r->rl);
+    if (ok) {
+        rl_offset(&add, dc->dev_org.x, dc->dev_org.y);
+        if (mode == RGN_AND) ok = rl_intersect(&out, &base, &add);
+        else if (mode == RGN_OR) ok = rl_union(&out, &base, &add);
+        else if (mode == RGN_DIFF) ok = rl_subtract(&out, &base, &add);
+        else ok = rl_subtract(&t1, &base, &add) && rl_subtract(&t2, &add, &base) && rl_union(&out, &t1, &t2);
+    }
+    if (ok) {
+        rl_coalesce(&out);
+        rl_free(&dc->userclip);
+        dc->userclip = out;
+        dc->has_userclip = 1;
+        dc->eff_valid = 0;
+        ty = rl_type(&dc->userclip);
+    } else rl_free(&out);
+    rl_free(&base); rl_free(&add); rl_free(&t1); rl_free(&t2);
+    RET(ty);
+}

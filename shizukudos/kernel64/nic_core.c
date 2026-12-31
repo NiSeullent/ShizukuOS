@@ -1,14 +1,17 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * NIC selection and the nic_* interface of net.h. Only the SHZ_STANDALONE profile has a NIC: under the Supervisor no
+ * Interface selection and the nic_* interface of net.h. Only the SHZ_STANDALONE profile has a NIC: under the Supervisor no
  * device is passed through and PCI port I/O traps, so there this file is a "no NIC" stub and touches no hardware.
  *
  * All PCI buses are scanned here (pci_enumerate() covers bus 0 only, while PCIe controllers on real PCs sit behind root
- * ports). The first function a driver matches and initialises becomes the one interface.
+ * ports). At most one wired controller and one radio are kept: of each kind the first function a driver matches and
+ * initialises. The stack sees one interface: the wired one while its link is up, otherwise the radio once wlan_core.c has
+ * an authorized port. A change of interface is shown as link down, then link up (nic_get_mac() then answers for the new
+ * one), so that the stack starts DHCP over.
  *
  * Interrupts are an accelerator, not a requirement: legacy INTx often is not routed to the 8259 on UEFI machines, so the
  * net thread drains the receive ring every 10 ms whether or not an interrupt ever fired. MSI is not used.
  */
-#include "nic.h"
+#include "wlan.h"
 
 ksem_t g_nic_kick;
 uint32_t g_nic_stats[6];
@@ -17,11 +20,25 @@ uint32_t g_nic_stats[6];
 int nic_probe_init(uint8_t mac[6]) { (void)mac; return -1; }
 int nic_send(const uint8_t *frame, uint32_t len) { (void)frame; (void)len; return -1; }
 int nic_link_up(void) { return 0; }
+void nic_get_mac(uint8_t mac[6]) { memset(mac, 0, 6); }
 unsigned nic_rx_drain(void (*cb)(const uint8_t *, uint32_t)) { (void)cb; return 0; }
+void nic_wlan_deliver(const uint8_t *frame, uint32_t len) { (void)frame; (void)len; }
+void nic_wlan_port_closed(void) { }
+int nic_radio_present(void) { return 0; }
 #else
 
-static const nic_ops_t *const drivers[] = { &nic_ops_e1000, &nic_ops_rtl8168, &nic_ops_virtio, &nic_ops_rtl8139 };
-static const nic_ops_t *active;
+const nic_ops_t *const nic_wired_drivers[] = { &nic_ops_e1000, &nic_ops_igc, &nic_ops_rtl8168, &nic_ops_rtl8125,
+                                              &nic_ops_virtio, &nic_ops_rtl8139 };
+const unsigned nic_wired_driver_count = sizeof nic_wired_drivers / sizeof nic_wired_drivers[0];
+/* The Intel driver lives in nic_iwx.c; the weak reference is NULL while that file is not part of the build. */
+extern const wlan_ops_t wlan_ops_iwx __attribute__((weak));
+static const wlan_ops_t *const radios[] = { &wlan_ops_wlansim, &wlan_ops_iwx };
+static const nic_ops_t *wired;
+static uint8_t wired_mac[6];
+static int use_wlan;                                /* which of the two the stack is on */
+static int switching, down_seen;                    /* link held down until the stack has looked at it */
+static void (*wlan_rx_cb)(const uint8_t *frame, uint32_t len);
+static unsigned wlan_delivered;
 static volatile int kick_pending;
 
 void nic_kick(void)
@@ -114,36 +131,40 @@ static void prepare_function(const pci_dev_t *d)
             }
 }
 
-static int try_function(const pci_dev_t *d, uint8_t mac[6])
+int nic_wired_in_use(const nic_ops_t *w) { return w == wired; }
+
+static int try_radio(const pci_dev_t *d)
 {
     unsigned i;
-    for (i = 0; i < sizeof drivers / sizeof drivers[0]; ++i) {
-        if (!drivers[i]->match(d))
+    uint8_t mac[6];
+    for (i = 0; i < sizeof radios / sizeof radios[0]; ++i) {
+        const wlan_ops_t *r = radios[i];
+        if (!r || !r->match(d))
             continue;
         prepare_function(d);
-        if (drivers[i]->probe(d, mac)) {
-            kprintf("K64 net: %s: %x:%x at %x:%x.%x did not initialise\n", drivers[i]->name, d->vendor, d->device, d->bus,
-                    d->dev, d->fn);
+        if (r->probe(d, mac)) {
+            wlan_probe_failed(r->name);
+            kprintf("K64 net: %s: %x:%x at %x:%x.%x did not initialise\n", r->name, d->vendor, d->device, d->bus, d->dev, d->fn);
             continue;
         }
-        active = drivers[i];
-        pci_claim(d, drivers[i]->name);
+        wlan_attach(r, mac);
+        pci_claim(d, r->name);
         return 0;
     }
     return -1;
 }
 
-int nic_probe_init(uint8_t mac[6])
+/* Every PCI function in turn until `visit` returns non-zero; that value, else 0. */
+static int for_each_function(int (*visit)(const pci_dev_t *d))
 {
     unsigned bus, dev, fn;
-    if (active)
-        return 0;
     for (bus = 0; bus < 256; ++bus)
         for (dev = 0; dev < 32; ++dev)
             for (fn = 0; fn < 8; ++fn) {
                 pci_dev_t d = { .bus = (uint8_t)bus, .dev = (uint8_t)dev, .fn = (uint8_t)fn };
                 const uint32_t id = pci_cfg_read32(&d, 0);
                 uint32_t cls;
+                int r;
                 if ((id & 0xffff) == 0xffff) {
                     if (!fn) break;
                     continue;
@@ -155,26 +176,106 @@ int nic_probe_init(uint8_t mac[6])
                 d.subclass = (uint8_t)(cls >> 16);
                 d.prog_if = (uint8_t)(cls >> 8);
                 d.irq_line = (uint8_t)pci_cfg_read32(&d, 0x3c);
-                if (!try_function(&d, mac))
-                    return 0;
+                r = visit(&d);
+                if (r)
+                    return r;
                 if (!fn && !(pci_cfg_read32(&d, 0x0c) >> 16 & 0x80))
                     break;                          /* single-function device */
             }
-    return -1;
+    return 0;
+}
+
+static int matches_radio(const pci_dev_t *d)
+{
+    unsigned i;
+    for (i = 0; i < sizeof radios / sizeof radios[0]; ++i)
+        if (radios[i] && radios[i]->match(d))
+            return 1;
+    return 0;
+}
+
+int nic_radio_present(void) { return wlan_present() || for_each_function(matches_radio); }
+
+static int try_function(const pci_dev_t *d)
+{
+    unsigned i;
+    uint8_t mac[6];
+    if (!wlan_present() && !try_radio(d))
+        return wired && wlan_present();
+    if (wired)
+        return wlan_present();
+    for (i = 0; i < nic_wired_driver_count; ++i) {
+        const nic_ops_t *w = nic_wired_drivers[i];
+        /* a driver holds one controller: never probe the one that carries the test radio again */
+        if (!w->match(d) || w == wlansim_transport())
+            continue;
+        prepare_function(d);
+        if (w->probe(d, mac)) {
+            kprintf("K64 net: %s: %x:%x at %x:%x.%x did not initialise\n", w->name, d->vendor, d->device, d->bus, d->dev, d->fn);
+            continue;
+        }
+        wired = w;
+        memcpy(wired_mac, mac, 6);
+        pci_claim(d, w->name);
+        return wlan_present();
+    }
+    return 0;
+}
+
+int nic_probe_init(uint8_t mac[6])
+{
+    if (wired || wlan_present())
+        return 0;
+    for_each_function(try_function);                /* stops once there is one of each kind */
+    if (!wired && !wlan_present())
+        return -1;
+    use_wlan = !wired;
+    nic_get_mac(mac);
+    return 0;
+}
+
+static int link_of(int wlan) { return wlan ? wlan_link_up() : wired && wired->link_up(); }
+
+static void hold_link_down(void)
+{
+    switching = 1;
+    down_seen = 0;
+}
+
+static void select_interface(void)
+{
+    int want = use_wlan;
+    if (wired && wired->link_up())
+        want = 0;
+    else if (wlan_link_up())
+        want = 1;
+    if (want != use_wlan) {
+        use_wlan = want;
+        hold_link_down();
+        kprintf("K64 net: now on the %s interface\n", want ? "wireless" : "wired");
+    }
 }
 
 int nic_send(const uint8_t *frame, uint32_t len)
 {
     static uint8_t runt[60];
-    if (!active || len < ETH_HLEN || len > 1514)
+    if (len < ETH_HLEN || len > 1514 || switching || (use_wlan ? !wlan_present() : !wired))
         return -1;
+    if (use_wlan) {                                 /* no padding: it would become part of the 802.11 payload */
+        if (wlan_send_eth(frame, len)) {
+            ++g_nic_stats[NIC_ST_TX_DROP];
+            return -1;
+        }
+        ++g_nic_stats[NIC_ST_TX];
+        return 0;
+    }
     if (len < 60) {                                 /* pad here: not every controller does */
         memcpy(runt, frame, len);
         memset(runt + len, 0, 60 - len);
         frame = runt;
         len = 60;
     }
-    if (active->send(frame, len)) {
+    if (wired->send(frame, len)) {
         ++g_nic_stats[NIC_ST_TX_DROP];
         return -1;
     }
@@ -182,22 +283,72 @@ int nic_send(const uint8_t *frame, uint32_t len)
     return 0;
 }
 
-int nic_link_up(void) { return active ? active->link_up() : 0; }
+int nic_link_up(void)
+{
+    if (switching) {
+        if (net_lock_held())
+            down_seen = 1;                          /* the caller is the stack: it has now seen the link down */
+        return 0;
+    }
+    return link_of(use_wlan);
+}
+
+void nic_get_mac(uint8_t mac[6])
+{
+    if (use_wlan)
+        wlan_get_mac(mac);
+    else
+        memcpy(mac, wired_mac, 6);
+}
+
+void nic_wlan_deliver(const uint8_t *frame, uint32_t len)
+{
+    if (use_wlan && !switching && wlan_rx_cb) {
+        ++wlan_delivered;
+        wlan_rx_cb(frame, len);
+    }
+}
+
+void nic_wlan_port_closed(void)
+{
+    if (use_wlan)
+        hold_link_down();
+}
+
+static void discard(const uint8_t *frame, uint32_t len) { (void)frame; (void)len; }
 
 unsigned nic_rx_drain(void (*cb)(const uint8_t *, uint32_t))
 {
     uint64_t f;
-    unsigned n;
-    if (!active)
+    unsigned n = 0, total = 0;
+    if (!wired && !wlan_present())
         return 0;
     f = irq_save();
     kick_pending = 0;                               /* an interrupt from here on posts a fresh kick */
     irq_restore(f);
-    n = active->rx_drain(cb);
-    g_nic_stats[NIC_ST_RX] += n;
+    if (switching && down_seen)
+        switching = 0;
+    if (wired) {
+        const int mine = !use_wlan && !switching;
+        n = wired->rx_drain(mine ? cb : discard);   /* the unused interface's ring is still emptied */
+        if (mine)
+            total = n;
+    }
+    if (wlan_present()) {
+        unsigned m;
+        wlan_rx_cb = cb;
+        wlan_delivered = 0;
+        m = wlan_poll();
+        wlan_rx_cb = 0;
+        total += wlan_delivered;
+        if (m > n)
+            n = m;
+    }
+    select_interface();
+    g_nic_stats[NIC_ST_RX] += total;
     if (n >= NIC_RX_BUDGET)
         nic_kick();                                 /* more may be waiting: come back after releasing the lock */
-    return n;
+    return total;
 }
 #endif
 

@@ -2,10 +2,11 @@
  * iphlpapi.dll - IP Helper over the Kernel64 network stack (kernel64/net_*.c, queried through NtShzNetQuery).
  *
  * The stack has exactly two interfaces, which every table here describes with Windows' own vocabulary:
- *   index 1  "Loopback Pseudo-Interface 1"   IF_TYPE_SOFTWARE_LOOPBACK, 127.0.0.1/8, always up, MTU 0xffffffff
- *   index 2  "Ethernet"                       IF_TYPE_ETHERNET_CSMACD, the RTL8139 (present only when the machine has
- *                                             one: NtShzNetQuery(0) flag bit 0), its MAC, the DHCP-assigned IPv4 address,
- *                                             mask, gateway and DNS servers; OperStatus follows the link (flag bit 1)
+ *   index 1  "Loopback Pseudo-Interface 1"   IF_TYPE_SOFTWARE_LOOPBACK, 127.0.0.1/8 and ::1/128, always up, MTU 0xffffffff
+ *   index 2  "Ethernet"                       IF_TYPE_ETHERNET_CSMACD, the network adapter (present only when the machine
+ *                                             has one: NtShzNetQuery(0) flag bit 0), its MAC, the DHCP-assigned IPv4 address,
+ *                                             mask, gateway and DNS servers, and the IPv6 link-local and SLAAC addresses,
+ *                                             router and RDNSS servers (NtShzNetQuery(6)); OperStatus follows the link
  * NET_LUIDs carry the interface type and NetLuidIndex 0 (loopback) / 1 (Ethernet), so the names ConvertInterfaceLuidToName*
  * produce are "loopback_0" and "ethernet_1", the form Windows uses. Interface GUIDs are fixed for the loopback and
  * derived from the MAC for the Ethernet adapter, so they are stable across boots of one machine.
@@ -27,8 +28,8 @@
  * ERROR_NOT_SUPPORTED: the kernel offers no release operation (the interface would keep its address), and nothing is
  * pretended. Statistics (GetIpStatistics, GetTcpStatistics, GetUdpStatistics, the MIB_IF_ROW2 packet counters) come
  * from the kernel's stack counters (NtShzNetQuery(1)); octet counters the kernel does not keep are reported as 0.
- * Not provided: IPv6 rows (the stack is IPv4 only; IPv6 families yield adapters without addresses / ERROR_NOT_FOUND),
- * the ARP/neighbour, path and routing-protocol tables, SendARP, GetExtendedTcpTable owner-PID classes (the kernel does
+ * GetAdaptersInfo, GetNetworkParams, GetIpAddrTable, GetIpForwardTable and GetTcpTable are IPv4 by definition.
+ * Not provided: IPv6 statistics (Get*StatisticsEx(AF_INET6) fails with ERROR_NOT_SUPPORTED), the ARP/neighbour, path and routing-protocol tables, SendARP, GetExtendedTcpTable owner-PID classes (the kernel does
  * not record the owning process of a connection).
  */
 #define WIN32_LEAN_AND_MEAN
@@ -51,6 +52,20 @@ struct shz_net_info {
     BYTE mac[6];
     USHORT pad;
     ULONG lease_secs, lease_remaining_secs, dhcp_state;
+};
+/* NtShzNetQuery(6), kernel64/net.h struct shz_net6_info; (7) takes a destination and returns the source address */
+#define IP6_MAX_ADDR 8
+struct shz_ip6_addr_info {
+    BYTE addr[16];
+    BYTE prefix_len, state, origin, pad;    /* state: 1 tentative 2 preferred 3 deprecated 4 duplicate; origin: 1 link-local 2 RA */
+    ULONG preferred_secs, valid_secs;
+};
+struct shz_net6_info {
+    ULONG flags, naddr, ndns, mtu, hop_limit, router_secs;
+    struct shz_ip6_addr_info addr[IP6_MAX_ADDR];
+    BYTE gateway[16];
+    BYTE dns[2][16];
+    ULONG rx, tx, bad_csum, dropped, ns_tx, na_tx, rs_tx, ra_rx;
 };
 struct shz_tcp_row { ULONG lip_be, rip_be; USHORT lport, rport; ULONG state; ULONG snd_una, snd_nxt, rcv_nxt, cwnd, rto; };
 /* NtShzNetQuery(1): stack counters (kernel64/net.h NS_*), then 6 NIC counters */
@@ -85,6 +100,11 @@ typedef struct iface {
     ULONG ip_be, mask_be, gw_be, dns_be[2], dhcp_server_be;
     ULONG lease_secs, lease_remaining;
     ULONG64 speed;
+    unsigned naddr6, ndns6;
+    struct shz_ip6_addr_info addr6[IP6_MAX_ADDR];
+    BYTE gw6[16], dns6[2][16];
+    int has_gw6;
+    ULONG mtu6, hop_limit6;
 } iface;
 
 static ULONG bs32(ULONG v) { return (v >> 24) | ((v >> 8) & 0xff00) | ((v << 8) & 0xff0000) | (v << 24); }
@@ -102,6 +122,20 @@ static int query_stats(ULONG st[NST_COUNT + 6])
     memset(st, 0, (NST_COUNT + 6) * sizeof(ULONG));
     return NtShzNetQuery(1, st, (NST_COUNT + 6) * sizeof(ULONG), &ret) == 0;
 }
+
+static int query_info6(struct shz_net6_info *in)
+{
+    ULONG ret = 0;
+    memset(in, 0, sizeof *in);
+    if (NtShzNetQuery(6, in, sizeof *in, &ret) != 0 || ret != sizeof *in) { memset(in, 0, sizeof *in); return 0; }
+    if (in->naddr > IP6_MAX_ADDR) in->naddr = IP6_MAX_ADDR;
+    if (in->ndns > 2) in->ndns = 2;
+    return 1;
+}
+
+static int is_zero16(const BYTE *a) { unsigned i; for (i = 0; i < 16; ++i) if (a[i]) return 0; return 1; }
+static int is_linklocal6(const BYTE *a) { return a[0] == 0xfe && (a[1] & 0xc0) == 0x80; }
+static int is_loopback6(const BYTE *a) { unsigned i; for (i = 0; i < 15; ++i) if (a[i]) return 0; return a[15] == 1; }
 
 static void make_luid(NET_LUID *l, IFTYPE type, ULONG luid_index)
 {
@@ -128,6 +162,12 @@ static unsigned enum_ifaces(iface *v)
     v[n].ip_be = bs32(0x7f000001u);
     v[n].mask_be = bs32(0xff000000u);
     v[n].speed = 1073741824ull;
+    v[n].naddr6 = 1;
+    v[n].addr6[0].addr[15] = 1;
+    v[n].addr6[0].prefix_len = 128;
+    v[n].addr6[0].state = 2;
+    v[n].addr6[0].preferred_secs = v[n].addr6[0].valid_secs = 0xffffffffu;
+    v[n].mtu6 = 0xffffffffu;
     ++n;
     if (query_info(&in) && (in.flags & 1)) {
         iface *e = &v[n];
@@ -152,6 +192,19 @@ static unsigned enum_ifaces(iface *v)
         e->dhcp_server_be = in.dhcp_server_be;
         e->lease_secs = in.lease_secs; e->lease_remaining = in.lease_remaining_secs;
         e->speed = 100000000ull;
+        {
+            struct shz_net6_info in6;
+            if (query_info6(&in6)) {
+                e->naddr6 = in6.naddr;
+                memcpy(e->addr6, in6.addr, sizeof e->addr6);
+                e->has_gw6 = !is_zero16(in6.gateway);
+                memcpy(e->gw6, in6.gateway, 16);
+                e->ndns6 = in6.ndns;
+                memcpy(e->dns6, in6.dns, sizeof e->dns6);
+                e->mtu6 = in6.mtu;
+                e->hop_limit6 = in6.hop_limit;
+            }
+        }
         ++n;
     }
     return n;
@@ -256,6 +309,43 @@ static void set_in4(SOCKADDR_INET *a, ULONG be)
     memset(a, 0, sizeof *a);
     a->Ipv4.sin_family = AF_INET;
     a->Ipv4.sin_addr.s_addr = be;
+}
+
+/* Link-local addresses are scoped by the interface index, as Windows reports them. */
+static void fill_sin6(SOCKADDR_IN6 *s, const BYTE *a, ULONG ifindex)
+{
+    memset(s, 0, sizeof *s);
+    s->sin6_family = AF_INET6;
+    memcpy(&s->sin6_addr, a, 16);
+    if (is_linklocal6(a)) s->sin6_scope_id = ifindex;
+}
+
+static void set_in6(SOCKADDR_INET *d, const BYTE *a, ULONG ifindex)
+{
+    memset(d, 0, sizeof *d);
+    fill_sin6(&d->Ipv6, a, ifindex);
+}
+
+static void mask_prefix6(BYTE *out, const BYTE *a, unsigned len)
+{
+    unsigned i;
+    for (i = 0; i < 16; ++i) {
+        unsigned bits = len > i * 8 ? len - i * 8 : 0;
+        out[i] = (BYTE)(a[i] & (bits >= 8 ? 0xff : (0xff << (8 - bits)) & 0xff));
+    }
+}
+
+static NL_DAD_STATE dad_state6(unsigned state)
+{
+    return state == 1 ? IpDadStateTentative : state == 3 ? IpDadStateDeprecated : state == 4 ? IpDadStateDuplicate : IpDadStatePreferred;
+}
+static NL_PREFIX_ORIGIN prefix_origin6(const iface *f, const struct shz_ip6_addr_info *a)
+{
+    return f->type == IF_TYPE_SOFTWARE_LOOPBACK || a->origin == 1 ? IpPrefixOriginWellKnown : IpPrefixOriginRouterAdvertisement;
+}
+static NL_SUFFIX_ORIGIN suffix_origin6(const iface *f)
+{
+    return f->type == IF_TYPE_SOFTWARE_LOOPBACK ? IpSuffixOriginWellKnown : IpSuffixOriginRandom;
 }
 
 static ULONG64 unix_now(void)
@@ -642,20 +732,38 @@ static void fill_unicast_row(const iface *f, MIB_UNICASTIPADDRESS_ROW *r)
     r->CreationTimeStamp.QuadPart = 0;
 }
 
+static void fill_unicast_row6(const iface *f, const struct shz_ip6_addr_info *a, MIB_UNICASTIPADDRESS_ROW *r)
+{
+    memset(r, 0, sizeof *r);
+    set_in6(&r->Address, a->addr, f->index);
+    r->InterfaceLuid = f->luid;
+    r->InterfaceIndex = f->index;
+    r->PrefixOrigin = prefix_origin6(f, a);
+    r->SuffixOrigin = suffix_origin6(f);
+    r->ValidLifetime = a->valid_secs;
+    r->PreferredLifetime = a->preferred_secs;
+    r->OnLinkPrefixLength = a->prefix_len;
+    r->DadState = dad_state6(a->state);
+    r->ScopeId.Value = r->Address.Ipv6.sin6_scope_id;
+}
+
 DLLAPI NETIO_STATUS WINAPI GetUnicastIpAddressTable(ADDRESS_FAMILY family, PMIB_UNICASTIPADDRESS_TABLE *table)
 {
     iface v[MAX_IFACES];
-    unsigned n, i, k = 0;
+    unsigned n, i, j, k = 0;
     MIB_UNICASTIPADDRESS_TABLE *t;
     if (!table) return ERROR_INVALID_PARAMETER;
     *table = 0;
     if (family != AF_UNSPEC && family != AF_INET && family != AF_INET6) return ERROR_INVALID_PARAMETER;
     n = enum_ifaces(v);
     if (family != AF_INET6) for (i = 0; i < n; ++i) if (v[i].has_addr) ++k;
+    if (family != AF_INET) for (i = 0; i < n; ++i) k += v[i].naddr6;
     t = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, FIELD_OFFSET(MIB_UNICASTIPADDRESS_TABLE, Table) + (k ? k : 1) * sizeof(MIB_UNICASTIPADDRESS_ROW));
     if (!t) return ERROR_NOT_ENOUGH_MEMORY;
     t->NumEntries = k;
-    if (family != AF_INET6) for (i = 0, k = 0; i < n; ++i) if (v[i].has_addr) fill_unicast_row(&v[i], &t->Table[k++]);
+    k = 0;
+    if (family != AF_INET6) for (i = 0; i < n; ++i) if (v[i].has_addr) fill_unicast_row(&v[i], &t->Table[k++]);
+    if (family != AF_INET) for (i = 0; i < n; ++i) for (j = 0; j < v[i].naddr6; ++j) fill_unicast_row6(&v[i], &v[i].addr6[j], &t->Table[k++]);
     *table = t;
     return NO_ERROR;
 }
@@ -666,19 +774,25 @@ DLLAPI NETIO_STATUS WINAPI GetUnicastIpAddressEntry(PMIB_UNICASTIPADDRESS_ROW ro
     const iface *f;
     unsigned n;
     if (!row) return ERROR_INVALID_PARAMETER;
-    if (row->Address.si_family != AF_INET) return ERROR_NOT_FOUND;
+    if (row->Address.si_family != AF_INET && row->Address.si_family != AF_INET6) return ERROR_INVALID_PARAMETER;
     n = enum_ifaces(v);
     f = row->InterfaceLuid.Value ? find_luid(v, n, &row->InterfaceLuid) : find_index(v, n, row->InterfaceIndex);
     if (!f) return ERROR_FILE_NOT_FOUND;
+    if (row->Address.si_family == AF_INET6) {
+        unsigned j;
+        for (j = 0; j < f->naddr6; ++j)
+            if (!memcmp(f->addr6[j].addr, &row->Address.Ipv6.sin6_addr, 16)) { fill_unicast_row6(f, &f->addr6[j], row); return NO_ERROR; }
+        return ERROR_NOT_FOUND;
+    }
     if (!f->has_addr || f->ip_be != row->Address.Ipv4.sin_addr.s_addr) return ERROR_NOT_FOUND;
     fill_unicast_row(f, row);
     return NO_ERROR;
 }
 
-static void fill_ipif_row(const iface *f, MIB_IPINTERFACE_ROW *r)
+static void fill_ipif_row(const iface *f, ADDRESS_FAMILY family, MIB_IPINTERFACE_ROW *r)
 {
     memset(r, 0, sizeof *r);
-    r->Family = AF_INET;
+    r->Family = family;
     r->InterfaceLuid = f->luid;
     r->InterfaceIndex = f->index;
     r->MaxReassemblySize = 0xffff;
@@ -695,6 +809,12 @@ static void fill_ipif_row(const iface *f, MIB_IPINTERFACE_ROW *r)
     r->Connected = f->up;
     r->SupportsNeighborDiscovery = f->type != IF_TYPE_SOFTWARE_LOOPBACK;
     r->ReachableTime = 30000;
+    if (family == AF_INET6) {
+        r->DadTransmits = f->type == IF_TYPE_SOFTWARE_LOOPBACK ? 0 : 1;
+        r->RouterDiscoveryBehavior = RouterDiscoveryEnabled;
+        r->LinkLocalAddressBehavior = f->type == IF_TYPE_SOFTWARE_LOOPBACK ? LinkLocalAlwaysOff : LinkLocalAlwaysOn;
+        if (f->type != IF_TYPE_SOFTWARE_LOOPBACK && f->mtu6) r->NlMtu = f->mtu6;
+    }
 }
 
 DLLAPI NETIO_STATUS WINAPI GetIpInterfaceEntry(PMIB_IPINTERFACE_ROW row)
@@ -707,8 +827,7 @@ DLLAPI NETIO_STATUS WINAPI GetIpInterfaceEntry(PMIB_IPINTERFACE_ROW row)
     n = enum_ifaces(v);
     f = row->InterfaceLuid.Value ? find_luid(v, n, &row->InterfaceLuid) : find_index(v, n, row->InterfaceIndex);
     if (!f) return ERROR_FILE_NOT_FOUND;
-    if (row->Family == AF_INET6) return ERROR_NOT_FOUND;                    /* IPv6 is not bound to any interface */
-    fill_ipif_row(f, row);
+    fill_ipif_row(f, row->Family, row);
     return NO_ERROR;
 }
 
@@ -721,11 +840,13 @@ DLLAPI NETIO_STATUS WINAPI GetIpInterfaceTable(ADDRESS_FAMILY family, PMIB_IPINT
     *table = 0;
     if (family != AF_UNSPEC && family != AF_INET && family != AF_INET6) return ERROR_INVALID_PARAMETER;
     n = enum_ifaces(v);
-    k = family == AF_INET6 ? 0 : n;
+    k = family == AF_UNSPEC ? 2 * n : n;
     t = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, FIELD_OFFSET(MIB_IPINTERFACE_TABLE, Table) + (k ? k : 1) * sizeof(MIB_IPINTERFACE_ROW));
     if (!t) return ERROR_NOT_ENOUGH_MEMORY;
     t->NumEntries = k;
-    for (i = 0; i < k; ++i) fill_ipif_row(&v[i], &t->Table[i]);
+    k = 0;
+    if (family != AF_INET6) for (i = 0; i < n; ++i) fill_ipif_row(&v[i], AF_INET, &t->Table[k++]);
+    if (family != AF_INET) for (i = 0; i < n; ++i) fill_ipif_row(&v[i], AF_INET6, &t->Table[k++]);
     *table = t;
     return NO_ERROR;
 }
@@ -748,6 +869,23 @@ static const iface *route_for(const iface *v, unsigned n, ULONG dst_be, ULONG *n
     return eth;
 }
 
+/* IPv6: the kernel picks the source address for `dst`; the interface owning that source is the route. */
+static const iface *route_for6(const iface *v, unsigned n, const BYTE *dst, BYTE *src)
+{
+    BYTE buf[32];
+    ULONG ret = 0;
+    unsigned i, j;
+    memset(buf, 0, sizeof buf);
+    memcpy(buf, dst, 16);
+    if (is_loopback6(dst)) { memcpy(src, dst, 16); return find_index(v, n, LOOPBACK_INDEX); }
+    for (i = 0; i < n; ++i)
+        for (j = 0; j < v[i].naddr6; ++j)
+            if (!memcmp(v[i].addr6[j].addr, dst, 16)) { memcpy(src, dst, 16); return find_index(v, n, LOOPBACK_INDEX); }
+    if (NtShzNetQuery(7, buf, sizeof buf, &ret) != 0) return 0;
+    memcpy(src, buf + 16, 16);
+    return find_index(v, n, ETHERNET_INDEX);
+}
+
 DLLAPI DWORD WINAPI GetBestInterface(IPAddr dest, PDWORD index)
 {
     iface v[MAX_IFACES];
@@ -765,8 +903,63 @@ DLLAPI DWORD WINAPI GetBestInterfaceEx(struct sockaddr *dest, PDWORD index)
 {
     if (!dest || !index) return ERROR_INVALID_PARAMETER;
     if (dest->sa_family == AF_INET) return GetBestInterface(((struct sockaddr_in *)dest)->sin_addr.s_addr, index);
-    if (dest->sa_family == AF_INET6) { *index = 0; return ERROR_NETWORK_UNREACHABLE; }
+    if (dest->sa_family == AF_INET6) {
+        iface v[MAX_IFACES];
+        BYTE src[16];
+        const iface *f = route_for6(v, enum_ifaces(v), (const BYTE *)&((struct sockaddr_in6 *)dest)->sin6_addr, src);
+        if (!f) { *index = 0; return ERROR_NETWORK_UNREACHABLE; }
+        *index = f->index;
+        return NO_ERROR;
+    }
     return ERROR_INVALID_PARAMETER;
+}
+
+static NETIO_STATUS best_route6(const NET_LUID *luid, NET_IFINDEX index, const SOCKADDR_INET *source, const SOCKADDR_INET *dest,
+                                PMIB_IPFORWARD_ROW2 route, SOCKADDR_INET *best_source)
+{
+    iface v[MAX_IFACES];
+    const iface *f;
+    const BYTE *dst = (const BYTE *)&dest->Ipv6.sin6_addr;
+    BYTE src[16], pfx[16];
+    unsigned n = enum_ifaces(v), j;
+    int onlink;
+    if (luid && luid->Value) { if (!find_luid(v, n, luid)) return ERROR_FILE_NOT_FOUND; }
+    else if (index && !find_index(v, n, index)) return ERROR_FILE_NOT_FOUND;
+    f = route_for6(v, n, dst, src);
+    if (!f) return ERROR_NETWORK_UNREACHABLE;
+    if ((luid && luid->Value && luid->Value != f->luid.Value) || (index && index != f->index)) return ERROR_NETWORK_UNREACHABLE;
+    if (source && source->si_family == AF_INET6 && !is_zero16((const BYTE *)&source->Ipv6.sin6_addr) &&
+        memcmp(&source->Ipv6.sin6_addr, src, 16)) return ERROR_NETWORK_UNREACHABLE;
+    route->InterfaceLuid = f->luid;
+    route->InterfaceIndex = f->index;
+    route->DestinationPrefix.Prefix.si_family = AF_INET6;
+    route->NextHop.si_family = AF_INET6;
+    onlink = f->type == IF_TYPE_SOFTWARE_LOOPBACK || is_linklocal6(dst) || dst[0] == 0xff;
+    if (f->type == IF_TYPE_SOFTWARE_LOOPBACK) {
+        memcpy(&route->DestinationPrefix.Prefix.Ipv6.sin6_addr, dst, 16);
+        route->DestinationPrefix.PrefixLength = 128;
+    } else {
+        for (j = 0; j < f->naddr6 && !(is_linklocal6(dst) || dst[0] == 0xff); ++j) {
+            const struct shz_ip6_addr_info *a = &f->addr6[j];
+            BYTE mine[16];
+            mask_prefix6(mine, a->addr, a->prefix_len);
+            mask_prefix6(pfx, dst, a->prefix_len);
+            if (!is_linklocal6(a->addr) && !memcmp(mine, pfx, 16)) {
+                memcpy(&route->DestinationPrefix.Prefix.Ipv6.sin6_addr, pfx, 16);
+                route->DestinationPrefix.PrefixLength = a->prefix_len;
+                onlink = 1;
+                break;
+            }
+        }
+        if (!onlink && f->has_gw6) memcpy(&route->NextHop.Ipv6.sin6_addr, f->gw6, 16);
+    }
+    route->ValidLifetime = route->PreferredLifetime = 0xffffffffu;
+    route->Protocol = onlink ? MIB_IPPROTO_LOCAL : MIB_IPPROTO_NETMGMT;
+    route->Loopback = f->type == IF_TYPE_SOFTWARE_LOOPBACK;
+    route->Immortal = TRUE;
+    route->Origin = NlroRouterAdvertisement;
+    set_in6(best_source, src, f->index);
+    return NO_ERROR;
 }
 
 DLLAPI NETIO_STATUS WINAPI GetBestRoute2(NET_LUID *luid, NET_IFINDEX index, const SOCKADDR_INET *source, const SOCKADDR_INET *dest,
@@ -781,7 +974,7 @@ DLLAPI NETIO_STATUS WINAPI GetBestRoute2(NET_LUID *luid, NET_IFINDEX index, cons
     if (!dest || !route || !best_source) return ERROR_INVALID_PARAMETER;
     memset(route, 0, sizeof *route);
     memset(best_source, 0, sizeof *best_source);
-    if (dest->si_family == AF_INET6) return ERROR_NETWORK_UNREACHABLE;
+    if (dest->si_family == AF_INET6) return best_route6(luid, index, source, dest, route, best_source);
     if (dest->si_family != AF_INET) return ERROR_INVALID_PARAMETER;
     n = enum_ifaces(v);
     if (luid && luid->Value) { if (!find_luid(v, n, luid)) return ERROR_FILE_NOT_FOUND; }
@@ -872,6 +1065,13 @@ static char *arena_astr(arena *a, const char *s)
     return p;
 }
 
+static SOCKADDR_IN6 *arena_sin6(arena *a, const BYTE *addr, ULONG ifindex)
+{
+    SOCKADDR_IN6 *s = arena_take(a, sizeof *s);
+    if (s) fill_sin6(s, addr, ifindex);
+    return s;
+}
+
 static SOCKADDR_IN *arena_sin(arena *a, ULONG be)
 {
     SOCKADDR_IN *s = arena_take(a, sizeof *s);
@@ -889,6 +1089,11 @@ static void build_adapters(arena *a, const iface *v, unsigned n, ULONG family, U
         IP_ADAPTER_ADDRESSES *ad = arena_take(a, sizeof *ad);
         char guid[40];
         int v4 = f->has_addr && (family == AF_UNSPEC || family == AF_INET);
+        int v6 = family == AF_UNSPEC || family == AF_INET6;
+        IP_ADAPTER_UNICAST_ADDRESS *uprev = 0;
+        IP_ADAPTER_DNS_SERVER_ADDRESS *dprev = 0;
+        IP_ADAPTER_PREFIX *pprev = 0;
+        IP_ADAPTER_GATEWAY_ADDRESS_LH *gprev = 0;
         if (ad) {
             memset(ad, 0, sizeof *ad);
             ad->Length = sizeof *ad;
@@ -921,9 +1126,32 @@ static void build_adapters(arena *a, const iface *v, unsigned n, ULONG family, U
                 u->OnLinkPrefixLength = (UINT8)mask_bits(f->mask_be);
                 ad->FirstUnicastAddress = u;
             }
+            uprev = u;
+        }
+        if (v6 && !(flags & GAA_FLAG_SKIP_UNICAST)) {
+            unsigned k;
+            for (k = 0; k < f->naddr6; ++k) {
+                const struct shz_ip6_addr_info *ai = &f->addr6[k];
+                IP_ADAPTER_UNICAST_ADDRESS *u = arena_take(a, sizeof *u);
+                SOCKADDR_IN6 *sa = arena_sin6(a, ai->addr, f->index);
+                if (u) {
+                    memset(u, 0, sizeof *u);
+                    u->Length = sizeof *u;
+                    u->Address.lpSockaddr = (struct sockaddr *)sa;
+                    u->Address.iSockaddrLength = sizeof *sa;
+                    u->PrefixOrigin = prefix_origin6(f, ai);
+                    u->SuffixOrigin = suffix_origin6(f);
+                    u->DadState = dad_state6(ai->state);
+                    u->ValidLifetime = ai->valid_secs;
+                    u->PreferredLifetime = ai->preferred_secs;
+                    u->LeaseLifetime = ai->valid_secs;
+                    u->OnLinkPrefixLength = ai->prefix_len;
+                    if (uprev) uprev->Next = u; else ad->FirstUnicastAddress = u;
+                }
+                uprev = u;
+            }
         }
         if (v4 && !(flags & GAA_FLAG_SKIP_DNS_SERVER) && f->type != IF_TYPE_SOFTWARE_LOOPBACK) {
-            IP_ADAPTER_DNS_SERVER_ADDRESS *dprev = 0;
             unsigned k;
             for (k = 0; k < 2; ++k) {
                 IP_ADAPTER_DNS_SERVER_ADDRESS *d;
@@ -941,9 +1169,23 @@ static void build_adapters(arena *a, const iface *v, unsigned n, ULONG family, U
                 dprev = d;
             }
         }
+        if (v6 && !(flags & GAA_FLAG_SKIP_DNS_SERVER) && f->type != IF_TYPE_SOFTWARE_LOOPBACK) {
+            unsigned k;
+            for (k = 0; k < f->ndns6; ++k) {
+                IP_ADAPTER_DNS_SERVER_ADDRESS *d = arena_take(a, sizeof *d);
+                SOCKADDR_IN6 *sa = arena_sin6(a, f->dns6[k], f->index);
+                if (d) {
+                    memset(d, 0, sizeof *d);
+                    d->Length = sizeof *d;
+                    d->Address.lpSockaddr = (struct sockaddr *)sa;
+                    d->Address.iSockaddrLength = sizeof *sa;
+                    if (dprev) dprev->Next = d; else ad->FirstDnsServerAddress = d;
+                }
+                dprev = d;
+            }
+        }
         if (v4 && (flags & GAA_FLAG_INCLUDE_PREFIX)) {
             /* Windows lists three prefixes per IPv4 address: the subnet, the address itself and the subnet broadcast */
-            IP_ADAPTER_PREFIX *pprev = 0;
             unsigned k;
             for (k = 0; k < 3; ++k) {
                 IP_ADAPTER_PREFIX *p = arena_take(a, sizeof *p);
@@ -960,6 +1202,26 @@ static void build_adapters(arena *a, const iface *v, unsigned n, ULONG family, U
                 pprev = p;
             }
         }
+        if (v6 && (flags & GAA_FLAG_INCLUDE_PREFIX)) {
+            unsigned k;
+            for (k = 0; k < 2 * f->naddr6; ++k) {                   /* per address: its on-link prefix, then itself */
+                const struct shz_ip6_addr_info *ai = &f->addr6[k / 2];
+                IP_ADAPTER_PREFIX *p = arena_take(a, sizeof *p);
+                BYTE pfx[16];
+                SOCKADDR_IN6 *sa;
+                mask_prefix6(pfx, ai->addr, (k & 1) ? 128 : ai->prefix_len);
+                sa = arena_sin6(a, pfx, f->index);
+                if (p) {
+                    memset(p, 0, sizeof *p);
+                    p->Length = sizeof *p;
+                    p->Address.lpSockaddr = (struct sockaddr *)sa;
+                    p->Address.iSockaddrLength = sizeof *sa;
+                    p->PrefixLength = (k & 1) ? 128 : ai->prefix_len;
+                    if (pprev) pprev->Next = p; else ad->FirstPrefix = p;
+                }
+                pprev = p;
+            }
+        }
         if (v4 && (flags & GAA_FLAG_INCLUDE_GATEWAYS) && f->gw_be) {
             IP_ADAPTER_GATEWAY_ADDRESS_LH *g = arena_take(a, sizeof *g);
             SOCKADDR_IN *sa = arena_sin(a, f->gw_be);
@@ -969,6 +1231,18 @@ static void build_adapters(arena *a, const iface *v, unsigned n, ULONG family, U
                 g->Address.lpSockaddr = (struct sockaddr *)sa;
                 g->Address.iSockaddrLength = sizeof *sa;
                 ad->FirstGatewayAddress = g;
+            }
+            gprev = g;
+        }
+        if (v6 && (flags & GAA_FLAG_INCLUDE_GATEWAYS) && f->has_gw6) {
+            IP_ADAPTER_GATEWAY_ADDRESS_LH *g = arena_take(a, sizeof *g);
+            SOCKADDR_IN6 *sa = arena_sin6(a, f->gw6, f->index);
+            if (g) {
+                memset(g, 0, sizeof *g);
+                g->Length = sizeof *g;
+                g->Address.lpSockaddr = (struct sockaddr *)sa;
+                g->Address.iSockaddrLength = sizeof *sa;
+                if (gprev) gprev->Next = g; else ad->FirstGatewayAddress = g;
             }
         }
         if (v4 && f->dhcp && f->dhcp_server_be) {
@@ -986,10 +1260,12 @@ static void build_adapters(arena *a, const iface *v, unsigned n, ULONG family, U
             ad->Mtu = f->mtu;
             ad->IfType = f->type;
             ad->OperStatus = f->up ? IfOperStatusUp : IfOperStatusDown;
-            ad->Ipv6IfIndex = 0;
+            ad->Ipv6IfIndex = f->index;
+            ad->Ipv6Enabled = 1;
+            ad->ZoneIndices[1] = ad->ZoneIndices[2] = f->index;     /* interface- and link-local scope zones */
             ad->TransmitLinkSpeed = ad->ReceiveLinkSpeed = f->speed;
             ad->Ipv4Metric = f->type == IF_TYPE_SOFTWARE_LOOPBACK ? 75 : 25;
-            ad->Ipv6Metric = 0;
+            ad->Ipv6Metric = f->type == IF_TYPE_SOFTWARE_LOOPBACK ? 75 : 25;
             ad->Luid = f->luid;
             ad->CompartmentId = 1;                                     /* NET_IF_COMPARTMENT_ID_PRIMARY */
             ad->NetworkGuid = f->guid;
@@ -1293,6 +1569,42 @@ static SRWLOCK g_cb_lock = SRWLOCK_INIT;   /* held shared while callbacks run, e
 static notify *g_list;
 static HANDLE g_thread;
 static struct shz_net_info g_last;
+static struct shz_net6_info g_last6;
+
+/* the parts of the IPv6 configuration whose change is notified (not lifetimes or counters) */
+static int has_addr6(const struct shz_net6_info *in, const BYTE *a)
+{
+    unsigned i;
+    for (i = 0; i < in->naddr; ++i) if (in->addr[i].state != 1 && !memcmp(in->addr[i].addr, a, 16)) return 1;
+    return 0;
+}
+
+static int info6_changed(const struct shz_net6_info *a, const struct shz_net6_info *b, int *route)
+{
+    unsigned i;
+    int addr = a->ndns != b->ndns || memcmp(a->dns, b->dns, sizeof a->dns);
+    for (i = 0; i < a->naddr; ++i) if (a->addr[i].state != 1 && !has_addr6(b, a->addr[i].addr)) addr = 1;
+    for (i = 0; i < b->naddr; ++i) if (b->addr[i].state != 1 && !has_addr6(a, b->addr[i].addr)) addr = 1;
+    *route = memcmp(a->gateway, b->gateway, 16) != 0;
+    return addr || *route;
+}
+
+/* one unicast callback per IPv6 address that appeared or went away */
+static void unicast6_callbacks(const notify *e, const iface *eth, const struct shz_net6_info *old, const struct shz_net6_info *now)
+{
+    unsigned i;
+    MIB_UNICASTIPADDRESS_ROW row;
+    for (i = 0; i < now->naddr; ++i)
+        if (now->addr[i].state != 1 && !has_addr6(old, now->addr[i].addr)) {
+            fill_unicast_row6(eth, &now->addr[i], &row);
+            ((PUNICAST_IPADDRESS_CHANGE_CALLBACK)e->callback)(e->context, &row, MibAddInstance);
+        }
+    for (i = 0; i < old->naddr; ++i)
+        if (old->addr[i].state != 1 && !has_addr6(now, old->addr[i].addr)) {
+            fill_unicast_row6(eth, &old->addr[i], &row);
+            ((PUNICAST_IPADDRESS_CHANGE_CALLBACK)e->callback)(e->context, &row, MibDeleteInstance);
+        }
+}
 
 static int info_changed(const struct shz_net_info *a, const struct shz_net_info *b, int *route)
 {
@@ -1316,17 +1628,24 @@ static DWORD WINAPI watcher(LPVOID arg)
     (void)arg;
     for (;;) {
         struct shz_net_info now;
-        int route = 0;
+        struct shz_net6_info now6, old6;
+        int route = 0, route6 = 0, changed4, changed6;
         notify *e, *fired = 0, **pp;
         Sleep(500);
         if (!query_info(&now)) continue;
+        query_info6(&now6);
         AcquireSRWLockExclusive(&g_lock);
         if (!g_list) { g_thread = 0; ReleaseSRWLockExclusive(&g_lock); return 0; }
-        if (!info_changed(&g_last, &now, &route)) { ReleaseSRWLockExclusive(&g_lock); continue; }
+        changed4 = info_changed(&g_last, &now, &route);
+        changed6 = info6_changed(&g_last6, &now6, &route6);
+        if (!changed4 && !changed6) { ReleaseSRWLockExclusive(&g_lock); continue; }
         g_last = now;
+        old6 = g_last6;
+        g_last6 = now6;
         /* one-shot OVERLAPPED registrations leave the list and complete; callback registrations stay */
         for (pp = &g_list; (e = *pp) != 0;) {
-            if (e->kind == 0 || (e->kind == 1 && route)) { *pp = e->next; e->next = fired; fired = e; }
+            /* NotifyAddrChange / NotifyRouteChange are IPv4 notifications on Windows */
+            if ((e->kind == 0 && changed4) || (e->kind == 1 && route)) { *pp = e->next; e->next = fired; fired = e; }
             else pp = &e->next;
         }
         ReleaseSRWLockExclusive(&g_lock);
@@ -1340,9 +1659,29 @@ static DWORD WINAPI watcher(LPVOID arg)
             if (!eth) continue;
             if (e->kind == 2) {
                 MIB_IPINTERFACE_ROW row;
-                fill_ipif_row(eth, &row);
-                ((PIPINTERFACE_CHANGE_CALLBACK)e->callback)(e->context, &row, MibParameterNotification);
-            } else if (e->kind == 3) {
+                if (e->family != AF_INET6 && changed4) {
+                    fill_ipif_row(eth, AF_INET, &row);
+                    ((PIPINTERFACE_CHANGE_CALLBACK)e->callback)(e->context, &row, MibParameterNotification);
+                }
+                if (e->family != AF_INET && changed6) {
+                    fill_ipif_row(eth, AF_INET6, &row);
+                    ((PIPINTERFACE_CHANGE_CALLBACK)e->callback)(e->context, &row, MibParameterNotification);
+                }
+                continue;
+            }
+            if (e->kind == 3 && e->family != AF_INET && changed6) unicast6_callbacks(e, eth, &old6, &now6);
+            if (e->kind == 4 && e->family != AF_INET && route6) {
+                MIB_IPFORWARD_ROW2 row;
+                memset(&row, 0, sizeof row);
+                row.InterfaceLuid = eth->luid;
+                row.InterfaceIndex = eth->index;
+                row.DestinationPrefix.Prefix.si_family = AF_INET6;
+                set_in6(&row.NextHop, eth->has_gw6 ? eth->gw6 : old6.gateway, eth->index);
+                row.Protocol = MIB_IPPROTO_NETMGMT;
+                ((PIPFORWARD_CHANGE_CALLBACK)e->callback)(e->context, &row, eth->has_gw6 ? MibAddInstance : MibDeleteInstance);
+            }
+            if (e->family == AF_INET6) continue;
+            if (e->kind == 3 && changed4) {
                 MIB_UNICASTIPADDRESS_ROW row;
                 fill_unicast_row(eth, &row);
                 if (!eth->has_addr) row.Address.Ipv4.sin_addr.s_addr = g_last.ip_be;
@@ -1369,6 +1708,7 @@ static DWORD register_locked(notify *e)
 {
     if (!g_thread) {
         query_info(&g_last);
+        query_info6(&g_last6);
         g_thread = CreateThread(0, 0, watcher, 0, 0, 0);
         if (!g_thread) return GetLastError() ? GetLastError() : ERROR_NOT_ENOUGH_MEMORY;
     }

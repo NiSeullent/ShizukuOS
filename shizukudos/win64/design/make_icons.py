@@ -256,6 +256,16 @@ def icon_music(a):
     return a.body("#ff7a9c", "#d8175f", rings + note)
 
 
+def icon_sound_manager(a):
+    """Three faders of different settings over a soft arc of sound."""
+    arcs = "".join(stroke(f"M{128 - r} 132 A{r} {r} 0 0 1 {128 + r} 132", "#ffffff", 4, 'stroke-opacity="0.18"') for r in (62, 86))
+    faders = "".join(rrect(x - 5, 66, 10, 124, 5, "#000000", 'opacity="0.28"')
+                     + rrect(x - 5, y, 10, 190 - y, 5, "#7ff3df")
+                     + rrect(x - 20, y - 13, 40, 26, 13, a.linear(["#ffffff", "#d3dbe8"]), f'filter="{a.shadow(4, 4, 0.4, "#03222c")}"')
+                     for x, y in ((80, 140), (128, 94), (176, 122)))
+    return a.body("#1f9fb0", "#0d3a5c", arcs + faders)
+
+
 def icon_media_center(a):
     screen = (rrect(46, 62, 164, 108, 18, a.linear(["#ffffff", "#c9c4ff"]), f'filter="{a.shadow(8, 9, 0.5, "#10063a")}"')
               + rrect(56, 72, 144, 88, 10, a.linear(["#2b1a6b", "#7a2fb8", "#ff6a7a"], 0, 0, 1, 1))
@@ -332,6 +342,19 @@ def icon_clock(a):
          + f'<g filter="{a.shadow(3, 2, 0.3)}">' + stroke("M128 124 L98 102", "#1b1e28", 11) + stroke("M128 124 L170 82", "#1b1e28", 8)
          + stroke("M118 138 L152 92", "#ff8a1f", 4) + circle(128, 124, 9, "#ff8a1f") + circle(128, 124, 3.5, "#ffffff") + "</g>")
     return a.body("#434a5e", "#171a24", f)
+
+
+def icon_sandbox(a):
+    # a sandbox seen from above and ahead: a wooden rim, raked sand, a padlock standing in it
+    pit = (path("M128 92 L222 140 L128 190 L34 140 Z", a.linear(["#f6dca2", "#dfb566"]), f'filter="{a.shadow(8, 8, 0.45, "#04231f")}"')
+           + stroke("M84 140 L128 163 L172 140", "#c99b4c", 5) + stroke("M102 156 L128 170 L154 156", "#c99b4c", 5))
+    rim = (path("M34 140 L128 190 L128 212 L34 162 Z", a.linear(["#b9793c", "#8a5423"]))
+           + path("M222 140 L128 190 L128 212 L222 162 Z", a.linear(["#9a6029", "#6e3f16"]))
+           + stroke("M128 92 L222 140 L128 190 L34 140 Z", "#e0a35c", 9))
+    lock = (stroke("M104 104 v-20 a24 24 0 0 1 48 0 v20", "#e9eef5", 13)
+            + rrect(88, 98, 80, 62, 16, a.linear(["#ffffff", "#c3cede"]), f'filter="{a.shadow(6, 5, 0.45, "#4a3305")}"')
+            + circle(128, 123, 10, "#1d5f63") + rrect(123, 126, 10, 20, 5, "#1d5f63"))
+    return a.body("#35c2ad", "#0e5f63", pit + rim + lock)
 
 
 def icon_archive(a):
@@ -558,10 +581,10 @@ def icon_file_archive(a):
 
 ICONS = {
     "files": icon_files, "settings": icon_settings, "terminal": icon_terminal, "editor": icon_editor,
-    "photos": icon_photos, "music": icon_music, "media-center": icon_media_center, "browser": icon_browser,
+    "photos": icon_photos, "music": icon_music, "media-center": icon_media_center, "sound-manager": icon_sound_manager, "browser": icon_browser,
     "calculator": icon_calculator, "paint": icon_paint, "taskmgr": icon_taskmgr, "clock": icon_clock,
     "archive": icon_archive, "sysinfo": icon_sysinfo, "charmap": icon_charmap, "snake": icon_snake,
-    "reversi": icon_reversi, "sudoku": icon_sudoku, "mines": icon_mines, "popion": icon_popion, "launcher": icon_launcher,
+    "reversi": icon_reversi, "sandbox": icon_sandbox, "sudoku": icon_sudoku, "mines": icon_mines, "popion": icon_popion, "launcher": icon_launcher,
     "search": icon_search, "run": icon_run, "app": icon_app, "shizukuos": icon_shizukuos,
     "folder": icon_folder, "folder-documents": icon_folder_documents, "folder-downloads": icon_folder_downloads,
     "folder-pictures": icon_folder_pictures, "folder-music": icon_folder_music, "folder-videos": icon_folder_videos,

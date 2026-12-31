@@ -138,6 +138,7 @@ DLLAPI INT_PTR WINAPI DialogBoxParamA(HINSTANCE instance, LPCSTR resource, HWND 
     int units;
     if (!resource) { SetLastError(ERROR_INVALID_PARAMETER); return -1; }
     if (owner && !IsWindow(owner)) return 0;                 /* documented invalid-owner return */
+    u32_ansi_proc_add((uint64_t)(uintptr_t)procedure);
     if (IS_INTRESOURCE(resource)) name = (LPCWSTR)resource;
     else {
         units = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, resource, -1, 0, 0);

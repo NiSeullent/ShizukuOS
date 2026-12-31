@@ -6,22 +6,24 @@
  * Implemented exactly what has a body here; everything else is simply absent from the export table.
  *
  * Deliberate limits (all documented, none silent):
- *  - IPv4 only. socket(AF_INET6) fails with WSAEAFNOSUPPORT; inet_pton/inet_ntop still convert IPv6 text (pure formatting).
+ *  - IPv4 and IPv6 (AF_INET6 sockets; IPV6_V6ONLY defaults to on as in Windows). The only IPv6 zone (scope id) is the Ethernet
+ *    interface (2). getaddrinfo orders results by a subset of RFC 6724. gethostbyname, gethostbyaddr and the RnR
+ *    (WSALookupService) answers are IPv4 only; WSAStringToAddress/WSAAddressToString are not implemented.
  *  - WSASend/WSARecv/WSASendTo/WSARecvFrom/WSAIoctl are synchronous and fail with WSAEOPNOTSUPP when
  *    an OVERLAPPED or completion routine is supplied. WSAEventSelect/WSAEnumNetworkEvents are implemented (kernel side).
- *  - ConnectEx/DisconnectEx/AcceptEx (overlapped only) use real IPv4 TCP and native IRPs with events/IOCP. No raw sockets or extension APCs.
+ *  - ConnectEx/DisconnectEx/AcceptEx (overlapped only) use real TCP and native IRPs with events/IOCP. No raw sockets or extension APCs.
  *  - inet_ntoa uses a process-wide static buffer (Windows uses per-thread storage).
  *  - gethostbyaddr reads genuine IPv4 records from system drivers\\etc\\hosts only; no PTR, NetBIOS or IPv6 reverse provider.
  *    Missing hosts database is WSANO_RECOVERY; an absent address is WSAHOST_NOT_FOUND. No numeric-name fallback.
  *  - getprotobyname/getprotobynumber read the actual system drivers\\etc\\protocols database.
  *    Protocol, host and service structures belong to the calling thread; host-name/address calls share one hostent.
- *  - getaddrinfo: numeric hosts, "localhost", and A-record DNS lookups; service names come from a small built-in table.
+ *  - getaddrinfo: numeric hosts, "localhost", and A / AAAA DNS lookups; service names come from a small built-in table.
  *  - getservbyname reads the actual system drivers\\etc\\services database. No database means WSANO_RECOVERY;
  *    an unknown name means WSAHOST_NOT_FOUND, a known name without the requested protocol means WSANO_DATA.
  *    Returned storage belongs to the calling thread.
- *  - GetNameInfoW: numeric IPv4/IPv6 (including scope IDs), table service names and decimal fallback; no reverse DNS.
+ *  - GetNameInfoW / getnameinfo: numeric IPv4/IPv6 (including scope IDs), table service names and decimal fallback; no reverse DNS.
  *  - Winsock error codes are the standard values; the kernel reports them as NTSTATUS 0xE0A0xxxx (net.h NET_ERR).
- *  - Catalog: one transport provider built into this DLL ("Shizuku Tcpip", entries TCP/IPv4 and UDP/IPv4) and one namespace
+ *  - Catalog: one transport provider built into this DLL ("Shizuku Tcpip", entries TCP and UDP for IPv4 and IPv6) and one namespace
  *    provider (NS_DNS, the kernel resolver). WSAEnumProtocols / WSCEnumProtocols / WSCGetProviderPath / WSAEnumNameSpaceProviders
  *    describe exactly these. The DNS namespace answers host-name lookups (WSALookupService*, GetAddrInfoExW) and cannot register
  *    services (WSASetService fails with WSAEOPNOTSUPP); other namespaces (NLA, NTDS, ...) have no provider.
@@ -61,7 +63,7 @@ NTSTATUS NTAPI_ NtShzSockSetOpt(ULONG_PTR s, ULONG_PTR level, ULONG_PTR opt, con
 NTSTATUS NTAPI_ NtShzSockGetOpt(ULONG_PTR s, ULONG_PTR level, ULONG_PTR opt, void *val, PULONG len);
 NTSTATUS NTAPI_ NtShzSockIoctl(ULONG_PTR s, ULONG_PTR cmd, const void *in, ULONG_PTR inlen, void *out, ULONG_PTR outlen, PULONG ret);
 NTSTATUS NTAPI_ NtShzSockPoll(void *entries, ULONG_PTR count, ULONG_PTR timeout_ms, PULONG ready);
-NTSTATUS NTAPI_ NtShzNetResolve(const char *name, ULONG_PTR namelen, ULONG *results, ULONG_PTR max, PULONG count, ULONG_PTR server_be, ULONG_PTR port);
+NTSTATUS NTAPI_ NtShzNetResolve(const char *name, ULONG_PTR namelen, void *results, ULONG_PTR max, PULONG count, ULONG_PTR server, ULONG_PTR port);
 NTSTATUS NTAPI_ NtShzNetQuery(ULONG_PTR cls, void *buf, ULONG_PTR len, PULONG ret);
 
 /* ---- compiler support (no C runtime here) ---- */
@@ -363,10 +365,13 @@ DLLAPI LPCWSTR WSAAPI InetNtopW(INT Family, LPCVOID pAddr, LPWSTR pStringBuf, si
 }
 
 /* ---------------------------------------------------------------- sockets */
-static int sockaddr_in_check(const struct sockaddr *sa, int len)
+/* The kernel checks that the family matches the socket. */
+static int sockaddr_check(const struct sockaddr *sa, int len)
 {
     if (!sa || len < (int)sizeof(struct sockaddr_in))
         return fail_code(WSAEFAULT);
+    if (sa->sa_family == AF_INET6)
+        return len < (int)sizeof(struct sockaddr_in6) ? fail_code(WSAEFAULT) : 0;
     if (sa->sa_family != AF_INET)
         return fail_code(WSAEAFNOSUPPORT);
     return 0;
@@ -391,7 +396,7 @@ DLLAPI SOCKET WSAAPI WSASocketW(int af, int type, int protocol, LPWSAPROTOCOL_IN
     if (af == AF_UNSPEC && protocol) {
         if (protocol == IPPROTO_TCP || protocol == IPPROTO_UDP) af = AF_INET;
     }
-    if (af != AF_INET) { SetLastError(WSAEAFNOSUPPORT); return INVALID_SOCKET; }
+    if (af != AF_INET && af != AF_INET6) { SetLastError(WSAEAFNOSUPPORT); return INVALID_SOCKET; }
     st = NtShzSocket((ULONG_PTR)af, (ULONG_PTR)(ULONG)type, (ULONG_PTR)(ULONG)protocol, &h);
     if (st) { SetLastError((DWORD)map_status(st)); return INVALID_SOCKET; }
     { ULONG attributes = dwFlags;                         /* default inheritable; NO_HANDLE_INHERIT explicitly clears it */
@@ -416,7 +421,7 @@ DLLAPI int WSAAPI closesocket(SOCKET s)
 DLLAPI int WSAAPI bind(SOCKET s, const struct sockaddr *name, int namelen)
 {
     NEED_INIT(SOCKET_ERROR);
-    if (sockaddr_in_check(name, namelen)) return SOCKET_ERROR;
+    if (sockaddr_check(name, namelen)) return SOCKET_ERROR;
     { NTSTATUS st = NtShzSockBind(s, name, (ULONG_PTR)(ULONG)namelen); return st ? fail(st) : 0; }
 }
 
@@ -440,7 +445,7 @@ DLLAPI int WSAAPI connect(SOCKET s, const struct sockaddr *name, int namelen)
 {
     NEED_INIT(SOCKET_ERROR);
     if (!name || namelen < 2) return fail_code(WSAEFAULT);
-    if (name->sa_family != AF_UNSPEC && sockaddr_in_check(name, namelen)) return SOCKET_ERROR;
+    if (name->sa_family != AF_UNSPEC && sockaddr_check(name, namelen)) return SOCKET_ERROR;
     { NTSTATUS st = NtShzSockConnect(s, name, (ULONG_PTR)(ULONG)namelen); return st ? fail(st) : 0; }
 }
 
@@ -463,7 +468,7 @@ static int do_send(SOCKET s, const char *buf, int len, int flags, const struct s
     NTSTATUS st;
     NEED_INIT(SOCKET_ERROR);
     if (len < 0 || (len && !buf)) return fail_code(WSAEFAULT);
-    if (to && sockaddr_in_check(to, tolen)) return SOCKET_ERROR;
+    if (to && sockaddr_check(to, tolen)) return SOCKET_ERROR;
     st = NtShzSockSend(s, buf, (ULONG_PTR)(ULONG)len, (ULONG_PTR)(ULONG)flags, to, (ULONG_PTR)(ULONG)tolen, &sent);
     if (st) return fail(st);
     return (int)sent;
@@ -1298,26 +1303,163 @@ static int service_port(const char *service, int numeric_only, unsigned *port)
     return WSATYPE_NOT_FOUND;
 }
 
-/* Resolves `node` to up to 8 IPv4 addresses (network byte order). Returns 0 or a Winsock error code. */
-static int resolve_node(const char *node, int flags, ULONG *addrs, unsigned *n)
+/* A resolved address: the kernel's struct shz_addr (net.h). IPv4 is carried in the v4-mapped form. */
+typedef struct { USHORT family, pad; ULONG scope; UCHAR addr[16]; } shz_addr_t;
+#define SHZ_RESOLVE_EX    0x10000u
+#define SHZ_RESOLVE_A     0x20000u
+#define SHZ_RESOLVE_AAAA  0x40000u
+#define AI_MAX_ADDR 16
+
+static void set_v4(shz_addr_t *a, ULONG addr_be)
 {
-    ULONG host;
-    ULONG count = 0;
+    memset(a, 0, sizeof *a);
+    a->family = AF_INET;
+    a->addr[10] = a->addr[11] = 0xff;
+    memcpy(a->addr + 12, &addr_be, 4);
+}
+
+static void set_v6(shz_addr_t *a, const unsigned char *b16, ULONG scope)
+{
+    memset(a, 0, sizeof *a);
+    a->family = AF_INET6;
+    a->scope = scope;
+    memcpy(a->addr, b16, 16);
+}
+
+/* "2001:db8::1" or "fe80::1%2" (numeric zone only). */
+static int parse_ipv6(const char *s, shz_addr_t *out)
+{
+    char text[64];
+    unsigned char b[16];
+    ULONG scope = 0;
+    size_t i;
+    for (i = 0; s[i] && s[i] != '%'; ++i) {
+        if (i >= sizeof text - 1) return 0;
+        text[i] = s[i];
+    }
+    text[i] = 0;
+    if (s[i] == '%') {
+        const char *z = s + i + 1;
+        if (!*z) return 0;
+        for (; *z; ++z) {
+            if (*z < '0' || *z > '9' || scope > 100000000u) return 0;
+            scope = scope * 10 + (ULONG)(*z - '0');
+        }
+    }
+    if (!pton6(text, b)) return 0;
+    set_v6(out, b, scope);
+    return 1;
+}
+
+/* RFC 6724 attributes of an address in 16-byte form. */
+static int addr_is_v4(const UCHAR *a) { static const UCHAR p[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff}; return !memcmp(a, p, 12); }
+static int addr_is_loopback(const UCHAR *a) { static const UCHAR one[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}; return !memcmp(a, one, 16); }
+static int addr_scope(const UCHAR *a)
+{
+    if (addr_is_v4(a)) return a[12] == 127 || (a[12] == 169 && a[13] == 254) ? 2 : 14;
+    if (addr_is_loopback(a) || (a[0] == 0xfe && (a[1] & 0xc0) == 0x80)) return 2;
+    if (a[0] == 0xfe && (a[1] & 0xc0) == 0xc0) return 5;
+    return 14;
+}
+static void addr_policy(const UCHAR *a, int *precedence, int *label)
+{
+    int p = 40, l = 1;
+    if (addr_is_loopback(a)) { p = 50; l = 0; }
+    else if (addr_is_v4(a)) { p = 35; l = 4; }
+    else if (a[0] == 0x20 && a[1] == 0x02) { p = 30; l = 2; }
+    else if (a[0] == 0x20 && a[1] == 0x01 && !a[2] && !a[3]) { p = 5; l = 5; }
+    else if ((a[0] & 0xfe) == 0xfc) { p = 3; l = 13; }
+    else if (a[0] == 0xfe && (a[1] & 0xc0) == 0xc0) { p = 1; l = 11; }
+    *precedence = p; *label = l;
+}
+
+/* Destination address selection: usable destinations first (the stack has a source for them), then matching scope and
+ * label, higher precedence, smaller scope; otherwise the resolver's order. */
+static void order_addresses(shz_addr_t *a, unsigned n)
+{
+    ULONG key[AI_MAX_ADDR];
+    unsigned i, j;
+    if (n < 2) return;
+    for (i = 0; i < n; ++i) {
+        struct { UCHAR dst[16], src[16]; } q;
+        ULONG ret = 0;
+        int precedence, label, src_precedence, src_label, usable;
+        memcpy(q.dst, a[i].addr, 16);
+        usable = NtShzNetQuery(7, &q, sizeof q, &ret) == 0;
+        addr_policy(a[i].addr, &precedence, &label);
+        src_label = -1;
+        if (usable) addr_policy(q.src, &src_precedence, &src_label);
+        key[i] = ((ULONG)usable << 24) | ((ULONG)(usable && addr_scope(q.src) == addr_scope(a[i].addr)) << 23) |
+                 ((ULONG)(usable && src_label == label) << 22) | ((ULONG)precedence << 8) | (ULONG)(15 - addr_scope(a[i].addr));
+    }
+    for (i = 1; i < n; ++i) {                               /* stable insertion sort, highest key first */
+        const shz_addr_t v = a[i];
+        const ULONG k = key[i];
+        for (j = i; j && key[j - 1] < k; --j) { a[j] = a[j - 1]; key[j] = key[j - 1]; }
+        a[j] = v;
+        key[j] = k;
+    }
+}
+
+/* Resolves `node` for `family` (AF_UNSPEC, AF_INET or AF_INET6). Returns 0 or a Winsock error code. */
+static int resolve_node_family(const char *node, int flags, int family, shz_addr_t *out, unsigned max, unsigned *n)
+{
+    ULONG host, count = 0;
     NTSTATUS st;
-    size_t len = strlen(node);
-    if (parse_ipv4_loose(node, &host)) { addrs[0] = htonl((u_long)host); *n = 1; return 0; }
+    const size_t len = strlen(node);
+    const int mapped = family == AF_INET6 && (flags & AI_V4MAPPED);
+    ULONG want;
+    unsigned i, k;
+    if (parse_ipv4_loose(node, &host)) {
+        if (family == AF_INET6 && !mapped) return WSAHOST_NOT_FOUND;
+        set_v4(&out[0], htonl((u_long)host));
+        if (mapped) out[0].family = AF_INET6;
+        *n = 1;
+        return 0;
+    }
+    if (parse_ipv6(node, &out[0])) {
+        if (family == AF_INET) return WSAHOST_NOT_FOUND;
+        *n = 1;
+        return 0;
+    }
     if (flags & AI_NUMERICHOST) return WSAHOST_NOT_FOUND;
-    st = NtShzNetResolve(node, len, addrs, 8, &count, 0, 0);
+    if (len > 253) return WSAHOST_NOT_FOUND;
+    want = family == AF_INET ? SHZ_RESOLVE_A : family == AF_INET6 && !mapped ? SHZ_RESOLVE_AAAA : SHZ_RESOLVE_A | SHZ_RESOLVE_AAAA;
+    st = NtShzNetResolve(node, len | SHZ_RESOLVE_EX | want, out, max, &count, 0, 0);
     if (st) return map_status(st);
+    if (mapped) {                                           /* AAAA records if there are any (or AI_ALL), else mapped A */
+        unsigned native = 0;
+        for (i = 0; i < count; ++i) native += out[i].family == AF_INET6;
+        for (i = 0, k = 0; i < count; ++i) {
+            if (out[i].family == AF_INET && native && !(flags & AI_ALL)) continue;
+            out[k] = out[i];
+            out[k++].family = AF_INET6;
+        }
+        count = k;
+    }
+    order_addresses(out, count);
     *n = count;
     return count ? 0 : WSAHOST_NOT_FOUND;
+}
+
+/* The IPv4 addresses (network byte order, at most 8) for the IPv4-only interfaces. */
+static int resolve_node(const char *node, int flags, ULONG *addrs, unsigned *n)
+{
+    shz_addr_t a[AI_MAX_ADDR];
+    unsigned count = 0, i, k = 0;
+    const int rc = resolve_node_family(node, flags, AF_INET, a, 8, &count);
+    if (rc) return rc;
+    for (i = 0; i < count && k < 8; ++i)
+        if (a[i].family == AF_INET) memcpy(&addrs[k++], a[i].addr + 12, 4);
+    *n = k;
+    return k ? 0 : WSAHOST_NOT_FOUND;
 }
 
 struct ai_plan {
     int family, socktype, protocol;
     unsigned nsock;
     struct { int type, proto; } socks[2];
-    ULONG addrs[8];
+    shz_addr_t addrs[AI_MAX_ADDR];
     unsigned naddr, port;
     const char *canon;
 };
@@ -1325,9 +1467,8 @@ struct ai_plan {
 static int plan_addrinfo(const char *node, const char *service, int flags, int family, int socktype, int protocol, struct ai_plan *p)
 {
     int rc;
-    unsigned i;
     memset(p, 0, sizeof *p);
-    if (family != AF_UNSPEC && family != AF_INET) return family == AF_INET6 ? WSAHOST_NOT_FOUND : WSAEAFNOSUPPORT;
+    if (family != AF_UNSPEC && family != AF_INET && family != AF_INET6) return WSAEAFNOSUPPORT;
     if (!node && !service) return WSAHOST_NOT_FOUND;
     if (socktype == 0) {
         if (protocol == 0 || protocol == IPPROTO_TCP) { p->socks[p->nsock].type = SOCK_STREAM; p->socks[p->nsock++].proto = IPPROTO_TCP; }
@@ -1343,14 +1484,19 @@ static int plan_addrinfo(const char *node, const char *service, int flags, int f
     rc = service_port(service, (flags & AI_NUMERICSERV) != 0, &p->port);
     if (rc) return rc;
     if (!node) {
-        p->addrs[0] = (flags & AI_PASSIVE) ? htonl(INADDR_ANY) : htonl(INADDR_LOOPBACK);
-        p->naddr = 1;
+        if (family != AF_INET) {                            /* :: / ::1 first, then 0.0.0.0 / 127.0.0.1 */
+            unsigned char b[16];
+            memset(b, 0, 16);
+            if (!(flags & AI_PASSIVE)) b[15] = 1;
+            set_v6(&p->addrs[p->naddr++], b, 0);
+        }
+        if (family != AF_INET6)
+            set_v4(&p->addrs[p->naddr++], (flags & AI_PASSIVE) ? htonl(INADDR_ANY) : htonl(INADDR_LOOPBACK));
     } else {
-        rc = resolve_node(node, flags, p->addrs, &p->naddr);
+        rc = resolve_node_family(node, flags, family, p->addrs, AI_MAX_ADDR, &p->naddr);
         if (rc) return rc;
     }
     p->canon = (flags & AI_CANONNAME) && node ? node : 0;
-    (void)i;
     return 0;
 }
 
@@ -1360,6 +1506,24 @@ static void fill_sockaddr(struct sockaddr_in *sa, ULONG addr_be, unsigned port)
     sa->sin_family = AF_INET;
     sa->sin_port = htons((u_short)port);
     sa->sin_addr.s_addr = addr_be;
+}
+
+/* Fills the sockaddr of `a`'s family (space for a sockaddr_in6) and returns its size. */
+static size_t fill_sockaddr_any(void *out, const shz_addr_t *a, unsigned port)
+{
+    struct sockaddr_in6 *sa6 = out;
+    ULONG v4;
+    if (a->family != AF_INET6) {
+        memcpy(&v4, a->addr + 12, 4);
+        fill_sockaddr(out, v4, port);
+        return sizeof(struct sockaddr_in);
+    }
+    memset(sa6, 0, sizeof *sa6);
+    sa6->sin6_family = AF_INET6;
+    sa6->sin6_port = htons((u_short)port);
+    memcpy(&sa6->sin6_addr, a->addr, 16);
+    sa6->sin6_scope_id = a->scope;
+    return sizeof *sa6;
 }
 
 DLLAPI int WSAAPI getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res)
@@ -1377,16 +1541,15 @@ DLLAPI int WSAAPI getaddrinfo(const char *node, const char *service, const struc
     for (a = 0; a < p.naddr; ++a)
         for (k = 0; k < p.nsock; ++k) {
             const size_t canon_len = p.canon && !head ? strlen(p.canon) + 1 : 0;
-            struct addrinfo *ai = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *ai + sizeof(struct sockaddr_in) + canon_len);
+            struct addrinfo *ai = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *ai + sizeof(struct sockaddr_in6) + canon_len);
             if (!ai) { freeaddrinfo(head); SetLastError(WSA_NOT_ENOUGH_MEMORY); return WSA_NOT_ENOUGH_MEMORY; }
-            ai->ai_family = AF_INET;
+            ai->ai_family = p.addrs[a].family;
             ai->ai_socktype = p.socks[k].type;
             ai->ai_protocol = p.socks[k].proto;
-            ai->ai_addrlen = sizeof(struct sockaddr_in);
             ai->ai_addr = (struct sockaddr *)(ai + 1);
-            fill_sockaddr((struct sockaddr_in *)ai->ai_addr, p.addrs[a], p.port);
+            ai->ai_addrlen = fill_sockaddr_any(ai->ai_addr, &p.addrs[a], p.port);
             if (canon_len) {
-                ai->ai_canonname = (char *)(ai->ai_addr) + sizeof(struct sockaddr_in);
+                ai->ai_canonname = (char *)(ai->ai_addr) + sizeof(struct sockaddr_in6);
                 memcpy(ai->ai_canonname, p.canon, canon_len);
             }
             *tail = ai;
@@ -1488,6 +1651,18 @@ DLLAPI INT WSAAPI GetNameInfoW(const SOCKADDR *sa, socklen_t salen, PWCHAR host,
     return 0;
 }
 
+DLLAPI INT WSAAPI getnameinfo(const SOCKADDR *sa, socklen_t salen, PCHAR host, DWORD hostlen, PCHAR serv, DWORD servlen, INT flags)
+{
+    WCHAR whost[128], wserv[32];
+    const DWORD hc = host ? (hostlen < 128 ? hostlen : 128) : 0, sc = serv ? (servlen < 32 ? servlen : 32) : 0;
+    DWORD i;
+    const INT rc = GetNameInfoW(sa, salen, host ? whost : 0, hc, serv ? wserv : 0, sc, flags);
+    if (rc) return rc;
+    if (host) { for (i = 0; i < hc && whost[i]; ++i) host[i] = (char)whost[i]; host[i] = 0; }     /* numeric text: ASCII */
+    if (serv) { for (i = 0; i < sc && wserv[i]; ++i) serv[i] = (char)wserv[i]; serv[i] = 0; }
+    return 0;
+}
+
 DLLAPI int WSAAPI GetAddrInfoW(PCWSTR pNodeName, PCWSTR pServiceName, const ADDRINFOW *pHints, PADDRINFOW *ppResult)
 {
     char node[260], service[64];
@@ -1509,16 +1684,15 @@ DLLAPI int WSAAPI GetAddrInfoW(PCWSTR pNodeName, PCWSTR pServiceName, const ADDR
             size_t canon_len = 0, i;
             ADDRINFOW *ai;
             if (p.canon && !head) canon_len = strlen(p.canon) + 1;
-            ai = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *ai + sizeof(struct sockaddr_in) + canon_len * sizeof(WCHAR));
+            ai = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *ai + sizeof(struct sockaddr_in6) + canon_len * sizeof(WCHAR));
             if (!ai) { FreeAddrInfoW(head); SetLastError(WSA_NOT_ENOUGH_MEMORY); return WSA_NOT_ENOUGH_MEMORY; }
-            ai->ai_family = AF_INET;
+            ai->ai_family = p.addrs[a].family;
             ai->ai_socktype = p.socks[k].type;
             ai->ai_protocol = p.socks[k].proto;
-            ai->ai_addrlen = sizeof(struct sockaddr_in);
             ai->ai_addr = (struct sockaddr *)(ai + 1);
-            fill_sockaddr((struct sockaddr_in *)ai->ai_addr, p.addrs[a], p.port);
+            ai->ai_addrlen = fill_sockaddr_any(ai->ai_addr, &p.addrs[a], p.port);
             if (canon_len) {
-                ai->ai_canonname = (PWSTR)((char *)ai->ai_addr + sizeof(struct sockaddr_in));
+                ai->ai_canonname = (PWSTR)((char *)ai->ai_addr + sizeof(struct sockaddr_in6));
                 for (i = 0; i < canon_len; ++i) ai->ai_canonname[i] = (WCHAR)(unsigned char)p.canon[i];
             }
             *tail = ai;
@@ -1573,40 +1747,41 @@ static const GUID g_ns_provider = { 0x53485a31, 0x4e53, 0x4453, { 0x80, 0x00, 0x
 
 static void wcopy(WCHAR *d, const char *s, size_t cap) { size_t i; for (i = 0; s[i] && i + 1 < cap; ++i) d[i] = (WCHAR)(unsigned char)s[i]; d[i] = 0; }
 
-static void protocol_info(WSAPROTOCOL_INFOW *p, int tcp)
+static void protocol_info(WSAPROTOCOL_INFOW *p, int tcp, int v6)
 {
     memset(p, 0, sizeof *p);
     p->dwServiceFlags1 = tcp ? XP1_GUARANTEED_DELIVERY | XP1_GUARANTEED_ORDER | XP1_GRACEFUL_CLOSE
                              : XP1_CONNECTIONLESS | XP1_MESSAGE_ORIENTED | XP1_SUPPORT_BROADCAST;
     p->dwProviderFlags = PFL_MATCHES_PROTOCOL_ZERO;
     p->ProviderId = g_provider;
-    p->dwCatalogEntryId = tcp ? 1001 : 1002;
+    p->dwCatalogEntryId = (tcp ? 1001 : 1002) + (v6 ? 2 : 0);
     p->ProtocolChain.ChainLen = BASE_PROTOCOL;
     p->iVersion = 2;
-    p->iAddressFamily = AF_INET;
-    p->iMaxSockAddr = sizeof(struct sockaddr_in);
-    p->iMinSockAddr = sizeof(struct sockaddr_in);
+    p->iAddressFamily = v6 ? AF_INET6 : AF_INET;
+    p->iMaxSockAddr = v6 ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in);
+    p->iMinSockAddr = p->iMaxSockAddr;
     p->iSocketType = tcp ? SOCK_STREAM : SOCK_DGRAM;
     p->iProtocol = tcp ? IPPROTO_TCP : IPPROTO_UDP;
     p->iNetworkByteOrder = BIGENDIAN;
     p->iSecurityScheme = SECURITY_PROTOCOL_NONE;
-    p->dwMessageSize = tcp ? 0 : 65507;                     /* the largest datagram the kernel stack sends (IPv4 limit) */
-    wcopy(p->szProtocol, tcp ? "Shizuku Tcpip [TCP/IP]" : "Shizuku Tcpip [UDP/IP]", WSAPROTOCOL_LEN + 1);
+    p->dwMessageSize = tcp ? 0 : v6 ? 65527 : 65507;        /* the largest datagram the kernel stack sends */
+    wcopy(p->szProtocol, v6 ? (tcp ? "Shizuku Tcpip [TCP/IPv6]" : "Shizuku Tcpip [UDP/IPv6]")
+                            : (tcp ? "Shizuku Tcpip [TCP/IP]" : "Shizuku Tcpip [UDP/IP]"), WSAPROTOCOL_LEN + 1);
 }
 
 /* -> number of entries (0 or more), or -1 with *err set */
 static int enum_protocols(const INT *filter, WSAPROTOCOL_INFOW *buf, DWORD *len, int *err)
 {
-    static const int protos[2] = { IPPROTO_TCP, IPPROTO_UDP };
-    int pick[2], n = 0, i;
+    static const int protos[4] = { IPPROTO_TCP, IPPROTO_UDP, IPPROTO_TCP, IPPROTO_UDP };
+    int pick[4], n = 0, i;
     if (!len) { *err = WSAEFAULT; return -1; }
-    for (i = 0; i < 2; ++i) {
+    for (i = 0; i < 4; ++i) {
         int want = !filter, k;
         for (k = 0; filter && filter[k]; ++k) if (filter[k] == protos[i]) want = 1;
         if (want) pick[n++] = i;
     }
     if (!buf || *len < n * sizeof *buf) { *len = (DWORD)(n * sizeof *buf); *err = WSAENOBUFS; return -1; }
-    for (i = 0; i < n; ++i) protocol_info(&buf[i], pick[i] == 0);
+    for (i = 0; i < n; ++i) protocol_info(&buf[i], protos[pick[i]] == IPPROTO_TCP, pick[i] >= 2);
     *len = (DWORD)(n * sizeof *buf);
     return n;
 }
@@ -1625,7 +1800,7 @@ _Static_assert(sizeof(WSAPROTOCOL_INFOA) == 372 && sizeof(WSAPROTOCOL_INFOW) == 
                && offsetof(WSAPROTOCOL_INFOW, szProtocol) == 116, "Windows protocol-info A/W ABI");
 DLLAPI int WSAAPI WSAEnumProtocolsA(LPINT protocols, LPWSAPROTOCOL_INFOA buffer, LPDWORD length)
 {
-    WSAPROTOCOL_INFOW wide[2];
+    WSAPROTOCOL_INFOW wide[4];
     DWORD wide_bytes = sizeof wide, need;
     int error = 0, count, i;
     NEED_INIT(SOCKET_ERROR);
@@ -1701,7 +1876,10 @@ DLLAPI int WSAAPI WSADuplicateSocketW(SOCKET s, DWORD dwProcessId, LPWSAPROTOCOL
     if (st) return fail(st);
     if (dwProcessId != GetCurrentProcessId()) return fail_code(WSAEINVAL);      /* no handle duplication into other processes */
     if (!DuplicateHandle(GetCurrentProcess(), (HANDLE)s, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS)) return fail_code(WSAENOBUFS);
-    protocol_info(lpProtocolInfo, type == SOCK_STREAM);
+    {   /* IPV6_V6ONLY exists only on AF_INET6 sockets */
+        ULONG v6only = 0, len = 4;
+        protocol_info(lpProtocolInfo, type == SOCK_STREAM, NtShzSockGetOpt(s, IPPROTO_IPV6, 27, &v6only, &len) == 0);
+    }
     lpProtocolInfo->dwProviderReserved = (DWORD)(ULONG_PTR)dup;         /* WSASocketW(FROM_PROTOCOL_INFO) picks it up */
     return 0;
 }
@@ -1733,15 +1911,14 @@ static PADDRINFOEXW build_addrinfoex(const struct ai_plan *p, int *err)
     for (a = 0; a < p->naddr; ++a)
         for (k = 0; k < p->nsock; ++k) {
             size_t canon_len = p->canon && !head ? strlen(p->canon) + 1 : 0, i;
-            PADDRINFOEXW ai = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *ai + sizeof(struct sockaddr_in) + sizeof(GUID) + canon_len * sizeof(WCHAR));
+            PADDRINFOEXW ai = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *ai + sizeof(struct sockaddr_in6) + sizeof(GUID) + canon_len * sizeof(WCHAR));
             if (!ai) { FreeAddrInfoExW(head); *err = WSA_NOT_ENOUGH_MEMORY; return 0; }
-            ai->ai_family = AF_INET;
+            ai->ai_family = p->addrs[a].family;
             ai->ai_socktype = p->socks[k].type;
             ai->ai_protocol = p->socks[k].proto;
-            ai->ai_addrlen = sizeof(struct sockaddr_in);
             ai->ai_addr = (struct sockaddr *)(ai + 1);
-            fill_sockaddr((struct sockaddr_in *)ai->ai_addr, p->addrs[a], p->port);
-            ai->ai_provider = (LPGUID)((char *)ai->ai_addr + sizeof(struct sockaddr_in));
+            ai->ai_addrlen = fill_sockaddr_any(ai->ai_addr, &p->addrs[a], p->port);
+            ai->ai_provider = (LPGUID)((char *)ai->ai_addr + sizeof(struct sockaddr_in6));
             *ai->ai_provider = g_ns_provider;
             if (canon_len) {
                 WCHAR *cn = (WCHAR *)((char *)ai->ai_provider + sizeof(GUID));
@@ -2047,4 +2224,52 @@ DLLAPI INT WSAAPI WSASetServiceW(LPWSAQUERYSETW lpqsRegInfo, WSAESETSERVICEOP es
         return fail_code(WSAEINVAL);
     if (lpqsRegInfo->dwNameSpace != NS_ALL && lpqsRegInfo->dwNameSpace != NS_DNS) return fail_code(WSAEINVAL);   /* no provider */
     return fail_code(WSAEOPNOTSUPP);                        /* the DNS namespace answers queries; it cannot register services */
+}
+
+/* "a.b.c.d[:port]", or an IPv6 address with an optional "[...]:port". */
+DLLAPI int WSAAPI WSAStringToAddressW(LPWSTR s, int family, LPWSAPROTOCOL_INFOW info, LPSOCKADDR out, LPINT outlen)
+{
+    char a[80], *host = a, *port = 0, *p;
+    unsigned value = 0;
+    size_t i;
+    int need;
+    (void)info;
+    if (!s || !out || !outlen) { SetLastError(WSAEFAULT); return SOCKET_ERROR; }
+    for (i = 0; s[i] && i < sizeof a - 1; ++i) {
+        if (s[i] > 0x7f) { SetLastError(WSAEINVAL); return SOCKET_ERROR; }
+        a[i] = (char)s[i];
+    }
+    a[i] = 0;
+    if (s[i] || (family != AF_INET && family != AF_INET6)) { SetLastError(WSAEINVAL); return SOCKET_ERROR; }
+    need = family == AF_INET ? (int)sizeof(struct sockaddr_in) : (int)sizeof(struct sockaddr_in6);
+    if (*outlen < need) { *outlen = need; SetLastError(WSAEFAULT); return SOCKET_ERROR; }
+    if (family == AF_INET) {
+        for (p = a; *p && *p != ':'; ++p) { }
+        if (*p) { *p = 0; port = p + 1; }
+    } else if (a[0] == '[') {
+        host = a + 1;
+        for (p = host; *p && *p != ']'; ++p) { }
+        if (!*p || (p[1] && p[1] != ':')) { SetLastError(WSAEINVAL); return SOCKET_ERROR; }
+        if (p[1]) port = p + 2;
+        *p = 0;
+    }
+    if (port) {
+        if (!*port) { SetLastError(WSAEINVAL); return SOCKET_ERROR; }
+        for (p = port; *p; ++p) {
+            if (*p < '0' || *p > '9' || (value = value * 10 + (unsigned)(*p - '0')) > 65535) { SetLastError(WSAEINVAL); return SOCKET_ERROR; }
+        }
+    }
+    memset(out, 0, (size_t)need);
+    out->sa_family = (ADDRESS_FAMILY)family;
+    if (family == AF_INET) {
+        struct sockaddr_in *in = (struct sockaddr_in *)out;
+        in->sin_port = (unsigned short)((value >> 8) | (value << 8));
+        if (inet_pton(AF_INET, host, &in->sin_addr) != 1) { SetLastError(WSAEINVAL); return SOCKET_ERROR; }
+    } else {
+        struct sockaddr_in6 *in = (struct sockaddr_in6 *)out;
+        in->sin6_port = (unsigned short)((value >> 8) | (value << 8));
+        if (inet_pton(AF_INET6, host, &in->sin6_addr) != 1) { SetLastError(WSAEINVAL); return SOCKET_ERROR; }
+    }
+    *outlen = need;
+    return 0;
 }

@@ -1721,10 +1721,9 @@ impl Browser {
                 vk::RIGHT => field.right(mods.shift, mods.ctrl),
                 vk::HOME => field.home(mods.shift),
                 vk::END => field.end(mods.shift),
-                vk::BACK => {
-                    field.backspace(mods.ctrl);
-                    changed = true;
-                }
+                // Deleting comes as a character, which is also how the Korean
+                // IME takes a composed syllable back.
+                vk::BACK => return Some(out),
                 vk::DELETE => {
                     field.delete(mods.ctrl);
                     changed = true;
@@ -1938,7 +1937,22 @@ impl Browser {
 
     /// Typed text: goes to a focused field, else selects by name.
     pub fn char(&mut self, c: char) -> Vec<Action> {
-        if self.quick_look || c.is_control() {
+        let erase = c == '\u{8}' || c == '\u{7f}';
+        if self.quick_look || (c.is_control() && !erase) {
+            return Vec::new();
+        }
+        if erase {
+            let word = c == '\u{7f}';
+            if let Some(r) = self.rename.as_mut() {
+                r.field.backspace(word);
+            } else if self.search_focus {
+                self.search.backspace(word);
+                self.filter_changed();
+            } else {
+                return Vec::new();
+            }
+            self.caret_since = self.time;
+            self.dirty = true;
             return Vec::new();
         }
         self.dirty = true;

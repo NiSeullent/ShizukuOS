@@ -578,7 +578,9 @@ static int user_page(process_t *p, uint64_t uva, int write, uint64_t *kva, vad_g
     if (uva < USER_MIN || uva >= USER_TOP || p->teardown)
         return -1;
     pa = vm_lookup(p->pml4, uva, &flags);
-    if (!pa || !(flags & PT_U) || (write && !(flags & PT_W))) {
+    /* Two passes: the first touch of an image page maps it shared and read-only, and a write needs a second fault to get
+     * its own copy. The CPU does that by faulting again; the kernel has to ask twice. */
+    for (int pass = 0; pass < 2 && (!pa || !(flags & PT_U) || (write && !(flags & PT_W))); ++pass) {
         int st = user_fault_in_locked(p, uva, write, 0, g);
         if (st == STATUS_NO_MEMORY && !p->teardown) {          /* make room, then try once more */
             vad_drop_ticket(p, g);
@@ -588,10 +590,11 @@ static int user_page(process_t *p, uint64_t uva, int write, uint64_t *kva, vad_g
         }
         if (st || p->teardown)
             return -1;
+        flags = 0;
         pa = vm_lookup(p->pml4, uva, &flags);
-        if (!pa || !(flags & PT_U) || (write && !(flags & PT_W)))
-            return -1;
     }
+    if (!pa || !(flags & PT_U) || (write && !(flags & PT_W)))
+        return -1;
     *kva = p2v(pa);
     return 0;
 }

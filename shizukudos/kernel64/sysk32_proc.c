@@ -13,6 +13,7 @@
  *  - Process and module lists come from the process table and the loader's module list.
  */
 #include "ipc.h"
+#include "box.h"
 #include "../kcommon/nt_sched_policy.h"
 
 extern int64_t stack_arg(process_t *p, struct regs *r, unsigned n);
@@ -343,7 +344,7 @@ int32_t k32_system_process_information(process_t *cur, uint64_t buf, uint64_t le
     uint8_t *e;
     int32_t st = STATUS_SUCCESS;
     for (i = 1; (q = process_slot(i)) != 0 && n < MAXP; ++i) {
-        if (!q->used || q->teardown || q->threads_alive <= 0) continue;
+        if (!q->used || q->teardown || q->threads_alive <= 0 || !shz_box_process_listed(cur, q)) continue;
         list[n] = q;
         counts[n] = live_threads(q, 0, 0, 0);
         need += spi_entry_size(q, counts[n]);
@@ -714,11 +715,11 @@ int32_t k32_query(process_t *cur, struct regs *r, uint64_t cls, uint64_t h, uint
         unsigned i, n = 0;
         process_t *q;
         struct proc_entry e;
-        for (i = 1; (q = process_slot(i)) != 0; ++i) if (q->used && !q->terminated) ++n;
+        for (i = 1; (q = process_slot(i)) != 0; ++i) if (q->used && !q->terminated && shz_box_process_listed(cur, q)) ++n;
         if (retlen) { uint32_t rl = n * (uint32_t)sizeof e; if (copy_to_user(cur, retlen, &rl, 4)) return STATUS_ACCESS_VIOLATION; }
         if (len < n * sizeof e) return STATUS_BUFFER_TOO_SMALL;
         for (i = 1, n = 0; (q = process_slot(i)) != 0; ++i) {
-            if (!q->used || q->terminated) continue;
+            if (!q->used || q->terminated || !shz_box_process_listed(cur, q)) continue;
             memset(&e, 0, sizeof e);
             e.pid = (uint32_t)q->pid; e.ppid = (uint32_t)q->parent_pid; e.threads = live_threads(q, 0, 0, 0);
             e.priority_class = q->priority_class ? q->priority_class : 0x20;
@@ -729,7 +730,7 @@ int32_t k32_query(process_t *cur, struct regs *r, uint64_t cls, uint64_t h, uint
     }
     case K32Q_MODULE_LIST: {                                    /* handle = process id, 0 = the caller */
         process_t *p = h ? process_by_pid((int)h) : cur;
-        if (!p || p->terminated) return STATUS_INVALID_CID;
+        if (!p || p->terminated || !shz_box_process_listed(cur, p)) return STATUS_INVALID_CID;
         return query_modules(cur, p, buf, len, retlen);
     }
     case K32Q_SYSTEM_PERF: {

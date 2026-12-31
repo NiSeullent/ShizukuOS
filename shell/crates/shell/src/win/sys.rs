@@ -13,7 +13,6 @@ use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, Lo
 use windows::Win32::System::Shutdown::{
     EWX_POWEROFF, EWX_REBOOT, EXIT_WINDOWS_FLAGS, ExitWindowsEx, SHUTDOWN_REASON,
 };
-use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{
     CreateProcessW, GetCurrentProcess, OpenProcessToken, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW,
 };
@@ -95,25 +94,22 @@ pub fn spawn(exe: &str, args: &str) -> bool {
     }
 }
 
-/// Weekday (0 = Sunday), day, month (0..11), year, hour, minute.
+/// Weekday (0 = Sunday), day, month (0..11), year.
 pub struct Now {
     pub weekday: usize,
     pub day: u32,
     pub month: usize,
     pub year: i32,
-    pub hour: u32,
-    pub minute: u32,
 }
 
+/// The local date.
 pub fn now() -> Now {
-    let t = unsafe { GetLocalTime() };
+    let t = shz_apps::clock::now();
     Now {
-        weekday: t.wDayOfWeek as usize,
-        day: t.wDay as u32,
-        month: (t.wMonth as usize).saturating_sub(1),
-        year: t.wYear as i32,
-        hour: t.wHour as u32,
-        minute: t.wMinute as u32,
+        weekday: t.weekday as usize,
+        day: t.day,
+        month: (t.month as usize).saturating_sub(1),
+        year: t.year as i32,
     }
 }
 
@@ -156,12 +152,16 @@ pub fn proc(dll: &str, name: &[u8]) -> Option<unsafe extern "system" fn() -> isi
 
 const LOOK_DARK: u32 = 1;
 const LOOK_SHADOWS: u32 = 2;
+const LOOK_NO_GLASS: u32 = 4;
+const LOOK_NO_ANIM: u32 = 8;
 
 /// Window frames and system colours; only the shell's process may set them.
-pub fn set_appearance(dark: bool) {
+pub fn set_appearance(dark: bool, glass: bool, animations: bool) {
     static SET: OnceLock<Option<unsafe extern "system" fn(u32) -> i32>> = OnceLock::new();
     let f = SET.get_or_init(|| proc("user32.dll", b"ShzSetDesktopAppearance\0").map(|f| unsafe { std::mem::transmute(f) }));
-    let flags = LOOK_SHADOWS | if dark { LOOK_DARK } else { 0 };
+    let mut flags = LOOK_SHADOWS | if dark { LOOK_DARK } else { 0 };
+    flags |= if glass { 0 } else { LOOK_NO_GLASS };
+    flags |= if animations { 0 } else { LOOK_NO_ANIM };
     if let Some(f) = f {
         unsafe {
             f(flags);
@@ -257,5 +257,49 @@ pub fn set_shell_window(hwnd: windows::Win32::Foundation::HWND) -> bool {
     unsafe {
         let f: unsafe extern "system" fn(windows::Win32::Foundation::HWND) -> i32 = std::mem::transmute(f);
         f(hwnd) != 0
+    }
+}
+
+/// The window manager's part of the theme (`shz_theme_t`); only the shell's process may set it.
+pub fn set_theme(theme: &[u8; macrust_ui::theme::THEME_BYTES]) {
+    let Some(f) = proc("user32.dll", b"ShzSetDesktopTheme\0") else { return };
+    // SAFETY: it reads `sizeof(shz_theme_t)` bytes, which the array holds, and returns a BOOL.
+    let ok = unsafe {
+        let f: unsafe extern "system" fn(*const u8) -> i32 = std::mem::transmute(f);
+        f(theme.as_ptr())
+    };
+    if ok == 0 {
+        log("the theme was refused".to_string());
+    }
+}
+
+/// Mutes every system sound, or gives them back, in `%WINDIR%\SHZSOUND.INI` (`shz_theme::sounds`).
+pub fn set_system_sounds(on: bool) {
+    let windir = std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into());
+    let ini = std::path::PathBuf::from(windir).join("SHZSOUND.INI");
+    let bytes = match std::fs::read(&ini) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !on => Vec::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => return log(format!("the sound scheme could not be read: {e}")),
+    };
+    // Windows writes these files as UTF-16 too; a code page that is not UTF-8 is left alone.
+    let wide = bytes.starts_with(&[0xff, 0xfe]);
+    let text = if wide {
+        String::from_utf16(&bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).ok()
+    } else {
+        String::from_utf8(bytes.clone()).ok()
+    };
+    let Some(text) = text else { return log("the sound scheme is not readable text".to_string()) };
+    let new = shz_theme::sounds::switch(&text, on);
+    let new = if wide {
+        [0xff, 0xfe].into_iter().chain(new.encode_utf16().flat_map(u16::to_le_bytes)).collect()
+    } else {
+        new.into_bytes()
+    };
+    if new != bytes {
+        if let Err(e) = shz_apps::store::replace(&ini, &new) {
+            log(format!("the sound scheme was not changed: {e}"));
+        }
     }
 }

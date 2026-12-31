@@ -20,6 +20,7 @@ const PALETTE: usize = 34;
 const TEXT: usize = 10;
 const TEXT_DIM: usize = 11;
 const ACCENT: usize = 13;
+const GLASS_MENUBAR: usize = 25;
 const GLASS_DOCK: usize = 26;
 const GLASS_PANEL: usize = 27;
 
@@ -39,6 +40,12 @@ pub fn use_theme(theme: Option<&[u8; THEME_BYTES]>) {
     *IN_FORCE.write().unwrap_or_else(PoisonError::into_inner) = theme.map(palettes);
 }
 
+/// Whether a tint (ARGB) is strong enough to set the tone, and if so whether that tone is dark.
+fn tone(argb: u32) -> Option<bool> {
+    let [a, r, g, b] = argb.to_be_bytes().map(u32::from);
+    (a >= 0x90).then(|| r * 299 + g * 587 + b * 114 < 128_000)
+}
+
 fn token(rgb: u32, alpha: u32) -> Color {
     rgba((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, alpha as f32 / 255.0)
 }
@@ -53,6 +60,13 @@ impl Theme {
     fn pick(&self, index: usize, light: u32, dark: u32) -> u32 {
         let themed = IN_FORCE.read().unwrap_or_else(PoisonError::into_inner);
         themed.map_or(if self.dark { dark } else { light }, |p| p[usize::from(self.dark)][index] & 0x00ff_ffff)
+    }
+
+    /// The tone behind the bar's text when the theme paints the bar so strongly that the wallpaper hardly shows:
+    /// `Some(true)` for a dark one, `None` when the wallpaper decides.
+    pub fn bar_tone_dark(&self) -> Option<bool> {
+        let themed = IN_FORCE.read().unwrap_or_else(PoisonError::into_inner);
+        tone((*themed)?[usize::from(self.dark)][GLASS_MENUBAR])
     }
 
     pub fn accent(&self) -> Color {
@@ -109,5 +123,12 @@ mod tests {
         assert_eq!(p[0][ACCENT], 0x0012_3456);
         assert_eq!(p[1][GLASS_PANEL], 0x80ab_cdef);
         assert_eq!(64 + 2 * PALETTE * 4, THEME_BYTES);
+    }
+
+    #[test]
+    fn only_a_strong_tint_sets_the_bar_tone() {
+        assert_eq!(tone(0xd018_1818), Some(true));
+        assert_eq!(tone(0xd0f6_f6f6), Some(false));
+        assert_eq!(tone(0x7018_1818), None);
     }
 }
