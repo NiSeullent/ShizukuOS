@@ -180,6 +180,12 @@ impl Host {
                         live.notice = Some((Page::Network, text));
                         self.win.set_live(live);
                     }
+                    Event::Run(Command::OpenSoundManager) => {
+                        let program = std::path::Path::new(r"C:\SHZ\SYS64\SHZSNDMGR.EXE");
+                        if let Err(e) = super::shell::start(program, "", None) {
+                            self.notice(Page::Sound, format!("사운드 매니저를 열지 못했습니다. ({e})"));
+                        }
+                    }
                     Event::Close => self.chrome.push(Chrome::Close),
                     Event::Minimize => self.chrome.push(Chrome::Minimize),
                     Event::Zoom => self.chrome.push(Chrome::Zoom),

@@ -54,6 +54,7 @@ enum {
 #define H2ME_ENFORCE_SETTINGS 0x00001000u
 #define RCTL_EN 0x00000002u
 #define RCTL_BAM 0x00008000u
+#define RCTL_MPE 0x00000010u                     /* every multicast frame: IPv6 neighbour discovery needs them */
 #define RCTL_SECRC 0x04000000u
 #define TCTL_EN 0x00000002u
 #define TCTL_PSP 0x00000008u
@@ -516,7 +517,7 @@ static void rings_start(void)
     wr(RDLEN, RX_N * sizeof *rx_ring);
     wr(RDH, 0);
     wr(RDTR, 0);
-    wr(RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);          /* 2 KiB buffers, unicast to RAR0 + broadcast */
+    wr(RCTL, RCTL_EN | RCTL_BAM | RCTL_MPE | RCTL_SECRC); /* 2 KiB buffers, unicast to RAR0, broadcast, multicast */
     wr(RDT, RX_N - 1);
 
     wr(TDBAL, (uint32_t)tx_ring_pa);
