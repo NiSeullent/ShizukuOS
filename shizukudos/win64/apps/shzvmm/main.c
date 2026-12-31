@@ -212,7 +212,9 @@ static int command(uint32_t type, int *paused)
     case VMP_SAVE:
         if (!save(0)) end = 1;
         else {
-            set_message("상태를 저장하지 못했습니다. 디스크 공간을 확인해 주세요.");
+            set_message(!strncmp(config.dir, "C:", 2)
+                            ? "상태를 저장하지 못했습니다. 설치하지 않은 상태의 C: 드라이브는 메모리라 큰 파일을 담지 못합니다."
+                            : "상태를 저장하지 못했습니다. 디스크 공간을 확인해 주세요.");
             set_state(*paused ? VMS_PAUSED : VMS_RUNNING);
         }
         break;

@@ -41,6 +41,15 @@ static int zero_page(const uint8_t *p)
     return 1;
 }
 
+/* bytes put_pages() will write */
+static uint64_t pages_size(const uint8_t *mem, uint32_t bytes)
+{
+    uint64_t n = 4;
+    for (uint32_t page = 0; page < bytes >> 12; ++page)
+        if (!zero_page(mem + ((uint64_t)page << 12))) n += 4 + 4096;
+    return n;
+}
+
 static int put_pages(const uint8_t *mem, uint32_t bytes)
 {
     for (uint32_t page = 0; page < bytes >> 12; ++page) {
@@ -61,6 +70,10 @@ int state_save(const char *path, const shz_vm_state *cpu, uint32_t ram_bytes)
     fill = 0; at = 0;
     const state_header h = { MAGIC, 1, ram_bytes, sizeof *cpu, sizeof dev, VRAM_BYTES, plat_ns(),
                              plat_tsc() + cpu->tsc_offset };
+    /* Give the volume the final size at once: a file in memory (C: without an installation) then takes one block
+     * instead of growing by doubling, and a disk can lay it out in one piece. A failure shows up in the writes. */
+    plat_reserve(f, sizeof h + sizeof *cpu + sizeof dev + pages_size(vram, VRAM_BYTES) +
+                        pages_size(machine_ram(), ram_bytes));
     int bad = put(&h, sizeof h) || put(cpu, sizeof *cpu) || put(&dev, sizeof dev) || put_pages(vram, VRAM_BYTES) ||
               put_pages(machine_ram(), ram_bytes);
     if (!bad && fill) bad = plat_pwrite(f, at, block, fill);

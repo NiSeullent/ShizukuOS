@@ -83,24 +83,24 @@
       ],
       "packages": {
         "seabios": {
-          "url": "http://archive.ubuntu.com/ubuntu/pool/main/s/seabios/seabios_1.16.3-2_all.deb",
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/seabios_1.16.3-2_all.deb",
           "file": "seabios_1.16.3-2_all.deb",
           "sha256": "cac4e59a66c834d19cae751c22ab3a0391c22f78010fd11aa2e3fe630e6bc0e0"
         }
       },
       "source": {
         "dsc": {
-          "url": "http://archive.ubuntu.com/ubuntu/pool/main/s/seabios/seabios_1.16.3-2.dsc",
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/seabios_1.16.3-2.dsc",
           "file": "seabios_1.16.3-2.dsc",
           "sha256": "1a95960c0f7e5c5a4c04bed1b5c3359b7518099b15a4ab8e8d37f50b8c3f6b36"
         },
         "orig": {
-          "url": "http://archive.ubuntu.com/ubuntu/pool/main/s/seabios/seabios_1.16.3.orig.tar.gz",
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/seabios_1.16.3.orig.tar.gz",
           "file": "seabios_1.16.3.orig.tar.gz",
           "sha256": "374dd8f6938e1673b084de4b2964514f7f9fd1b60eca1c12066c484d26286272"
         },
         "debian": {
-          "url": "http://archive.ubuntu.com/ubuntu/pool/main/s/seabios/seabios_1.16.3-2.debian.tar.xz",
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/seabios_1.16.3-2.debian.tar.xz",
           "file": "seabios_1.16.3-2.debian.tar.xz",
           "sha256": "237583c39828f9f5f7bb6f40ba2321f632911ea9891ddc79f54d5e4f0c7b726d"
         }

@@ -816,6 +816,10 @@ static void find_root(void)
 int main(void)
 {
     find_root();
+    /* the ISO picker opens in the current folder: start it at the person's own files, not the system folder */
+    WCHAR home[MAX_PATH];
+    const DWORD got = GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH);
+    if (got && got < MAX_PATH) SetCurrentDirectoryW(home);
     host.size = sizeof host;
     host.version = SHZ_VM_ABI_VERSION;
     host_ok = NtShzVmQuery(&host) == 0;

@@ -97,7 +97,10 @@ static int transfer(plat_file *f, uint64_t off, void *buf, uint32_t n, int write
     while (n) {
         DWORD done = 0;
         const BOOL ok = write ? WriteFile(f->h, p, n, &done, 0) : ReadFile(f->h, p, n, &done, 0);
-        if (!ok || !done) return -1;
+        if (!ok || !done) {
+            if (write) plat_log("vmm: write of %u bytes failed, error %u", (unsigned)n, (unsigned)GetLastError());
+            return -1;
+        }
         p += done;
         n -= done;
     }
@@ -113,7 +116,19 @@ uint64_t plat_size(plat_file *f)
     return GetFileSizeEx(f->h, &s) ? (uint64_t)s.QuadPart : 0;
 }
 
-int plat_flush(plat_file *f) { return FlushFileBuffers(f->h) ? 0 : -1; }
+int plat_flush(plat_file *f)
+{
+    if (FlushFileBuffers(f->h)) return 0;
+    plat_log("vmm: flush failed, error %u", (unsigned)GetLastError());
+    return -1;
+}
+
+void plat_reserve(plat_file *f, uint64_t size)
+{
+    LARGE_INTEGER at;
+    at.QuadPart = (LONGLONG)size;
+    if (SetFilePointerEx(f->h, at, 0, FILE_BEGIN)) SetEndOfFile(f->h);
+}
 
 int plat_remove(const char *path)
 {
@@ -127,7 +142,9 @@ int plat_rename(const char *from, const char *to)
     WCHAR a[600], b[600];
     wide(from, a, 600);
     wide(to, b, 600);
-    return MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING) ? 0 : -1;
+    if (MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING)) return 0;
+    plat_log("vmm: rename failed, error %u", (unsigned)GetLastError());
+    return -1;
 }
 
 int plat_mkdir(const char *path)

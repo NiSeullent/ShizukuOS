@@ -35,6 +35,7 @@ int plat_pread(plat_file *f, uint64_t off, void *buf, uint32_t n);        /* 0 =
 int plat_pwrite(plat_file *f, uint64_t off, const void *buf, uint32_t n);
 uint64_t plat_size(plat_file *f);
 int plat_flush(plat_file *f);
+void plat_reserve(plat_file *f, uint64_t size);        /* sets the file's size ahead of the writes */
 int plat_remove(const char *path);
 int plat_rename(const char *from, const char *to);      /* replaces `to` */
 int plat_mkdir(const char *path);
