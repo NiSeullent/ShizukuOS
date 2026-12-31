@@ -108,7 +108,9 @@ typedef struct ak_canvas {
     HBITMAP bmp;
     HGDIOBJ old;
     uint32_t *px;                  /* top-down 32-bit 0xAARRGGBB */
-    int w, h;
+    int w, h;                      /* layout units: everything an app draws and hit-tests */
+    int pw, ph;                    /* pixels in px; larger than w x h only for a full-screen game (appkit_game.h) */
+    float z;                       /* pixels per layout unit */
     plutovg_surface_t *surface;
     plutovg_canvas_t *vg;
 } ak_canvas;
@@ -122,19 +124,23 @@ static inline void ak_canvas_free(ak_canvas *c)
     ZeroMemory(c, sizeof *c);
 }
 
+#include "appkit_game.h"
+
 static inline int ak_canvas_size(ak_canvas *c, int w, int h)
 {
+    float z;
     BITMAPINFO bi;
     void *bits = NULL;
     ak_look();
     if (w < 1) w = 1;
     if (h < 1) h = 1;
-    if (c->px && c->w == w && c->h == h) return 1;
+    z = ak_game_design_size(&w, &h);
+    if (c->px && c->w == w && c->h == h && c->z == z) return 1;
     ak_canvas_free(c);
     ZeroMemory(&bi, sizeof bi);
     bi.bmiHeader.biSize = sizeof bi.bmiHeader;
-    bi.bmiHeader.biWidth = w;
-    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biWidth = ak_to_px(w, z);
+    bi.bmiHeader.biHeight = -ak_to_px(h, z);
     bi.bmiHeader.biPlanes = 1;
     bi.bmiHeader.biBitCount = 32;
     c->dc = CreateCompatibleDC(NULL);
@@ -144,9 +150,13 @@ static inline int ak_canvas_size(ak_canvas *c, int w, int h)
     c->px = bits;
     c->w = w;
     c->h = h;
-    c->surface = plutovg_surface_create_for_data((unsigned char *)bits, w, h, w * 4);
+    c->z = z;
+    c->pw = ak_to_px(w, z);
+    c->ph = ak_to_px(h, z);
+    c->surface = plutovg_surface_create_for_data((unsigned char *)bits, c->pw, c->ph, c->pw * 4);
     c->vg = c->surface ? plutovg_canvas_create(c->surface) : NULL;
     if (!c->vg) { ak_canvas_free(c); return 0; }
+    if (z != 1.0f) plutovg_canvas_scale(c->vg, z, z);
     return 1;
 }
 
@@ -157,7 +167,7 @@ static inline void ak_color(ak_canvas *c, uint32_t rgb, float a)
 
 static inline void ak_clear(ak_canvas *c, uint32_t rgb)
 {
-    int i, n = c->w * c->h;
+    int i, n = c->pw * c->ph;
     for (i = 0; i < n; ++i) c->px[i] = 0xFF000000u | rgb;
 }
 
@@ -206,9 +216,14 @@ static inline void ak_text(ak_canvas *c, int x, int y, int w, int h, const WCHAR
                            UINT flags)
 {
     if (w <= 0 || !s) return;
+    if (c->z != 1.0f) {
+        x = ak_to_px(x, c->z); y = ak_to_px(y, c->z); w = ak_to_px(w, c->z); h = ak_to_px(h, c->z);
+        px = ak_to_px(px, c->z);
+        if (px > 255) px = 255;                             /* the glyph cache keys a size in one byte */
+    }
     if (akt_ready()) {
-        if (flags & DT_WORDBREAK) akt_block(c->px, c->w, c->h, x, y, w, h, s, weight, px, rgb, flags);
-        else akt_line(c->px, c->w, c->h, x, y, w, h, s, ak_len(s), weight, px, rgb, flags);
+        if (flags & DT_WORDBREAK) akt_block(c->px, c->pw, c->ph, x, y, w, h, s, weight, px, rgb, flags);
+        else akt_line(c->px, c->pw, c->ph, x, y, w, h, s, ak_len(s), weight, px, rgb, flags);
     } else {                                                /* no font files: gdi32's own text */
         RECT r = {x, y, x + w, y + h};
         HGDIOBJ old = SelectObject(c->dc, ak_font(px, weight != AK_REGULAR));
@@ -220,24 +235,34 @@ static inline void ak_text(ak_canvas *c, int x, int y, int w, int h, const WCHAR
     }
 }
 
-static inline void ak_present(ak_canvas *c, HDC dst) { BitBlt(dst, 0, 0, c->w, c->h, c->dc, 0, 0, SRCCOPY); }
+static inline void ak_present(ak_canvas *c, HDC dst)
+{
+    if (c->z != 1.0f) { ak_game_present(c->dc, c->px, c->pw, c->ph, dst); return; }
+    BitBlt(dst, 0, 0, c->w, c->h, c->dc, 0, 0, SRCCOPY);
+}
 
 /* ---------------------------------------------------------------- depth */
 
 /* Soft shadow of a rounded rectangle, offset dy downwards; draw it before the face. */
 static inline void ak_shadow(ak_canvas *c, int x, int y, int w, int h, int radius, int blur, int dy, int alpha)
 {
-    int px, py, x0 = x - blur, x1 = x + w + blur, y0 = y + dy - blur, y1 = y + h + dy + blur;
-    double half_w = w / 2.0, half_h = h / 2.0, r = radius;
+    int px, py, x0, x1, y0, y1;
+    double half_w, half_h, r;
+    if (c->z != 1.0f) {
+        x = ak_to_px(x, c->z); y = ak_to_px(y, c->z); w = ak_to_px(w, c->z); h = ak_to_px(h, c->z);
+        radius = ak_to_px(radius, c->z); blur = ak_to_px(blur, c->z); dy = ak_to_px(dy, c->z);
+    }
+    x0 = x - blur; x1 = x + w + blur; y0 = y + dy - blur; y1 = y + h + dy + blur;
+    half_w = w / 2.0; half_h = h / 2.0; r = radius;
     if (w <= 0 || h <= 0 || blur <= 0) return;
     if (r > half_w) r = half_w;
     if (r > half_h) r = half_h;
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
-    if (x1 > c->w) x1 = c->w;
-    if (y1 > c->h) y1 = c->h;
+    if (x1 > c->pw) x1 = c->pw;
+    if (y1 > c->ph) y1 = c->ph;
     for (py = y0; py < y1; ++py) {
-        uint32_t *row = c->px + (size_t)py * c->w;
+        uint32_t *row = c->px + (size_t)py * c->pw;
         double qy = (py + 0.5) - (y + dy + half_h);
         qy = (qy < 0 ? -qy : qy) - (half_h - r);
         for (px = x0; px < x1; ++px) {
@@ -346,6 +371,10 @@ static inline void ak_app_icon(ak_canvas *c, const char *id, int x, int y, int s
     int stored = size <= 32 ? 32 : size <= 64 ? 64 : size <= 128 ? 128 : 256, i, px, py, sw, sh, stride;
     ak_icon_slot *slot = NULL;
     const unsigned char *data;
+    if (c->z != 1.0f) {
+        x = ak_to_px(x, c->z); y = ak_to_px(y, c->z); size = ak_to_px(size, c->z);
+        stored = size <= 32 ? 32 : size <= 64 ? 64 : size <= 128 ? 128 : 256;
+    }
     if (size < 8) return;
     for (i = 0; i < 24; ++i)
         if (cache[i].size == stored && !lstrcmpA(cache[i].name, id)) { slot = &cache[i]; break; }
@@ -383,13 +412,13 @@ static inline void ak_app_icon(ak_canvas *c, const char *id, int x, int y, int s
     stride = plutovg_surface_get_stride(slot->s);
     for (py = 0; py < size; ++py) {                        /* area average of premultiplied pixels */
         int dy = y + py, y0 = py * sh / size, y1 = (py + 1) * sh / size;
-        if (dy < 0 || dy >= c->h) continue;
+        if (dy < 0 || dy >= c->ph) continue;
         if (y1 <= y0) y1 = y0 + 1;
         for (px = 0; px < size; ++px) {
             int dx = x + px, x0 = px * sw / size, x1 = (px + 1) * sw / size, sx, sy;
             unsigned a = 0, r = 0, g = 0, b = 0, n;
             uint32_t d;
-            if (dx < 0 || dx >= c->w) continue;
+            if (dx < 0 || dx >= c->pw) continue;
             if (x1 <= x0) x1 = x0 + 1;
             for (sy = y0; sy < y1; ++sy) {
                 const uint32_t *row = (const uint32_t *)(data + (size_t)sy * stride);
@@ -401,11 +430,11 @@ static inline void ak_app_icon(ak_canvas *c, const char *id, int x, int y, int s
             n = (unsigned)((x1 - x0) * (y1 - y0));
             a /= n; r /= n; g /= n; b /= n;
             if (!a) continue;
-            d = c->px[(size_t)dy * c->w + dx];
+            d = c->px[(size_t)dy * c->pw + dx];
             r += ((d >> 16) & 255) * (255 - a) / 255;
             g += ((d >> 8) & 255) * (255 - a) / 255;
             b += (d & 255) * (255 - a) / 255;
-            c->px[(size_t)dy * c->w + dx] = 0xFF000000u | (r > 255 ? 255 : r) << 16 | (g > 255 ? 255 : g) << 8 | (b > 255 ? 255 : b);
+            c->px[(size_t)dy * c->pw + dx] = 0xFF000000u | (r > 255 ? 255 : r) << 16 | (g > 255 ? 255 : g) << 8 | (b > 255 ? 255 : b);
         }
     }
 }
@@ -612,11 +641,12 @@ static inline HWND ak_window(const WCHAR *cls, const WCHAR *title, WNDPROC proc,
     ZeroMemory(&wc, sizeof wc);
     wc.cbSize = sizeof wc;
     wc.style = CS_DBLCLKS;
-    wc.lpfnWndProc = proc;
+    wc.lpfnWndProc = ak_game_requested() ? ak_game_proc : proc;
     wc.hInstance = GetModuleHandleW(NULL);
     wc.lpszClassName = cls;
     wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
     if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return NULL;
+    if (ak_game_requested()) return ak_game_window(cls, title, proc, client_w, client_h);
     AdjustWindowRect(&r, style, FALSE);
     ww = r.right - r.left;
     wh = r.bottom - r.top;
@@ -891,6 +921,7 @@ static inline int ak_pick_file(HWND owner, const WCHAR *title, const WCHAR *exts
     if (!w) return 0;
     if (owner) EnableWindow(owner, FALSE);
     ShowWindow(w, SW_SHOW);
+    SetForegroundWindow(w);                     /* a full-screen owner must not stay over it */
     SetFocus(w);
     while (!p.done && GetMessageW(&m, NULL, 0, 0) > 0) {
         TranslateMessage(&m);
