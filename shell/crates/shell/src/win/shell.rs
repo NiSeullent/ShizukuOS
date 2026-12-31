@@ -59,6 +59,8 @@ const HK_SHOT: i32 = 17;
 const HK_OVERVIEW2: i32 = 18;
 const HK_RUN: i32 = 19;
 const HK_SNIP: i32 = 20;
+/// Win+Shift+R: start or stop recording the screen (SNIP.EXE /record).
+const HK_RECORD: i32 = 22;
 
 /// The snipping tool: PrtSc captures the whole screen, Win+Shift+S a dragged rectangle.
 const SNIP: &str = "C:\\SHZ\\SYS64\\SNIP.EXE";
@@ -348,7 +350,7 @@ impl Shell {
 
     fn register_keys(&mut self) {
         let win = MOD_WIN | MOD_NOREPEAT;
-        let keys: [(i32, HOT_KEY_MODIFIERS, u16); 20] = [
+        let keys: [(i32, HOT_KEY_MODIFIERS, u16); 21] = [
             (HK_WIN, win, VK_LWIN.0),
             (HK_SEARCH, win, VK_SPACE.0),
             (HK_APPS, MOD_CONTROL | MOD_NOREPEAT, VK_ESCAPE.0),
@@ -367,6 +369,7 @@ impl Shell {
             (HK_TASKMGR, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_ESCAPE.0),
             (HK_SHOT, MOD_NOREPEAT, VK_SNAPSHOT.0),
             (HK_SNIP, win | MOD_SHIFT, VK_S.0),
+            (HK_RECORD, win | MOD_SHIFT, VK_R.0),
             (HK_RUN, win, VK_R.0),
             (HK_OVERVIEW2, MOD_CONTROL | MOD_NOREPEAT, VK_UP.0),
         ];
@@ -1183,6 +1186,7 @@ impl Shell {
             }
             HK_SHOT => self.snip("/full"),
             HK_SNIP => self.snip(""),
+            HK_RECORD => self.snip("/record"),
             HK_RUN => self.toggle_search(),
             _ => {}
         }
