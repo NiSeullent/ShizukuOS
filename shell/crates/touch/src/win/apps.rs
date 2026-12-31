@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MA_NOACTIVATE, PostMessageW, SC_MAXIMIZE,
     SC_RESTORE, SPI_GETWORKAREA, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     SetForegroundWindow, SetWindowPos, ShowWindow, SystemParametersInfoW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_SYSCOMMAND, WM_TOUCH, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_THICKFRAME,
+    WM_MOUSEMOVE, WM_SYSCOMMAND, WM_TOUCH, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
@@ -38,8 +38,10 @@ pub fn app_windows() -> Vec<HWND> {
             if IsWindowVisible(hwnd).as_bool()
                 && !IsIconic(hwnd).as_bool()
                 && GetWindow(hwnd, GW_OWNER).map(|o| o.is_invalid()).unwrap_or(true)
-                && style & WS_CAPTION.0 == WS_CAPTION.0
-                && style & (WS_THICKFRAME.0 | WS_MAXIMIZEBOX.0) != 0
+                // A framed window that can be resized, or an application that draws its own frame and can be
+                // maximised (Settings and Files have no caption style).
+                && (style & WS_CAPTION.0 == WS_CAPTION.0 && style & (WS_THICKFRAME.0 | WS_MAXIMIZEBOX.0) != 0
+                    || ex & WS_EX_APPWINDOW.0 != 0 && style & WS_MAXIMIZEBOX.0 != 0)
                 && ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) == 0
                 && pid != GetCurrentProcessId()
             {

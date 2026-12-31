@@ -180,7 +180,10 @@ static void place_in_work_area(HWND hwnd, int cmd, int first_show)
     const DWORD style = (DWORD)GetWindowLongW(hwnd, GWL_STYLE);
     RECT wa, wr;
     if ((style & WS_CHILD) || !SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0) || !GetWindowRect(hwnd, &wr)) return;
-    if (cmd == SW_MAXIMIZE && (style & WS_CAPTION) == WS_CAPTION)
+    /* In tablet mode an application that draws its own frame (no caption style, but a maximise box) stays
+     * between the bars too, so the Dock is still there to leave it. */
+    if (cmd == SW_MAXIMIZE && ((style & WS_CAPTION) == WS_CAPTION ||
+                               ((style & WS_MAXIMIZEBOX) && !GetSystemMetrics(SM_CONVERTIBLESLATEMODE))))
         SetWindowPos(hwnd, 0, wa.left, wa.top, wa.right - wa.left, wa.bottom - wa.top,
                      SWP_NOZORDER | SWP_NOACTIVATE | SHZ_SWP_KEEPSTATE);   /* it stays maximised, so it can be restored */
     else if (first_show && (style & WS_CAPTION) == WS_CAPTION && !(style & (WS_MAXIMIZE | WS_MINIMIZE)) && wr.top < wa.top)
