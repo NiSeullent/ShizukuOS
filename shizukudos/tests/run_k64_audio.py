@@ -6,7 +6,7 @@ QEMU's wav audio backend writes the device output to a file; the guest test repo
 runner then checks levels, frequencies, lengths and dropouts in that file. Needs numpy, mtools, and a finished
 kbuild.py + win64/build.py. Evidence grade: GUEST_RUN (QEMU), never hardware.
 
-  python3 shizukudos/tests/run_k64_audio.py [--card ac97|hda] [--test mix]
+  python3 shizukudos/tests/run_k64_audio.py [--card ac97|hda] [--test mix|midi|api|winmm]
 """
 import argparse
 import json
@@ -169,7 +169,36 @@ def analyse_mix(x, results, card="ac97"):
     check(results, "F: the program volume halves its sound", abs(half / gain - 0.2) < 0.01, f"{half / gain:.3f} of 0.200 expected")
 
 
-TESTS = {"mix": ("C:\\SHZ\\TESTS\\T_U_MIX.EXE", "t_u_mix", analyse_mix),
+def pitch(x):
+    """The strongest frequency between 200 and 1000 Hz."""
+    n = 1 << 18
+    spec = np.abs(np.fft.rfft(x * np.hanning(len(x)), n))
+    lo, hi = int(200 * n / 48000), int(1000 * n / 48000)
+    return (lo + int(spec[lo:hi].argmax())) * 48000.0 / n
+
+
+def analyse_midi(x, results, card="ac97"):
+    seg = parts(x, 0.3 if card == "ac97" else 0.04)
+    check(results, "four stretches of notes", len(seg) == 4, f"{[(round(a / 48000, 2), round(b / 48000, 2)) for a, b in seg]}")
+    if len(seg) != 4:
+        return
+    # name, seconds it lasts, then (from, to, note frequency) windows inside it
+    want = [("midiOut A4", 1.0, [(0.15, 0.85, 440.0)]),
+            ("midiStream C5 E5", 1.0, [(0.1, 0.4, 523.25), (0.6, 0.9, 659.26)]),
+            ("sequencer G4 B4", 1.5, [(0.15, 0.85, 392.0), (1.1, 1.4, 493.88)]),
+            ("sequencer from 1000 ms", 0.5, [(0.1, 0.4, 493.88)])]
+    for (a, b), (name, seconds, windows) in zip(seg, want):
+        length = (b - a) / 48000
+        check(results, f"{name}: length", seconds - 0.1 < length < seconds + 0.7, f"{length:.2f} s for {seconds} s of notes")
+        for start, end, hz in windows:
+            w = x[a + int(start * 48000):a + int(end * 48000), 0]
+            got = pitch(w) if len(w) > 4800 else 0.0
+            check(results, f"{name}: {hz:.0f} Hz", abs(got / hz - 1) < 0.015 and np.abs(w).max() > 0.02,
+                  f"{got:.1f} Hz, peak {np.abs(w).max() if len(w) else 0:.3f}")
+
+
+TESTS = {"midi": ("C:\\SHZ\\TESTS\\T_U_MIDI.EXE", "t_u_midi", analyse_midi),
+         "mix": ("C:\\SHZ\\TESTS\\T_U_MIX.EXE", "t_u_mix", analyse_mix),
          "api": ("C:\\SHZ\\TESTS\\T_U_AUDIO.EXE", "t_u_audio", None),
          "winmm": ("C:\\SHZ\\TESTS\\T_U_WINMM2.EXE", "t_u_winmm2", None)}
 

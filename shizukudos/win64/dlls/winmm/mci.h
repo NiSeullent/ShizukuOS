@@ -35,7 +35,7 @@ typedef struct mci_driver {
     BOOL (*video_size)(void *instance, SIZE *size);
 } mci_driver;
 
-extern const mci_driver shz_mci_waveaudio, shz_mci_mpegvideo;
+extern const mci_driver shz_mci_waveaudio, shz_mci_mpegvideo, shz_mci_sequencer;
 
 void shz_mci_attach(void);
 void shz_mci_detach(int dynamic_unload);

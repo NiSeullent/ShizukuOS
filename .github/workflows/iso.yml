@@ -16,7 +16,8 @@ permissions:
 
 concurrency:
   group: iso-${{ github.head_ref || github.ref_name }}
-  cancel-in-progress: true
+  # A newer push must not kill a running main build: while merges keep arriving, main would never produce an ISO.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   iso:
