@@ -120,7 +120,10 @@ static void test_basics(void)
     CHECK(inet_ntop(AF_INET6, b16, text, sizeof text) && !strcmp(text, "::1") && !inet_ntop(AF_INET, b16, text, 4) && WSAGetLastError() == WSAENOBUFS,
           "inet_ntop ::1 and a too-small buffer fails with WSAENOBUFS");
     s = socket(AF_INET6, SOCK_STREAM, 0);
-    CHECK(s == INVALID_SOCKET && WSAGetLastError() == WSAEAFNOSUPPORT, "AF_INET6 sockets are refused honestly (WSAEAFNOSUPPORT)");
+    CHECK(s != INVALID_SOCKET, "AF_INET6 sockets exist (t_net_ipv6 covers them), got %d", WSAGetLastError());
+    closesocket(s);
+    s = socket(6 /* AF_IPX */, SOCK_STREAM, 0);
+    CHECK(s == INVALID_SOCKET && WSAGetLastError() == WSAEAFNOSUPPORT, "an unimplemented address family is refused (WSAEAFNOSUPPORT)");
     s = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
     CHECK(s == INVALID_SOCKET && WSAGetLastError() == WSAESOCKTNOSUPPORT, "SOCK_RAW is refused (WSAESOCKTNOSUPPORT), got %d", WSAGetLastError());
     s = socket(AF_INET, SOCK_STREAM, IPPROTO_UDP);

@@ -831,52 +831,115 @@ static BOOL CALLBACK wsa_cb(PINIT_ONCE o, PVOID p, PVOID *c)
     return WSAStartup(MAKEWORD(2, 2), &d) == 0;
 }
 
-static void ip_text(const struct sockaddr_in *a, char *out)
+/* Numeric text of an IPv4 or IPv6 address (with the zone of a link-local one) for the status callbacks. */
+#define IPTEXT_MAX 64
+static void ip_text(const struct addrinfo *ai, char *out)
 {
-    const unsigned char *b = (const unsigned char *)&a->sin_addr;
-    hx_buf s = { 0 };
-    int i;
-    for (i = 0; i < 4; ++i) { if (i) hb_str(&s, "."); hb_uint(&s, b[i]); }
-    out[0] = 0;
-    if (s.p) memcpy(out, s.p, s.n + 1);
-    hb_free(&s);
+    if (getnameinfo(ai->ai_addr, (socklen_t)ai->ai_addrlen, out, IPTEXT_MAX, 0, 0, NI_NUMERICHOST)) out[0] = 0;
+}
+
+/* RFC 8305 ("Happy Eyeballs"): addresses are tried in the resolver's order with the two families interleaved; while an
+ * attempt has neither succeeded nor failed, the next address is started after CONNECT_STAGGER_MS, so a path of one family
+ * that silently drops packets delays the other by that much only. The first connected socket wins. */
+#define CONNECT_STAGGER_MS 250
+#define CONNECT_MAX 8
+
+static unsigned interleave(const struct addrinfo *list, const struct addrinfo **out)
+{
+    const struct addrinfo *a = list, *b = list;
+    const int first = list->ai_family;
+    unsigned n = 0;
+    while (n < CONNECT_MAX) {
+        while (a && a->ai_family != first) a = a->ai_next;
+        while (b && b->ai_family == first) b = b->ai_next;
+        if (!a && !b) break;
+        if (a) { out[n++] = a; a = a->ai_next; }
+        if (b && n < CONNECT_MAX) { out[n++] = b; b = b->ai_next; }
+    }
+    return n;
+}
+
+static void set_port(struct sockaddr_storage *sa, unsigned short port)
+{
+    if (sa->ss_family == AF_INET6) ((struct sockaddr_in6 *)sa)->sin6_port = htons(port);
+    else ((struct sockaddr_in *)sa)->sin_port = htons(port);
 }
 
 static DWORD tcp_connect(hx_req *r, hx_conn *c, const char *host, unsigned short port)
 {
-    struct addrinfo hints, *list = 0, *ai;
+    struct addrinfo hints, *list = 0;
+    const struct addrinfo *order[CONNECT_MAX];
+    SOCKET s[CONNECT_MAX];
+    unsigned n, started = 0, pending = 0, i, winner = CONNECT_MAX;
+    ULONGLONG last_start = 0;
+    int next_now = 0;                                   /* an attempt failed: start the next address without waiting */
     DWORD err = HX_ERR_CANNOT_CONNECT;
-    char ip[20];
+    char ip[IPTEXT_MAX], name[256];
+    size_t len = strlen(host);
     InitOnceExecuteOnce(&g_wsa_once, wsa_cb, 0, 0);
     memset(&hints, 0, sizeof hints);
-    hints.ai_family = AF_INET;
+    hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     notify_str(r, HX_ST_RESOLVING, host);
+    if (len >= 2 && len < sizeof name && host[0] == '[' && host[len - 1] == ']') {   /* IPv6 literal of a URL */
+        memcpy(name, host + 1, len - 2);
+        name[len - 2] = 0;
+        host = name;
+        hints.ai_flags = AI_NUMERICHOST;
+    }
     if (getaddrinfo(host, 0, &hints, &list) || !list) return HX_ERR_NAME_NOT_RESOLVED;
-    ip_text((struct sockaddr_in *)list->ai_addr, ip);
+    ip_text(list, ip);
     notify_str(r, HX_ST_RESOLVED, ip);
-    for (ai = list; ai; ai = ai->ai_next) {
-        struct sockaddr_in sa = *(struct sockaddr_in *)ai->ai_addr;
-        u_long nonblock = 1;
-        int so_err = 0, so_len = sizeof so_err;
+    n = interleave(list, order);
+    while (winner == CONNECT_MAX) {
+        fd_set writable, failed;
+        struct timeval tv = { 0, 50000 };
+        const ULONGLONG now = GetTickCount64();
+        int ready;
         if (r->cancel) { err = HX_ERR_CANCELLED; break; }
-        sa.sin_port = htons(port);
-        ip_text(&sa, ip);
-        c->s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if (c->s == INVALID_SOCKET) { err = HX_ERR_CANNOT_CONNECT; break; }
-        ioctlsocket(c->s, FIONBIO, &nonblock);
-        notify_str(r, HX_ST_CONNECTING, ip);
-        if (connect(c->s, (struct sockaddr *)&sa, sizeof sa) == 0) {
-            err = HX_OK;
-        } else if (WSAGetLastError() == WSAEWOULDBLOCK) {
-            err = sock_wait(r, c->s, 1, r->t.connect);
-            if (!err && (getsockopt(c->s, SOL_SOCKET, SO_ERROR, (char *)&so_err, &so_len) || so_err)) err = HX_ERR_CANNOT_CONNECT;
-        } else {
-            err = HX_ERR_CANNOT_CONNECT;
+        if (started < n && (!pending || next_now || now - last_start >= CONNECT_STAGGER_MS)) {
+            struct sockaddr_storage sa;
+            const struct addrinfo *ai = order[started];
+            u_long nonblock = 1;
+            memset(&sa, 0, sizeof sa);
+            memcpy(&sa, ai->ai_addr, ai->ai_addrlen < sizeof sa ? ai->ai_addrlen : sizeof sa);
+            set_port(&sa, port);
+            ip_text(ai, ip);
+            s[started] = socket(ai->ai_family, SOCK_STREAM, IPPROTO_TCP);
+            if (s[started] != INVALID_SOCKET) {
+                ioctlsocket(s[started], FIONBIO, &nonblock);
+                notify_str(r, HX_ST_CONNECTING, ip);
+                last_start = now;
+                if (connect(s[started], (struct sockaddr *)&sa, (int)ai->ai_addrlen) == 0) winner = started;
+                else if (WSAGetLastError() != WSAEWOULDBLOCK) { closesocket(s[started]); s[started] = INVALID_SOCKET; }
+                else ++pending;
+            }
+            ++started;
+            next_now = 0;
+            continue;
         }
-        if (!err) { notify_str(r, HX_ST_CONNECTED, ip); break; }
-        closesocket(c->s);
-        c->s = INVALID_SOCKET;
+        if (!pending) break;                            /* every address has failed */
+        if (r->t.connect > 0 && now - last_start >= (ULONGLONG)r->t.connect) { err = HX_ERR_TIMEOUT; break; }
+        FD_ZERO(&writable);
+        FD_ZERO(&failed);
+        for (i = 0; i < started; ++i)
+            if (s[i] != INVALID_SOCKET) { FD_SET(s[i], &writable); FD_SET(s[i], &failed); }
+        ready = select(0, 0, &writable, &failed, &tv);
+        if (ready == SOCKET_ERROR) { err = HX_ERR_CONNECTION; break; }
+        for (i = 0; ready > 0 && i < started && winner == CONNECT_MAX; ++i) {
+            int so_err = 0, so_len = sizeof so_err;
+            if (s[i] == INVALID_SOCKET || (!FD_ISSET(s[i], &writable) && !FD_ISSET(s[i], &failed))) continue;
+            if (!getsockopt(s[i], SOL_SOCKET, SO_ERROR, (char *)&so_err, &so_len) && !so_err && FD_ISSET(s[i], &writable)) winner = i;
+            else { closesocket(s[i]); s[i] = INVALID_SOCKET; --pending; next_now = 1; }
+        }
+    }
+    for (i = 0; i < started; ++i)
+        if (i != winner && s[i] != INVALID_SOCKET) closesocket(s[i]);
+    if (winner != CONNECT_MAX) {
+        c->s = s[winner];
+        ip_text(order[winner], ip);
+        notify_str(r, HX_ST_CONNECTED, ip);
+        err = HX_OK;
     }
     freeaddrinfo(list);
     return err;
@@ -953,6 +1016,7 @@ static DWORD get_conn(hx_req *r)
         size_t n = strlen(r->host);
         memcpy(name, r->host, n + 1);
         if (n && name[n - 1] == '.') name[n - 1] = 0;
+        if (n >= 2 && name[0] == '[' && name[n - 1] == ']') { memmove(name, name + 1, n - 2); name[n - 2] = 0; }
         r->secure_flags = 0;
         /* Certificate errors are only skipped when the caller asked to ignore all of them; a partial request keeps
          * Schannel's full validation (fails closed). */

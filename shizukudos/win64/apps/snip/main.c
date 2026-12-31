@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * ShizukuOS 캡처 도구: a screenshot of the whole screen (SNIP.EXE /full, the PrtSc key) or of a rectangle dragged with the
- * mouse (Win+Shift+S). The picture goes to the clipboard and to Pictures\Screenshots in the user's folder. */
+ * mouse (Win+Shift+S). The picture goes to the clipboard and to Pictures\Screenshots in the user's folder. SNIP.EXE
+ * /record records the screen (record.c). */
 #include "appkit.h"
 
+int record_main(void);                                                                     /* record.c */
 int snip_write_png(const WCHAR *path, const uint32_t *rows, int w, int h, int stride);      /* png.c */
 
 static int sw, sh;
@@ -247,6 +249,7 @@ int main(void)
     WNDCLASSEXW wc;
     HWND w;
     WCHAR arg[16];
+    if (ak_argument(arg, 16) && !lstrcmpiW(arg, L"/record")) return record_main();
     if (!take_screen()) {
         MessageBoxW(NULL, L"화면을 캡처할 수 없습니다.", L"캡처 도구", MB_OK | MB_ICONWARNING);
         return 1;
