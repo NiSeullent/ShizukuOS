@@ -526,13 +526,15 @@
     "ZwShzPortReceive": 523,
     "NtShzPortReply": 524,
     "ZwShzPortReply": 525,
-    "NtShzVmQuery": 526,
-    "ZwShzVmQuery": 527,
-    "NtShzVmCreate": 528,
-    "ZwShzVmCreate": 529,
-    "NtShzVmMap": 530,
-    "ZwShzVmMap": 531,
-    "NtShzVmRun": 532,
-    "ZwShzVmRun": 533
+    "NtShzBluetooth": 526,
+    "ZwShzBluetooth": 527,
+    "NtShzVmQuery": 528,
+    "ZwShzVmQuery": 529,
+    "NtShzVmCreate": 530,
+    "ZwShzVmCreate": 531,
+    "NtShzVmMap": 532,
+    "ZwShzVmMap": 533,
+    "NtShzVmRun": 534,
+    "ZwShzVmRun": 535
   }
 }

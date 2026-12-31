@@ -39,11 +39,11 @@ static inline uint64_t gfx_auth_handle(process_t *cur,uint64_t handle)
 static inline int gfx_auth_screen_window(const gwin_t *w)
 {
     return g_fg_q && gfx_auth_queue(g_fg_q->proc,g_fg_q) && gfx_auth_window(g_fg_q->proc,w) &&
-        w && w->q && gfx_auth_queue(w->q->proc,g_fg_q);
+        w && w->q && !gfx_lock_hides(w->pid) && gfx_auth_queue(w->q->proc,g_fg_q);
 }
 static inline int gfx_auth_activate(process_t *cur,const gwin_t *w)
 {
-    if(!gfx_auth_window(cur,w))return 0;
+    if(!gfx_auth_window(cur,w)||gfx_lock_hides(w->pid))return 0;
     if(!g_fg_q || gfx_auth_queue(cur,g_fg_q))return 1;
     /* Only an actual caller-owned activation consumes a kernel launch grant. */
     return w->pid==(uint32_t)cur->pid && shz_auth_gui_take_entry(cur);

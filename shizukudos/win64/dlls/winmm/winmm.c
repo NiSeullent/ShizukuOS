@@ -25,6 +25,7 @@
 #include <mmsystem.h>
 #include "wavxp.h"
 #include "mci.h"
+#include "midi.h"
 
 #define PERIOD_MIN 1u
 #define PERIOD_MAX 1000000u
@@ -218,9 +219,9 @@ DLLAPI MMRESULT WINAPI timeKillEvent(UINT id)
 }
 
 /* ---------------------------------------------------------------- wave / MIDI devices */
-/* Devices this winmm can drive: none (no audio / MIDI driver exists). An open device would be recorded here with its kind; a
- * handle is valid only if it is in this table. */
-enum { DEV_WAVEOUT = 1, DEV_WAVEIN, DEV_MIDIOUT, DEV_MIDIIN };
+/* MIDI input and wave input devices: none (no USB MIDI or capture driver exists). MIDI output is midi.c, wave output
+ * wavout.c. An open input device would be recorded here with its kind; a handle is valid only if it is in this table. */
+enum { DEV_WAVEOUT = 1, DEV_WAVEIN, DEV_MIDIIN = 4 };
 static struct { HANDLE h; int kind; } g_open[16];
 static const UINT g_num_devs[5] = { 0, 0, 0, 0, 0 };          /* per kind: installed devices (none) */
 
@@ -236,7 +237,6 @@ static int open_handle(HANDLE h, int kind)
 #define CALLBACK_TYPES (CALLBACK_WINDOW | CALLBACK_TASK | CALLBACK_FUNCTION | CALLBACK_EVENT)
 
 DLLAPI UINT WINAPI waveInGetNumDevs(void) { return g_num_devs[DEV_WAVEIN]; }
-DLLAPI UINT WINAPI midiOutGetNumDevs(void) { return g_num_devs[DEV_MIDIOUT]; }
 DLLAPI UINT WINAPI midiInGetNumDevs(void) { return g_num_devs[DEV_MIDIIN]; }
 
 static MMRESULT header_op(HANDLE h, int kind, const void *hdr, UINT cb, UINT need)
@@ -247,16 +247,6 @@ static MMRESULT header_op(HANDLE h, int kind, const void *hdr, UINT cb, UINT nee
 }
 
 /* waveOut* and PlaySound live in wavout.c / playsnd.c: real Core audio service consumers. */
-
-DLLAPI MMRESULT WINAPI midiOutOpen(LPHMIDIOUT phmo, UINT id, DWORD_PTR cb, DWORD_PTR inst, DWORD flags)
-{
-    (void)cb; (void)inst;
-    if (!phmo) return MMSYSERR_INVALPARAM;
-    if (flags & ~(DWORD)(CALLBACK_TYPES | MIDI_IO_STATUS)) return MMSYSERR_INVALFLAG;
-    *phmo = 0;
-    if (id == MIDI_MAPPER) return MIDIERR_NODEVICE;           /* documented mapper error: no MIDI port was found */
-    return id < g_num_devs[DEV_MIDIOUT] ? MMSYSERR_ERROR : MMSYSERR_BADDEVICEID;
-}
 
 DLLAPI MMRESULT WINAPI midiInOpen(LPHMIDIIN phmi, UINT id, DWORD_PTR cb, DWORD_PTR inst, DWORD flags)
 {
@@ -270,20 +260,12 @@ DLLAPI MMRESULT WINAPI midiInOpen(LPHMIDIIN phmi, UINT id, DWORD_PTR cb, DWORD_P
 static MMRESULT devcaps(UINT_PTR id, int kind, const void *caps, UINT cb)
 {
     if (!caps || !cb) return MMSYSERR_INVALPARAM;
-    if (kind == DEV_MIDIOUT && id == (UINT_PTR)MIDI_MAPPER) return MMSYSERR_NODRIVER;
     if (id < g_num_devs[kind]) return MMSYSERR_ERROR;
     return open_handle((HANDLE)id, kind) ? MMSYSERR_ERROR : MMSYSERR_BADDEVICEID;    /* an id may also be an open handle */
 }
 
-DLLAPI MMRESULT WINAPI midiOutGetDevCapsW(UINT_PTR id, LPMIDIOUTCAPSW caps, UINT cb) { return devcaps(id, DEV_MIDIOUT, caps, cb); }
 DLLAPI MMRESULT WINAPI midiInGetDevCapsW(UINT_PTR id, LPMIDIINCAPSW caps, UINT cb) { return devcaps(id, DEV_MIDIIN, caps, cb); }
 
-DLLAPI MMRESULT WINAPI midiOutClose(HMIDIOUT h) { return open_handle(h, DEV_MIDIOUT) ? MMSYSERR_ERROR : MMSYSERR_INVALHANDLE; }
-DLLAPI MMRESULT WINAPI midiOutReset(HMIDIOUT h) { return open_handle(h, DEV_MIDIOUT) ? MMSYSERR_ERROR : MMSYSERR_INVALHANDLE; }
-DLLAPI MMRESULT WINAPI midiOutShortMsg(HMIDIOUT h, DWORD msg) { (void)msg; return open_handle(h, DEV_MIDIOUT) ? MMSYSERR_ERROR : MMSYSERR_INVALHANDLE; }
-DLLAPI MMRESULT WINAPI midiOutLongMsg(HMIDIOUT h, LPMIDIHDR hdr, UINT cb) { return header_op(h, DEV_MIDIOUT, hdr, cb, sizeof(MIDIHDR)); }
-DLLAPI MMRESULT WINAPI midiOutPrepareHeader(HMIDIOUT h, LPMIDIHDR hdr, UINT cb) { return header_op(h, DEV_MIDIOUT, hdr, cb, sizeof(MIDIHDR)); }
-DLLAPI MMRESULT WINAPI midiOutUnprepareHeader(HMIDIOUT h, LPMIDIHDR hdr, UINT cb) { return header_op(h, DEV_MIDIOUT, hdr, cb, sizeof(MIDIHDR)); }
 
 DLLAPI MMRESULT WINAPI midiInClose(HMIDIIN h) { return open_handle(h, DEV_MIDIIN) ? MMSYSERR_ERROR : MMSYSERR_INVALHANDLE; }
 DLLAPI MMRESULT WINAPI midiInReset(HMIDIIN h) { return open_handle(h, DEV_MIDIIN) ? MMSYSERR_ERROR : MMSYSERR_INVALHANDLE; }
@@ -295,9 +277,10 @@ DLLAPI MMRESULT WINAPI midiInUnprepareHeader(HMIDIIN h, LPMIDIHDR hdr, UINT cb) 
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID res)
 {
     (void)h;
-    if (reason == DLL_PROCESS_DETACH) { shz_mci_detach(!res); shz_play_detach(!res); shz_wave_detach(!res); }     /* owned audio workers first */
+    if (reason == DLL_PROCESS_DETACH) { shz_mci_detach(!res); shz_play_detach(!res); shz_wave_detach(!res); shz_midi_detach(); }     /* owned audio workers first */
     if (reason == DLL_PROCESS_ATTACH) {
         InitializeCriticalSection(&g_lock);
+        shz_midi_attach();
         shz_mci_attach();
         shz_wave_attach();
         shz_play_attach();

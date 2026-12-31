@@ -1,33 +1,34 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * winmm waveOut* over the ShizukuOS Core audio service (NtShzSound, shizukudos/abi/shz_audio.h).
+ * winmm waveOut* over the ShizukuOS audio service (win64/audio/shza_client.h, mixed by SHZAUDIO.EXE).
  *
- * There is no emulated device. waveOutGetNumDevs is 1 only while Core QUERY reports an initialised audio function, else 0.
- * A WAVEHDR gets WHDR_DONE and WOM_DONE only when Core reports the write cookie(s) of that header completed (hardware
- * consumed the data) or aborted after a successful RESET; never from elapsed time or the queue timestamp.
+ * There is no emulated device. waveOutGetNumDevs is 1 only while the Core reports an initialised audio function or an
+ * external output is connected, else 0. Every program may open its own streams; the service mixes them.
+ * A WAVEHDR gets WHDR_DONE and WOM_DONE only when the service reports its last frame as consumed by the device, or after
+ * waveOutReset; never from elapsed time.
  *
- * Each open stream owns one worker thread that submits queued headers in <=64 KiB pieces (the Core copies the data during
- * the call) and polls STATUS (<=50 ms wait, so it never parks in the kernel for long). Callbacks run on that worker:
- * CALLBACK_NULL, CALLBACK_EVENT (SetEvent) and CALLBACK_FUNCTION are supported; CALLBACK_WINDOW needs user32 already
- * loaded (PostMessageW) and is otherwise MMSYSERR_NOTSUPPORTED; CALLBACK_TASK is MMSYSERR_NOTSUPPORTED.
- * Limits: 4 open streams (Core grants one exclusive stream), 32 queued headers, header <= 8 MiB.
+ * Each open stream owns one worker thread that copies queued headers into the stream ring (WHDR_BEGINLOOP/ENDLOOP
+ * included) and completes them. Callbacks run on that worker: CALLBACK_NULL, CALLBACK_EVENT (SetEvent) and
+ * CALLBACK_FUNCTION are supported; CALLBACK_WINDOW needs user32 already loaded (PostMessageW) and is otherwise
+ * MMSYSERR_NOTSUPPORTED; CALLBACK_TASK is MMSYSERR_NOTSUPPORTED.
+ * Formats: PCM 8/16/24/32 bit and 32-bit float, 1..8 channels (mixed down to stereo), 8000..192000 Hz.
+ * Limits: 16 open streams per process, 128 queued headers per stream, header <= 64 MiB.
  */
 #include "wavxp.h"
 #include <string.h>
 
-#define WO_SLOTS 4u
-#define WO_QMAX 32u
-#define WO_HDR_MAX (8u * 1024u * 1024u)
-#define WO_CHUNK SHZ_SND_MAX_WRITE_BYTES
+#define WO_SLOTS 16u
+#define WO_QMAX 128u
+#define WO_HDR_MAX (64u * 1024u * 1024u)
 #define CALLBACK_TYPES_ (CALLBACK_WINDOW | CALLBACK_TASK | CALLBACK_FUNCTION | CALLBACK_EVENT)
 
-typedef struct { WAVEHDR *hdr; uint32_t off; uint32_t pending; uint64_t seq; int done; } wq_t;
+typedef struct { WAVEHDR *hdr; uint32_t off; uint64_t end; } wq_t;
 
 typedef struct wstream {
     int used;
     unsigned slot;
     uint32_t gen;
-    uint64_t h;                         /* Core stream handle */
-    unsigned ch, bits, rate, block;
+    shza_stream *s;
+    unsigned rate, block;
     DWORD cbtype; DWORD_PTR cb, inst;
     HANDLE wake, thread;
     HMODULE mod;                /* loader reference owned by the worker */
@@ -35,15 +36,18 @@ typedef struct wstream {
     volatile LONG closing;
     wq_t q[WO_QMAX];
     uint32_t head, count;
-    uint64_t next_seq;
-    uint64_t played_hw;
-    NTSTATUS fault; DWORD fault_tick;
+    uint32_t sent;              /* headers from the head that are completely in the ring */
+    int looping;
+    uint32_t loop_at, loop_left;        /* queue index (from head) of the loop start, passes still to send */
+    uint32_t rate_scale;
+    DWORD volume;
 } wstream;
 
 static CRITICAL_SECTION g_wl;
 static int g_wl_init;
 static wstream g_ws[WO_SLOTS];
 static uint32_t g_gen = 1;
+static DWORD g_volume = 0xffffffffu;    /* waveOutSetVolume by device id: this program's streams */
 
 static HWAVEOUT enc(unsigned slot, uint32_t gen) { return (HWAVEOUT)(ULONG_PTR)(((ULONG_PTR)gen << 8) | (slot + 1)); }
 /* caller holds g_wl */
@@ -58,80 +62,68 @@ static wstream *lookup(HWAVEOUT h)
 
 static wq_t *qat(wstream *s, uint32_t i) { return &s->q[(s->head + i) % WO_QMAX]; }
 
-/* ---------------------------------------------------------------- completion helpers (g_wl held) */
-static void finish(wq_t *e)
-{
-    if (e->done) return;
-    e->done = 1;
-    e->hdr->dwFlags = (e->hdr->dwFlags & ~(DWORD)WHDR_INQUEUE) | WHDR_DONE;
-}
+static uint32_t half_gain(DWORD word) { return (uint32_t)(((uint64_t)(word & 0xffff) * SHZA_UNITY + 0x7fff) / 0xffff); }
+static void apply_volume(wstream *s) { shza_set_volume(s->s, half_gain(s->volume), half_gain(s->volume >> 16)); }
 
-static void settle(wq_t *e)         /* complete once everything accepted by Core is reported and nothing is left to send */
-{
-    if (!e->done && e->off >= e->hdr->dwBufferLength && e->pending == 0) finish(e);
-}
+/* ---------------------------------------------------------------- queue (g_wl held) */
+static void finish(WAVEHDR *hdr) { hdr->dwFlags = (hdr->dwFlags & ~(DWORD)WHDR_INQUEUE) | WHDR_DONE; }
 
-static void abort_all(wstream *s)   /* only after Core confirmed RESET */
+static void abort_all(wstream *s)
 {
     uint32_t i;
-    for (i = 0; i < s->count; ++i) { wq_t *e = qat(s, i); e->off = e->hdr->dwBufferLength; e->pending = 0; finish(e); }
+    for (i = 0; i < s->count; ++i) finish(qat(s, i)->hdr);
+    s->sent = s->count;
+    s->looping = 0;
 }
 
-static int drain_status(wstream *s)
-{
-    uint32_t round;
-    shz_snd_status st;
-    for (round = 0; round < 8; ++round) {
-        uint32_t i, k;
-        NTSTATUS rc = xp_status(s->h, &st);
-        if (!NT_SUCCESS(rc)) { s->fault = rc; return 0; }
-        s->played_hw = st.played_bytes;
-        for (k = 0; k < st.cookie_count; ++k) {
-            for (i = 0; i < s->count; ++i) {
-                wq_t *e = qat(s, i);
-                if (e->seq == st.cookies[k].cookie && e->pending) { --e->pending; settle(e); break; }
-            }
-        }
-        if (st.flags & SHZ_SND_STF_FAULT) { s->fault = STATUS_DEVICE_NOT_READY; return 0; }
-        if (!(st.flags & SHZ_SND_STF_MORE_COOKIES)) break;
-    }
-    return 1;
-}
-
+/* Copies as much of the queue into the ring as fits. */
 static void pump(wstream *s)
 {
-    uint32_t i;
-    for (i = 0; i < s->count; ++i) {
-        wq_t *e = qat(s, i);
-        while (!e->done && e->off < e->hdr->dwBufferLength) {
-            uint32_t rem = e->hdr->dwBufferLength - e->off, n = rem < WO_CHUNK ? rem : WO_CHUNK, acc, fl;
-            NTSTATUS rc;
-            if (!e->seq) e->seq = s->next_seq++;
-            rc = xp_write(s->h, (const BYTE *)e->hdr->lpData + e->off, n, e->seq, &acc, &fl);
-            if (rc == STATUS_DEVICE_BUSY) return;                       /* ring full */
-            if (!NT_SUCCESS(rc)) {
-                if (rc == STATUS_ACCESS_VIOLATION || rc == STATUS_INVALID_USER_BUFFER || rc == STATUS_INVALID_PARAMETER) {
-                    e->off = e->hdr->dwBufferLength;                    /* unreadable data: nothing more can be sent */
-                    settle(e);
-                    break;
-                }
-                s->fault = rc;
-                return;
-            }
-            if (acc) { e->off += acc; ++e->pending; }
-            if (acc < n || (fl & SHZ_SND_WRITEF_QUEUE_FULL)) return;
-            if (e->off >= e->hdr->dwBufferLength) { settle(e); }
+    while (s->sent < s->count) {
+        wq_t *e = qat(s, s->sent);
+        const WAVEHDR *h = e->hdr;
+        if (!s->looping && !e->off && (h->dwFlags & WHDR_BEGINLOOP)) {
+            s->looping = 1;
+            s->loop_at = s->sent;
+            s->loop_left = h->dwLoops ? h->dwLoops : 1;
         }
-        settle(e);
+        while (e->off < h->dwBufferLength) {
+            const uint32_t n = shza_write(s->s, (const BYTE *)h->lpData + e->off, h->dwBufferLength - e->off);
+            if (!n) return;
+            e->off += n;
+        }
+        e->end = shza_written(s->s);
+        if (s->looping && (h->dwFlags & WHDR_ENDLOOP)) {
+            if (s->loop_left > 1) {
+                uint32_t i;
+                --s->loop_left;
+                for (i = s->loop_at; i <= s->sent; ++i) qat(s, i)->off = 0;
+                s->sent = s->loop_at;
+                continue;
+            }
+            s->looping = 0;
+        }
+        ++s->sent;
     }
 }
 
-static void do_fault(wstream *s)
+/* The oldest header, if the device has played all of it. */
+static WAVEHDR *reap(wstream *s)
 {
-    DWORD now = GetTickCount();
-    if (s->fault == 0 || now - s->fault_tick < 50) return;
-    s->fault_tick = now;
-    if (NT_SUCCESS(xp_reset(s->h))) { drain_status(s); abort_all(s); s->fault = 0; }
+    wq_t *e;
+    WAVEHDR *hdr;
+    if (!s->count) return 0;
+    e = qat(s, 0);
+    hdr = e->hdr;
+    if (!(hdr->dwFlags & WHDR_DONE)) {
+        if (!s->sent || (s->looping && !s->loop_at) || shza_played(s->s) < e->end) return 0;
+        finish(hdr);
+    }
+    s->head = (s->head + 1) % WO_QMAX;
+    --s->count;
+    if (s->sent) --s->sent;
+    if (s->looping && s->loop_at) --s->loop_at;
+    return hdr;
 }
 
 /* ---------------------------------------------------------------- notifications (called without g_wl) */
@@ -154,57 +146,33 @@ static DWORD WINAPI wave_thread(LPVOID p)
 {
     wstream *s = p;
     for (;;) {
-        WAVEHDR *done = 0;
+        WAVEHDR *done;
+        uint32_t queued;
         EnterCriticalSection(&g_wl);
-        if (s->count) {
-            if (s->fault) do_fault(s);
-            if (!s->fault) { pump(s); if (s->count) drain_status(s); }
-            if (s->count) {
-                wq_t *e = qat(s, 0);
-                if (e->done) { done = e->hdr; s->head = (s->head + 1) % WO_QMAX; --s->count; }
-            }
-        }
+        pump(s);
+        done = reap(s);
+        queued = s->count;
         if (!done && s->closing) { LeaveCriticalSection(&g_wl); break; }
         LeaveCriticalSection(&g_wl);
         if (done) { notify(s, WOM_DONE, (DWORD_PTR)done); continue; }
-        WaitForSingleObject(s->wake, s->count ? 5 : 50);
+        if (queued) shza_wait(s->s, 5);
+        else WaitForSingleObject(s->wake, 50);
     }
     xp_modexit(s->mod);         /* the slot is only cleared after this thread is signalled; s->mod is stable */
 }
 
 /* ---------------------------------------------------------------- API */
-UINT shz_wave_numdevs(void)
-{
-    shz_snd_caps c;
-    return xp_present(&c) ? 1u : 0u;
-}
+UINT shz_wave_numdevs(void) { return shza_present() ? 1u : 0u; }
 
 DLLAPI UINT WINAPI waveOutGetNumDevs(void) { return shz_wave_numdevs(); }
 
-static DWORD formats_from_caps(const shz_snd_caps *c)
-{
-    static const struct { UINT rate_bit; DWORD m08, s08, m16, s16; } t[4] = {
-        { SHZ_SND_RATE_11025, 0x1, 0x2, 0x4, 0x8 }, { SHZ_SND_RATE_22050, 0x10, 0x20, 0x40, 0x80 },
-        { SHZ_SND_RATE_44100, 0x100, 0x200, 0x400, 0x800 }, { SHZ_SND_RATE_48000, 0x1000, 0x2000, 0x4000, 0x8000 } };
-    DWORD f = 0;
-    unsigned i;
-    for (i = 0; i < 4; ++i) {
-        if (!(c->rate_mask & t[i].rate_bit)) continue;
-        if (c->bits_mask & SHZ_SND_FMT_8BIT) { f |= t[i].m08; if (c->max_channels >= 2) f |= t[i].s08; }
-        if (c->bits_mask & SHZ_SND_FMT_16BIT) { f |= t[i].m16; if (c->max_channels >= 2) f |= t[i].s16; }
-    }
-    return f;
-}
-
 static MMRESULT devcaps(UINT_PTR id, void *out, UINT cb, int wide)
 {
-    shz_snd_caps c;
     WAVEOUTCAPSW w;
-    const char *base = "ShizukuOS Core AC97 Audio";
+    static const char name[] = "Speakers (ShizukuOS Audio)";
     unsigned i;
     if (!out || !cb) return MMSYSERR_INVALPARAM;
-    if (!xp_present(&c)) return id == (UINT_PTR)WAVE_MAPPER ? MMSYSERR_NODRIVER : MMSYSERR_BADDEVICEID;
-    if (c.backend == SHZ_SND_BACKEND_HDA) base = "ShizukuOS Core HD Audio";
+    if (!shza_present()) return id == (UINT_PTR)WAVE_MAPPER ? MMSYSERR_NODRIVER : MMSYSERR_BADDEVICEID;
     if (id != 0 && id != (UINT_PTR)WAVE_MAPPER) {
         int ok;
         EnterCriticalSection(&g_wl);
@@ -213,17 +181,18 @@ static MMRESULT devcaps(UINT_PTR id, void *out, UINT cb, int wide)
         if (!ok) return MMSYSERR_BADDEVICEID;
     }
     memset(&w, 0, sizeof w);
-    w.vDriverVersion = 0x0100;                 /* ShizukuOS Core audio ABI v1; no vendor/product ids are invented */
-    for (i = 0; base[i]; ++i) w.szPname[i] = (WCHAR)base[i];
-    w.dwFormats = formats_from_caps(&c);
-    w.wChannels = (WORD)c.max_channels;
+    w.vDriverVersion = 0x0200;                 /* ShizukuOS audio service v2; no vendor/product ids are invented */
+    for (i = 0; name[i]; ++i) w.szPname[i] = (WCHAR)name[i];
+    w.dwFormats = 0x000fffff;                  /* 11.025 to 96 kHz, mono and stereo, 8 and 16 bit */
+    w.wChannels = 2;
+    w.dwSupport = WAVECAPS_VOLUME | WAVECAPS_LRVOLUME | WAVECAPS_PLAYBACKRATE | WAVECAPS_SAMPLEACCURATE;
     if (wide) {
         memcpy(out, &w, cb < sizeof w ? cb : sizeof w);
     } else {
         WAVEOUTCAPSA a;
         memset(&a, 0, sizeof a);
-        a.vDriverVersion = w.vDriverVersion; a.dwFormats = w.dwFormats; a.wChannels = w.wChannels;
-        for (i = 0; base[i]; ++i) a.szPname[i] = base[i];
+        a.vDriverVersion = w.vDriverVersion; a.dwFormats = w.dwFormats; a.wChannels = w.wChannels; a.dwSupport = w.dwSupport;
+        for (i = 0; name[i]; ++i) a.szPname[i] = name[i];
         memcpy(out, &a, cb < sizeof a ? cb : sizeof a);
     }
     return MMSYSERR_NOERROR;
@@ -273,87 +242,93 @@ DLLAPI MMRESULT WINAPI waveOutGetErrorTextA(MMRESULT code, LPSTR buf, UINT cch)
     return MMSYSERR_NOERROR;
 }
 
-/* Extract and validate PCM format; returns 0 or WAVERR_BADFORMAT. Reads 16 bytes for PCM, 40 for EXTENSIBLE. */
-static MMRESULT parse_fmt(const WAVEFORMATEX *f, unsigned *ch, unsigned *bits, unsigned *rate)
+/* Extract and validate the format; returns 0 or WAVERR_BADFORMAT. Reads 16 bytes for PCM/float, 40 for EXTENSIBLE. */
+static MMRESULT parse_fmt(const WAVEFORMATEX *f, unsigned *format, unsigned *ch, unsigned *rate)
 {
     WORD tag = f->wFormatTag;
     if (tag == WAVE_FORMAT_EXTENSIBLE) {
         const BYTE *p = (const BYTE *)f;
-        static const BYTE g[16] = { 1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71 };
-        if (f->cbSize < 22 || memcmp(p + 24, g, 16) != 0 || *(const WORD *)(p + 18) != f->wBitsPerSample) return WAVERR_BADFORMAT;
-    } else if (tag != WAVE_FORMAT_PCM) return WAVERR_BADFORMAT;
-    if (f->nChannels < 1 || f->nChannels > 2 || (f->wBitsPerSample != 8 && f->wBitsPerSample != 16)) return WAVERR_BADFORMAT;
-    if (f->nBlockAlign != f->nChannels * (f->wBitsPerSample / 8) || f->nAvgBytesPerSec != f->nSamplesPerSec * f->nBlockAlign) return WAVERR_BADFORMAT;
-    *ch = f->nChannels; *bits = f->wBitsPerSample; *rate = f->nSamplesPerSec;
+        static const BYTE g[15] = { 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71 };
+        if (f->cbSize < 22 || memcmp(p + 25, g, 15) != 0 || *(const WORD *)(p + 18) > f->wBitsPerSample) return WAVERR_BADFORMAT;
+        tag = p[24];                                        /* 1 = PCM, 3 = IEEE float */
+    }
+    if (tag == WAVE_FORMAT_PCM) {
+        *format = f->wBitsPerSample == 8 ? SHZA_FMT_U8 : f->wBitsPerSample == 16 ? SHZA_FMT_S16 :
+                  f->wBitsPerSample == 24 ? SHZA_FMT_S24 : f->wBitsPerSample == 32 ? SHZA_FMT_S32 : 0;
+    } else if (tag == 3 /* WAVE_FORMAT_IEEE_FLOAT */) {
+        *format = f->wBitsPerSample == 32 ? SHZA_FMT_F32 : 0;
+    } else return WAVERR_BADFORMAT;
+    if (!*format || !shza_format_ok(*format, f->nChannels, f->nSamplesPerSec)) return WAVERR_BADFORMAT;
+    if (f->nBlockAlign != f->nChannels * (f->wBitsPerSample / 8u) || f->nAvgBytesPerSec != f->nSamplesPerSec * f->nBlockAlign) return WAVERR_BADFORMAT;
+    *ch = f->nChannels; *rate = f->nSamplesPerSec;
     return MMSYSERR_NOERROR;
 }
 
 DLLAPI MMRESULT WINAPI waveOutOpen(LPHWAVEOUT phwo, UINT id, LPCWAVEFORMATEX fmt, DWORD_PTR cb, DWORD_PTR inst, DWORD flags)
 {
-    shz_snd_caps c;
-    unsigned ch, bits, rate, slot;
+    unsigned format, ch, rate, slot;
     MMRESULT mr;
-    NTSTATUS st;
-    uint64_t kh;
+    shza_stream *stream;
     wstream *s;
     DWORD cbtype = flags & CALLBACK_TYPES_;
     if (!fmt || (!phwo && !(flags & WAVE_FORMAT_QUERY))) return MMSYSERR_INVALPARAM;
     if (flags & ~(DWORD)(CALLBACK_TYPES_ | WAVE_FORMAT_QUERY | WAVE_ALLOWSYNC | WAVE_MAPPED | WAVE_FORMAT_DIRECT)) return MMSYSERR_INVALFLAG;
     if (phwo && !(flags & WAVE_FORMAT_QUERY)) *phwo = 0;
-    if (!xp_present(&c)) return id == WAVE_MAPPER ? MMSYSERR_NODRIVER : MMSYSERR_BADDEVICEID;
+    if (!shza_present()) return id == WAVE_MAPPER ? MMSYSERR_NODRIVER : MMSYSERR_BADDEVICEID;
     if (id != 0 && id != WAVE_MAPPER) return MMSYSERR_BADDEVICEID;
-    if (flags & WAVE_MAPPED) return MMSYSERR_NOTSUPPORTED;                  /* no format-converting mapper exists here */
-    mr = parse_fmt(fmt, &ch, &bits, &rate);
+    mr = parse_fmt(fmt, &format, &ch, &rate);
     if (mr) return mr;
-    if (!xp_format_ok(ch, bits, rate, &c)) return WAVERR_BADFORMAT;
-    if (flags & WAVE_FORMAT_QUERY) return MMSYSERR_NOERROR;                 /* answered from QUERY caps; nothing allocated/opened */
+    if (flags & WAVE_FORMAT_QUERY) return MMSYSERR_NOERROR;                 /* nothing is allocated or opened */
     if (cbtype == CALLBACK_TASK) return MMSYSERR_NOTSUPPORTED;
     if (cbtype == CALLBACK_WINDOW) { if (!cb || !GetModuleHandleW(L"user32.dll")) return MMSYSERR_NOTSUPPORTED; }
     if ((cbtype == CALLBACK_FUNCTION || cbtype == CALLBACK_EVENT) && !cb) return MMSYSERR_INVALPARAM;
 
+    stream = shza_open(format, ch, rate, rate / 5);                         /* 200 ms of queue ahead */
+    if (!stream) return xp_open_error();
     EnterCriticalSection(&g_wl);
     for (slot = 0; slot < WO_SLOTS && g_ws[slot].used; ++slot) ;
-    if (slot == WO_SLOTS) { LeaveCriticalSection(&g_wl); return MMSYSERR_ALLOCATED; }
+    if (slot == WO_SLOTS) { LeaveCriticalSection(&g_wl); shza_close(stream); return MMSYSERR_ALLOCATED; }
     s = &g_ws[slot];
     memset(s, 0, sizeof *s);
     s->wake = CreateEventW(0, FALSE, FALSE, 0);
-    if (!s->wake) { LeaveCriticalSection(&g_wl); return MMSYSERR_NOMEM; }
-    st = xp_open(ch, bits, rate, &kh);                                     /* real Core stream; failure is returned as is */
-    if (!NT_SUCCESS(st)) { CloseHandle(s->wake); memset(s, 0, sizeof *s); LeaveCriticalSection(&g_wl); return xp_mm(st); }
-    s->h = kh; s->ch = ch; s->bits = bits; s->rate = rate; s->block = ch * (bits / 8);
-    s->cbtype = cbtype; s->cb = cb; s->inst = inst; s->next_seq = 1;
+    if (!s->wake) { LeaveCriticalSection(&g_wl); shza_close(stream); return MMSYSERR_NOMEM; }
+    s->s = stream; s->rate = rate; s->block = ch * (fmt->wBitsPerSample / 8u);
+    s->cbtype = cbtype; s->cb = cb; s->inst = inst;
+    s->rate_scale = SHZA_UNITY;
+    s->volume = g_volume;
+    apply_volume(s);
     s->gen = g_gen++; if (!g_gen || g_gen > 0xffffff) g_gen = 1;
     s->used = 1; s->slot = slot;
     s->mod = xp_modref();                                                   /* module stays mapped until the worker exits */
     s->thread = s->mod ? CreateThread(0, 0, wave_thread, s, 0, &s->thread_id) : 0;
     if (!s->thread) {
         xp_modunref(s->mod);
-        xp_close(kh); CloseHandle(s->wake); memset(s, 0, sizeof *s);
+        shza_close(stream); CloseHandle(s->wake); memset(s, 0, sizeof *s);
         LeaveCriticalSection(&g_wl);
         return MMSYSERR_NOMEM;
     }
+    SetThreadPriority(s->thread, THREAD_PRIORITY_ABOVE_NORMAL);
     *phwo = enc(slot, s->gen);
     { wstream snap = *s; LeaveCriticalSection(&g_wl); notify(&snap, WOM_OPEN, 0); }
     return MMSYSERR_NOERROR;
 }
 
 /* Tear down a stream whose queue is empty. Called without g_wl. */
-static MMRESULT teardown(HWAVEOUT h, int kernel_reset)
+DLLAPI MMRESULT WINAPI waveOutClose(HWAVEOUT h)
 {
     wstream *s;
     HANDLE thr, wake;
-    DWORD tid;
-    uint64_t kh;
-    NTSTATUS st;
+    uint32_t i;
     EnterCriticalSection(&g_wl);
     s = lookup(h);
     if (!s) { LeaveCriticalSection(&g_wl); return MMSYSERR_INVALHANDLE; }
-    tid = s->thread_id;
-    if (GetCurrentThreadId() == tid) { LeaveCriticalSection(&g_wl); return MMSYSERR_HANDLEBUSY; }
-    if (!kernel_reset) {
-        uint32_t i;
-        for (i = 0; i < s->count; ++i) if (!qat(s, i)->done) { LeaveCriticalSection(&g_wl); return WAVERR_STILLPLAYING; }
-    }
+    if (GetCurrentThreadId() == s->thread_id) { LeaveCriticalSection(&g_wl); return MMSYSERR_HANDLEBUSY; }
+    for (i = 0; i < s->count; ++i)
+        if (!(qat(s, i)->hdr->dwFlags & WHDR_DONE) &&
+            !(i < s->sent && !(s->looping && i >= s->loop_at) && shza_played(s->s) >= qat(s, i)->end)) {
+            LeaveCriticalSection(&g_wl);
+            return WAVERR_STILLPLAYING;
+        }
     InterlockedExchange((LONG *)&s->closing, 1);
     thr = s->thread; wake = s->wake;
     LeaveCriticalSection(&g_wl);
@@ -362,24 +337,16 @@ static MMRESULT teardown(HWAVEOUT h, int kernel_reset)
     if (WaitForSingleObject(thr, 10000) != WAIT_OBJECT_0) return MMSYSERR_HANDLEBUSY;   /* stream stays valid, Close may be retried */
     EnterCriticalSection(&g_wl);
     s = lookup(h);
-    if (!s) { LeaveCriticalSection(&g_wl); return MMSYSERR_INVALHANDLE; }
-    kh = s->h;
-    LeaveCriticalSection(&g_wl);
-    if (kernel_reset) xp_reset(kh);
-    st = xp_close(kh);
-    EnterCriticalSection(&g_wl);
-    s = lookup(h);
     if (s) {
         wstream snap = *s;
+        shza_close(s->s);
         CloseHandle(s->thread); CloseHandle(s->wake);
         memset(s, 0, sizeof *s);
         LeaveCriticalSection(&g_wl);
-        if (!kernel_reset) notify(&snap, WOM_CLOSE, 0);
+        notify(&snap, WOM_CLOSE, 0);
     } else LeaveCriticalSection(&g_wl);
-    return NT_SUCCESS(st) ? MMSYSERR_NOERROR : xp_mm(st);
+    return MMSYSERR_NOERROR;
 }
-
-DLLAPI MMRESULT WINAPI waveOutClose(HWAVEOUT h) { return teardown(h, 0); }
 
 static MMRESULT with_stream(HWAVEOUT h, wstream **out)
 {
@@ -387,25 +354,17 @@ static MMRESULT with_stream(HWAVEOUT h, wstream **out)
     return *out ? ((*out)->closing ? MMSYSERR_HANDLEBUSY : MMSYSERR_NOERROR) : MMSYSERR_INVALHANDLE;
 }
 
-DLLAPI MMRESULT WINAPI waveOutPause(HWAVEOUT h)
+static MMRESULT set_paused(HWAVEOUT h, int paused)
 {
     wstream *s; MMRESULT mr;
     EnterCriticalSection(&g_wl);
     mr = with_stream(h, &s);
-    if (!mr) mr = xp_mm(xp_pause(s->h, 1));
+    if (!mr) { shza_pause(s->s, paused); SetEvent(s->wake); }
     LeaveCriticalSection(&g_wl);
     return mr;
 }
-
-DLLAPI MMRESULT WINAPI waveOutRestart(HWAVEOUT h)
-{
-    wstream *s; MMRESULT mr;
-    EnterCriticalSection(&g_wl);
-    mr = with_stream(h, &s);
-    if (!mr) { mr = xp_mm(xp_pause(s->h, 0)); if (!mr) SetEvent(s->wake); }
-    LeaveCriticalSection(&g_wl);
-    return mr;
-}
+DLLAPI MMRESULT WINAPI waveOutPause(HWAVEOUT h) { return set_paused(h, 1); }
+DLLAPI MMRESULT WINAPI waveOutRestart(HWAVEOUT h) { return set_paused(h, 0); }
 
 DLLAPI MMRESULT WINAPI waveOutReset(HWAVEOUT h)
 {
@@ -413,10 +372,21 @@ DLLAPI MMRESULT WINAPI waveOutReset(HWAVEOUT h)
     EnterCriticalSection(&g_wl);
     mr = with_stream(h, &s);
     if (!mr) {
-        NTSTATUS st = xp_reset(s->h);
-        mr = xp_mm(st);
-        if (!mr) { drain_status(s); abort_all(s); s->fault = 0; SetEvent(s->wake); }   /* Core stopped: queued headers are done */
+        shza_pause(s->s, 0);                    /* reset also ends a pause */
+        shza_reset(s->s);
+        abort_all(s);
+        SetEvent(s->wake);
     }
+    LeaveCriticalSection(&g_wl);
+    return mr;
+}
+
+DLLAPI MMRESULT WINAPI waveOutBreakLoop(HWAVEOUT h)
+{
+    wstream *s; MMRESULT mr;
+    EnterCriticalSection(&g_wl);
+    mr = with_stream(h, &s);
+    if (!mr && s->looping) s->loop_left = 1;
     LeaveCriticalSection(&g_wl);
     return mr;
 }
@@ -434,7 +404,7 @@ DLLAPI MMRESULT WINAPI waveOutPrepareHeader(HWAVEOUT h, LPWAVEHDR hdr, UINT cb)
     mr = with_stream(h, &s);
     if (!mr) mr = hdr_check(hdr, cb);
     if (!mr && (!hdr->lpData || !hdr->dwBufferLength || hdr->dwBufferLength > WO_HDR_MAX)) mr = MMSYSERR_INVALPARAM;
-    if (!mr && !(hdr->dwFlags & WHDR_PREPARED)) { hdr->dwFlags = WHDR_PREPARED; hdr->dwLoops = 0; }
+    if (!mr && !(hdr->dwFlags & WHDR_PREPARED)) hdr->dwFlags = (hdr->dwFlags & (WHDR_BEGINLOOP | WHDR_ENDLOOP)) | WHDR_PREPARED;
     LeaveCriticalSection(&g_wl);
     return mr;
 }
@@ -461,14 +431,13 @@ DLLAPI MMRESULT WINAPI waveOutWrite(HWAVEOUT h, LPWAVEHDR hdr, UINT cb)
         if (!(hdr->dwFlags & WHDR_PREPARED)) mr = WAVERR_UNPREPARED;
         else if (hdr->dwFlags & WHDR_INQUEUE) mr = WAVERR_STILLPLAYING;
         else if (!hdr->lpData || !hdr->dwBufferLength || hdr->dwBufferLength > WO_HDR_MAX || hdr->dwBufferLength % s->block) mr = MMSYSERR_INVALPARAM;
-        else if (hdr->dwFlags & (WHDR_BEGINLOOP | WHDR_ENDLOOP)) mr = MMSYSERR_NOTSUPPORTED;     /* looping is not implemented */
         else if (s->count >= WO_QMAX) mr = MMSYSERR_NOMEM;
-        else if (s->fault) mr = xp_mm(s->fault);
     }
     if (!mr) {
         wq_t *e = qat(s, s->count);
-        memset(e, 0, sizeof *e);
         e->hdr = hdr;
+        e->off = 0;
+        e->end = 0;
         hdr->dwFlags = (hdr->dwFlags & ~(DWORD)WHDR_DONE) | WHDR_INQUEUE;
         ++s->count;
         pump(s);
@@ -485,24 +454,76 @@ DLLAPI MMRESULT WINAPI waveOutGetPosition(HWAVEOUT h, LPMMTIME t, UINT cb)
     EnterCriticalSection(&g_wl);
     mr = with_stream(h, &s);
     if (!mr) {
-        shz_snd_status st;
-        NTSTATUS rc = xp_status(s->h, &st);          /* cookies drained here are applied so no completion is lost */
-        mr = xp_mm(rc);
-        if (!mr) {
-            uint64_t hwframes = st.played_bytes / 4, frames = hwframes * s->rate / 48000;
-            uint32_t k, i;
-            for (k = 0; k < st.cookie_count; ++k)
-                for (i = 0; i < s->count; ++i) {
-                    wq_t *e = qat(s, i);
-                    if (e->seq == st.cookies[k].cookie && e->pending) { --e->pending; settle(e); break; }
-                }
-            s->played_hw = st.played_bytes;
-            if (t->wType == TIME_MS) t->u.ms = (DWORD)(hwframes * 1000 / 48000);
-            else if (t->wType == TIME_SAMPLES) t->u.sample = (DWORD)frames;
-            else { t->wType = TIME_BYTES; t->u.cb = (DWORD)(frames * s->block); }
-            SetEvent(s->wake);
-        }
+        const uint64_t frames = shza_played(s->s);
+        if (t->wType == TIME_MS) t->u.ms = (DWORD)(frames * 1000 / s->rate);
+        else if (t->wType == TIME_SAMPLES) t->u.sample = (DWORD)frames;
+        else { t->wType = TIME_BYTES; t->u.cb = (DWORD)(frames * s->block); }
     }
+    LeaveCriticalSection(&g_wl);
+    return mr;
+}
+
+/* A handle sets that stream; a device id sets every stream of this program, present and future. */
+DLLAPI MMRESULT WINAPI waveOutSetVolume(HWAVEOUT h, DWORD volume)
+{
+    wstream *s;
+    MMRESULT mr = MMSYSERR_NOERROR;
+    unsigned i;
+    EnterCriticalSection(&g_wl);
+    if ((ULONG_PTR)h == 0 || (ULONG_PTR)h == (ULONG_PTR)(UINT)WAVE_MAPPER) {
+        g_volume = volume;
+        for (i = 0; i < WO_SLOTS; ++i) if (g_ws[i].used) { g_ws[i].volume = volume; apply_volume(&g_ws[i]); }
+    } else if (!(mr = with_stream(h, &s))) {
+        s->volume = volume;
+        apply_volume(s);
+    }
+    LeaveCriticalSection(&g_wl);
+    return mr;
+}
+
+DLLAPI MMRESULT WINAPI waveOutGetVolume(HWAVEOUT h, LPDWORD volume)
+{
+    wstream *s;
+    MMRESULT mr = MMSYSERR_NOERROR;
+    if (!volume) return MMSYSERR_INVALPARAM;
+    EnterCriticalSection(&g_wl);
+    if ((ULONG_PTR)h == 0 || (ULONG_PTR)h == (ULONG_PTR)(UINT)WAVE_MAPPER) *volume = g_volume;
+    else if (!(mr = with_stream(h, &s))) *volume = s->volume;
+    LeaveCriticalSection(&g_wl);
+    return mr;
+}
+
+DLLAPI MMRESULT WINAPI waveOutSetPlaybackRate(HWAVEOUT h, DWORD rate)
+{
+    wstream *s; MMRESULT mr;
+    EnterCriticalSection(&g_wl);
+    mr = with_stream(h, &s);
+    if (!mr) {
+        if (rate < SHZA_UNITY / 16 || rate > SHZA_UNITY * 16) mr = MMSYSERR_INVALPARAM;
+        else { s->rate_scale = rate; shza_set_rate_scale(s->s, rate); }
+    }
+    LeaveCriticalSection(&g_wl);
+    return mr;
+}
+
+DLLAPI MMRESULT WINAPI waveOutGetPlaybackRate(HWAVEOUT h, LPDWORD rate)
+{
+    wstream *s; MMRESULT mr;
+    if (!rate) return MMSYSERR_INVALPARAM;
+    EnterCriticalSection(&g_wl);
+    mr = with_stream(h, &s);
+    if (!mr) *rate = s->rate_scale;
+    LeaveCriticalSection(&g_wl);
+    return mr;
+}
+
+DLLAPI MMRESULT WINAPI waveOutGetID(HWAVEOUT h, LPUINT id)
+{
+    wstream *s; MMRESULT mr;
+    if (!id) return MMSYSERR_INVALPARAM;
+    EnterCriticalSection(&g_wl);
+    mr = with_stream(h, &s);
+    if (!mr) *id = 0;
     LeaveCriticalSection(&g_wl);
     return mr;
 }
@@ -513,17 +534,16 @@ void shz_wave_attach(void) { if (!g_wl_init) { InitializeCriticalSection(&g_wl);
 /* DLL_PROCESS_DETACH by FreeLibrary: every open stream has a worker holding a loader reference, so none can exist here
  * except the one whose own FreeLibraryAndExitThread dropped the last reference (its closer is then inside code the
  * application no longer holds loaded: an application contract violation we cannot repair). No wait is made: waiting for
- * a worker under the loader lock cannot succeed (thread exit needs that lock). A slot without a worker only holds a Core
- * stream, which is closed here. */
+ * a worker under the loader lock cannot succeed (thread exit needs that lock). */
 void shz_wave_detach(int dynamic_unload)
 {
     unsigned i;
-    if (!g_wl_init || !dynamic_unload) return;     /* at process exit Core releases the process's streams itself */
+    if (!g_wl_init || !dynamic_unload) return;     /* at process exit the service notices and releases the streams */
     for (i = 0; i < WO_SLOTS; ++i) {
-        uint64_t kh = 0;
+        shza_stream *stream = 0;
         EnterCriticalSection(&g_wl);
-        if (g_ws[i].used && g_ws[i].thread_id != GetCurrentThreadId()) { kh = g_ws[i].h; g_ws[i].used = 0; }
+        if (g_ws[i].used && g_ws[i].thread_id != GetCurrentThreadId()) { stream = g_ws[i].s; g_ws[i].used = 0; }
         LeaveCriticalSection(&g_wl);
-        if (kh) xp_close(kh);
+        if (stream) shza_close(stream);
     }
 }

@@ -361,7 +361,7 @@ static void state_key(uint8_t *st, uint8_t vk, int down)
 void gin_queue_init(gqueue_t *q)
 {
     unsigned i;
-    int allowed=!g_fg_q || gfx_auth_queue(q->proc,g_fg_q);
+    int allowed=!gfx_lock_hides(q->pid) && (!g_fg_q || gfx_auth_queue(q->proc,g_fg_q));
     for (i = 0; i < 256; ++i) q->keys[i] = allowed?g_async[i]:0;
     q->cursor = 0;
 }
@@ -411,6 +411,7 @@ static int hotkey_fire(uint8_t vk, int repeat)
 {
     unsigned i;
     const uint32_t mods = current_mods();
+    if (g_lock_on) return 0;                        /* the lock screen gets every key */
     for (i = 0; i < GIN_HOTKEYS; ++i) {
         ghotkey_t *h = &g_hot[i];
         gqueue_t *q = 0;
@@ -467,7 +468,7 @@ static void raw_post(uint32_t dev, shz_rawrec_t *rec)
         const int fg = g_fg_q && g_fg_q->pid == r->pid;
         gwin_t *w;
         uint32_t id, slot;
-        if (!r->used || r->dev != dev) continue;
+        if (!r->used || r->dev != dev || gfx_lock_hides(r->pid)) continue;
         if (!fg && !(r->flags & (RIDEV_INPUTSINK_ | RIDEV_EXINPUTSINK_))) continue;
         w = r->target ? wm_lookup(r->target) : 0;
         if (r->target && !w) { r->used = 0; continue; }             /* the target window is gone */
@@ -511,7 +512,7 @@ static void post_key(uint32_t msg, uint64_t wparam, uint32_t lparam, uint32_t ex
         msg = (msg == WM_KEYUP || msg == WM_SYSKEYUP) ? WM_SYSKEYUP : WM_SYSKEYDOWN;
         lparam &= ~(1u << 29);
     }
-    if (!w || !w->q) return;
+    if (!w || !w->q || gfx_lock_hides(w->pid)) return;
     memset(&m, 0, sizeof m);
     m.hwnd = w->handle;
     m.message = msg;
@@ -1053,6 +1054,7 @@ int32_t gfx_syscall_input(process_t *cur, uint64_t arg)
         break;
     case SHZ_IN_GETASYNCKEYSTATE: {
         const unsigned vk = (unsigned)(in.a & 0xff);
+        if (gfx_lock_hides((uint32_t)cur->pid)) { in.out0 = 0; break; }   /* no reading the password as it is typed */
         in.out0 = (is_down((int)vk) ? 0x8000u : 0) | (g_pressed[vk] ? 1u : 0);
         g_pressed[vk] = 0;
         break;
@@ -1061,6 +1063,7 @@ int32_t gfx_syscall_input(process_t *cur, uint64_t arg)
     case SHZ_IN_SETCURSORPOS: move_pointer_to((int32_t)in.a, (int32_t)in.b, 0); break;
     case SHZ_IN_SENDINPUT: {
         int i;
+        if (gfx_lock_hides((uint32_t)cur->pid)) { st = STATUS_ACCESS_DENIED; break; }
         if (in.a && copy_from_user(cur, recs, in.buf, (uint64_t)in.a * sizeof recs[0])) { st = STATUS_ACCESS_VIOLATION; break; }
         for (i = 0; i < in.a; ++i) inject(&recs[i]);
         in.out0 = (uint64_t)in.a;
@@ -1220,6 +1223,18 @@ void gin_queue_gone(gqueue_t *q)
     for (i = 0; i < GIN_HOTKEYS; ++i)
         if (g_hot[i].used && g_hot[i].thread_id == q->thread_id) g_hot[i].used = 0;
     for(i=0;i<GIN_RAWRING;i++)if(g_raw_owner[i]==q){g_raw_ids[i]=0;g_raw_owner[i]=0;g_raw_thread[i]=0;}
+}
+
+/* Locking or unlocking: nothing keeps the mouse, and the keyboard state other programs read is cleared. */
+void gin_lockscreen_changed(void)
+{
+    unsigned i;
+    for (i = 0; i < GFX_MAX_QUEUES; ++i)
+        if (g_queues[i].used) {
+            g_queues[i].capture = 0;
+            memset(g_queues[i].keys, 0, sizeof g_queues[i].keys);
+        }
+    memset(g_pressed, 0, sizeof g_pressed);
 }
 
 void gin_auth_transition(void)

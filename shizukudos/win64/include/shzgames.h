@@ -125,12 +125,12 @@ static inline void shzg_add_builtins(shzg_library *lib)
     shzg_add_builtin(lib, L"SNAKE.EXE", NULL, L"뱀 게임", "snake", 0x15803D, 0);
     shzg_add_builtin(lib, L"REVERSI.EXE", NULL, L"리버시", "reversi", 0x0F766E, 0);
     shzg_add_builtin(lib, L"SUDOKU.EXE", NULL, L"스도쿠", "sudoku", 0xB45309, 0);
-    shzg_add_builtin(lib, L"POPION.EXE", L"--play prism", L"프리즘", "popion", 0x7C3AED, 1);
-    shzg_add_builtin(lib, L"POPION.EXE", L"--play star", L"스타", "popion", 0x1D4ED8, 1);
-    shzg_add_builtin(lib, L"POPION.EXE", L"--play orbit", L"오빗", "popion", 0x0891B2, 1);
-    shzg_add_builtin(lib, L"POPION.EXE", L"--play jelly", L"젤리", "popion", 0xDB2777, 1);
-    shzg_add_builtin(lib, L"POPION.EXE", L"--play neon", L"네온", "popion", 0x0D9488, 1);
-    shzg_add_builtin(lib, L"POPION.EXE", L"--play beat", L"비트", "popion", 0xEA580C, 1);
+    shzg_add_builtin(lib, L"POPION.EXE", L"--play prism", L"프리즘 브레이커", "popion", 0x7C3AED, 1);
+    shzg_add_builtin(lib, L"POPION.EXE", L"--play star", L"별무리 수비대", "popion", 0x1D4ED8, 1);
+    shzg_add_builtin(lib, L"POPION.EXE", L"--play orbit", L"궤도 도약", "popion", 0x0891B2, 1);
+    shzg_add_builtin(lib, L"POPION.EXE", L"--play jelly", L"젤리 연쇄", "popion", 0xDB2777, 1);
+    shzg_add_builtin(lib, L"POPION.EXE", L"--play neon", L"네온 러너", "popion", 0x0D9488, 1);
+    shzg_add_builtin(lib, L"POPION.EXE", L"--play beat", L"비트 레인", "popion", 0xEA580C, 1);
 }
 
 static inline int shzg_is_exe(const WCHAR *name)

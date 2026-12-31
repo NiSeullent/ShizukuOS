@@ -712,6 +712,31 @@
       "used_by": ["shizukudos/win64/gfxlibs"],
       "build": "shizukudos/win64/gfxlibs/build.py (mingw-w64 gcc, ucrtbase); sources unmodified",
       "patches": []
+    },
+    "tinysoundfont": {
+      "repository": "https://github.com/schellingb/TinySoundFont.git",
+      "ref": "refs/heads/main",
+      "commit": "a3621a19c6504885cd9583e6e26c35bc954fc8ec",
+      "fetched_by": "shizukudos/win64/tools/shzsynth.py",
+      "license": "MIT",
+      "license_files": ["LICENSE"],
+      "execution_mode": "tsf.h compiled into PE32+ DLL shzsynth.dll",
+      "used_by": ["shizukudos/win64/dlls/shzsynth"],
+      "build": "shizukudos/win64/build.py (mingw-w64 gcc); sources unmodified",
+      "patches": []
+    },
+    "timgm6mb": {
+      "repository": "https://github.com/musescore/musescore-old.git",
+      "ref": "refs/heads/master",
+      "commit": "90c33ef9d87b3f5ff92efd3b07d89eb455fb1fef",
+      "sparse_paths": ["/mscore/share/sound/TimGM6mb.sf2", "/mscore/COPYING"],
+      "fetched_by": "shizukudos/win64/tools/shzsynth.py",
+      "license": "GPL-2.0-only",
+      "license_files": ["mscore/COPYING"],
+      "execution_mode": "SoundFont data file \\SHZ\\MEDIA\\gm.sf2 read by shzsynth.dll; not linked",
+      "used_by": ["shizukudos/win64/dlls/shzsynth"],
+      "build": "copied unmodified; SHA-256 pinned in shizukudos/win64/tools/shzsynth.py",
+      "patches": []
     }
   },
   "tools": {
