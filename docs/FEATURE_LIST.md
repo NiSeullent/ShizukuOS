@@ -23,7 +23,7 @@ E 구획(일상 기능)과 M 구획(멀티미디어)은 각 담당이 자기 구
 | E08 | 사용자 계정 삭제 | 없음 | 없음 | |
 | E09 | 로그아웃 후 다시 로그인 | 없음: 데스크톱이 끝나면 부팅도 끝남 | 없음 | |
 | E10 | 파일 연결·기본 앱 (`ShellExecute`로 문서 열기) | 없음 | 없음 | |
-| E11 | 사용자 폴더 (문서·다운로드·AppData 등 `SHGetKnownFolderPath`) | 부분: Windows·System 두 곳만 | 부분 | SOURCE |
+| E11 | 사용자 폴더 (문서·다운로드·AppData 등 `SHGetKnownFolderPath`) | 부분: Windows·System 두 곳만 | 완료 (파일 앱 옆줄에 표시) | GUEST_RUN |
 | E12 | 바로 가기 (.lnk, `IShellLink`) | 없음 | 없음 | |
 | E13 | 설치한 프로그램 목록과 제거 | 없음 | 없음 | |
 | E14 | 설치한 프로그램이 앱 목록에 나타남 | 없음: 셸의 고정 목록만 | 없음 | |
