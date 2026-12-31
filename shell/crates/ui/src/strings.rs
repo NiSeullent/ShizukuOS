@@ -518,14 +518,19 @@ impl Strings {
     /// «Sat Nov 21  14:32». The double space marks the date/time gap, which
     /// the menu bar draws 10.5 pt wide.
     pub fn clock(&self, weekday: usize, day: u32, month: usize, hour: u32, minute: u32) -> String {
+        self.clock_with(weekday, day, month, &format!("{hour:02}:{minute:02}"))
+    }
+
+    /// The date before a time already written the way Settings has it.
+    pub fn clock_with(&self, weekday: usize, day: u32, month: usize, time: &str) -> String {
         let wd = self.days[weekday % 7];
         let mo = self.months[month.min(11)];
         if self.is_ko() {
-            format!("{mo} {day}일 ({wd})  {hour:02}:{minute:02}")
+            format!("{mo} {day}일 ({wd})  {time}")
         } else if !self.is_ru() {
-            format!("{wd} {mo} {day}  {hour:02}:{minute:02}")
+            format!("{wd} {mo} {day}  {time}")
         } else {
-            format!("{wd}, {day} {mo}  {hour:02}:{minute:02}")
+            format!("{wd}, {day} {mo}  {time}")
         }
     }
 }
