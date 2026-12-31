@@ -36,7 +36,7 @@ impl PageSource for Page {
         }
     }
 
-    fn groups(&self, _: &Values) -> Vec<Group> {
+    fn groups(&self, v: &Values) -> Vec<Group> {
         match self.info.id {
             "a" => vec![Group::new(vec![
                 Row::switch("flag", "스위치"),
@@ -44,7 +44,7 @@ impl PageSource for Page {
                 Row::choice("mode", "방식", &[("one", "하나"), ("two", "둘")]),
                 Row::swatches("colour", "색", &[("#ff0000", "빨강", 0xFF0000), ("#0000ff", "파랑", 0x0000FF)]),
             ])],
-            "b" => vec![Group::new(vec![
+            "b" => vec![Group::new(if v.on("locked_note") { vec![Row::info("알림", "잠김")] } else { vec![] }), Group::new(vec![
                 Row::text("name", "이름", "이름"),
                 Row::secret("pin.old", "현재 PIN", "", ""),
                 Row::secret("pin.new", "새 PIN", "", "바꾸기"),
@@ -246,4 +246,14 @@ fn keyboard_changes_sliders_choices_and_swatches() {
     w.key(Key::Tab, Mods::default(), &ctx);
     w.key(Key::Right, Mods::default(), &ctx);
     assert_eq!(w.events, vec![change("level", "52"), change("mode", "two"), change("colour", "#0000ff")]);
+}
+
+#[test]
+fn keyboard_focus_stays_on_its_row_when_another_appears_above() {
+    let (mut w, _) = window();
+    w.show_page("b");
+    let at = |w: &SettingsWindow, key: &str| w.rows().iter().position(|r| r.key == key).unwrap();
+    w.focus = Focus::Row(at(&w, "locked"));
+    assert!(w.change("locked_note", "true".into()));
+    assert_eq!(w.focus, Focus::Row(at(&w, "locked")));
 }

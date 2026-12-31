@@ -227,6 +227,7 @@ impl SettingsWindow {
             return;
         }
         let cur = self.cur;
+        let focused = self.focused_key();
         let mut changed = self.pages[cur].refresh();
         let mut values = self.values.clone();
         self.pages[cur].sync(&mut values);
@@ -235,6 +236,7 @@ impl SettingsWindow {
             changed = true;
         }
         if changed {
+            self.refocus(focused);
             self.refresh_results();
             self.dirty = true;
         }
@@ -320,6 +322,21 @@ impl SettingsWindow {
 
     fn rows(&self) -> Vec<Row> {
         self.shown_groups().into_iter().flat_map(|g| g.rows).collect()
+    }
+
+    /// The key of the row the keyboard is on.
+    fn focused_key(&self) -> Option<String> {
+        let Focus::Row(i) = self.focus else { return None };
+        self.rows().into_iter().nth(i).map(|r| r.key).filter(|k| !k.is_empty())
+    }
+
+    /// Rows can appear and go with a value: the focus stays on its own.
+    fn refocus(&mut self, key: Option<String>) {
+        let (Some(key), Focus::Row(i)) = (key, self.focus) else { return };
+        let rows = self.rows();
+        if rows.get(i).is_none_or(|r| r.key != key) {
+            self.focus = rows.iter().position(|r| r.key == key).map_or(Focus::Sidebar, Focus::Row);
+        }
     }
 
     fn refresh_results(&mut self) {
@@ -501,11 +518,13 @@ impl SettingsWindow {
             return true;
         }
         let owner = self.owner_of(key);
+        let focused = self.focused_key();
         let old = self.values.has(key).then(|| self.values.get(key).to_string());
         self.values.set(key, value.clone());
         self.dirty = true;
         match self.pages[owner].apply(key, &self.values) {
             Ok(()) => {
+                self.refocus(focused);
                 self.events.push(Event::Change { key: key.to_string(), value });
                 true
             }
@@ -557,6 +576,7 @@ impl SettingsWindow {
         }
         let before = values.clone();
         let cur = self.cur;
+        let focused = self.focused_key();
         match self.pages[cur].action(id, input, &mut values) {
             Ok(message) => {
                 self.drafts.clear();
@@ -577,6 +597,7 @@ impl SettingsWindow {
         }
         self.pages[cur].refresh();
         self.pages[cur].sync(&mut self.values);
+        self.refocus(focused);
         self.dirty = true;
     }
 
