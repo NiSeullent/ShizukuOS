@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * mmdevapi.dll: the Windows Core Audio interfaces (WASAPI) over the ShizukuOS audio service. One render endpoint stands
- * for the output the user picked in the Sound Manager. Shared mode only; the streams are mixed by SHZAUDIO.EXE.
- * Not here: capture endpoints (recording comes separately), exclusive mode, device change and volume change
- * notifications (registrations succeed and are never called), and offload. */
+ * for the output the user picked in the Sound Manager, one capture endpoint for the microphone or line input. Shared
+ * mode only; the streams are mixed (and the microphone shared) by SHZAUDIO.EXE.
+ * Not here: exclusive mode, loopback, device change and volume change notifications (registrations succeed and are
+ * never called), and offload. */
 #define COBJMACROS
 #define CINTERFACE
 #define WIN32_LEAN_AND_MEAN
@@ -47,6 +48,7 @@ DEFINE_GUID(subtype_pcm, 0x00000001, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x0
 DEFINE_GUID(subtype_float, 0x00000003, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71);
 
 #define DEVICE_ID L"{0.0.0.00000000}.{5A0E7C52-8D33-4C55-9E20-53485A415544}"
+#define CAPTURE_ID L"{0.0.1.00000000}.{5A0E7C52-8D33-4C55-9E20-53485A415544}"
 #define E_NOTFOUND_ HRESULT_FROM_WIN32(ERROR_NOT_FOUND)
 #define PERIOD_HNS 100000                       /* 10 ms */
 #define MIN_PERIOD_HNS 30000
@@ -685,6 +687,410 @@ static HRESULT client_create(void **out, REFIID iid)
     return hr;
 }
 
+/* ---------------------------------------------------------------- the capture client */
+/* The microphone is recorded (and shows as in use) from Start to Stop. A packet is one 10 ms period; what has not been
+ * read yet waits in the service's ring, which holds a second. */
+typedef struct {
+    IAudioClient3 client;
+    IAudioCaptureClient capture;
+    IAudioClock clock;
+    LONG refs;
+    CRITICAL_SECTION lock;
+    shza_capture *cap;                  /* only while started */
+    uint32_t block, rate, channels, fmt, frames, period;
+    DWORD flags;
+    int initialized, started, holding, discontinuity;
+    uint32_t fill, dropped;             /* frames in the packet; the service's drop count already reported */
+    UINT64 delivered;                   /* frames released since the start or a reset */
+    HANDLE app_event, thread;
+    volatile LONG quit;
+    BYTE *packet;
+} recorder_t;
+
+#define REC(p, field) ((recorder_t *)((char *)(p) - offsetof(recorder_t, field)))
+
+static ULONG rec_addref(recorder_t *r) { return (ULONG)InterlockedIncrement(&r->refs); }
+
+static ULONG rec_release(recorder_t *r)
+{
+    const ULONG left = (ULONG)InterlockedDecrement(&r->refs);
+    if (left) return left;
+    if (r->thread) {
+        InterlockedExchange(&r->quit, 1);
+        WaitForSingleObject(r->thread, INFINITE);
+        CloseHandle(r->thread);
+    }
+    shza_capture_close(r->cap);
+    DeleteCriticalSection(&r->lock);
+    if (r->packet) HeapFree(GetProcessHeap(), 0, r->packet);
+    HeapFree(GetProcessHeap(), 0, r);
+    return 0;
+}
+
+static HRESULT rec_qi(recorder_t *r, REFIID iid, void **out)
+{
+    if (!out) return E_POINTER;
+    if (SAME(iid, &iid_unknown) || SAME(iid, &IID_IAudioClient) || SAME(iid, &IID_IAudioClient2) || SAME(iid, &IID_IAudioClient3))
+        *out = &r->client;
+    else { *out = 0; return E_NOINTERFACE; }
+    rec_addref(r);
+    return S_OK;
+}
+
+/* lock held; completes the packet with what has arrived, 1 when it is whole */
+static int rec_packet(recorder_t *r)
+{
+    if (r->cap && !r->holding && r->fill < r->period)
+        r->fill += shza_capture_read(r->cap, r->packet + (size_t)r->fill * r->block, (r->period - r->fill) * r->block) / r->block;
+    return r->fill == r->period;
+}
+
+static DWORD WINAPI rec_thread(void *arg)
+{
+    recorder_t *r = arg;
+    while (!r->quit) {
+        int ready;
+        EnterCriticalSection(&r->lock);
+        ready = r->started && rec_packet(r);
+        if (ready && r->app_event) SetEvent(r->app_event);
+        LeaveCriticalSection(&r->lock);
+        Sleep(ready ? 10 : 3);
+    }
+    return 0;
+}
+
+static HRESULT WINAPI ra_QueryInterface(IAudioClient3 *t, REFIID iid, void **out) { return rec_qi(REC(t, client), iid, out); }
+static ULONG WINAPI ra_AddRef(IAudioClient3 *t) { return rec_addref(REC(t, client)); }
+static ULONG WINAPI ra_Release(IAudioClient3 *t) { return rec_release(REC(t, client)); }
+
+static HRESULT rec_open_error(void)
+{
+    return GetLastError() == ERROR_ACCESS_DENIED ? E_ACCESSDENIED : AUDCLNT_E_DEVICE_INVALIDATED;
+}
+
+static HRESULT WINAPI ra_Initialize(IAudioClient3 *t, AUDCLNT_SHAREMODE mode, DWORD flags, REFERENCE_TIME duration,
+                                    REFERENCE_TIME periodicity, const WAVEFORMATEX *f, LPCGUID session)
+{
+    recorder_t *r = REC(t, client);
+    uint32_t fmt;
+    HRESULT hr = S_OK;
+    (void)periodicity; (void)session;
+    if (!f) return E_POINTER;
+    if (mode == AUDCLNT_SHAREMODE_EXCLUSIVE) return AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED;
+    if (mode != AUDCLNT_SHAREMODE_SHARED || duration < 0) return E_INVALIDARG;
+    if (flags & AUDCLNT_STREAMFLAGS_LOOPBACK) return AUDCLNT_E_WRONG_ENDPOINT_TYPE;
+    fmt = format_of(f);
+    if (!fmt || f->nChannels > 2) return AUDCLNT_E_UNSUPPORTED_FORMAT;
+    EnterCriticalSection(&r->lock);
+    if (r->initialized) hr = AUDCLNT_E_ALREADY_INITIALIZED;
+    else {
+        const uint64_t want = ((uint64_t)duration * f->nSamplesPerSec + 9999999u) / 10000000u;
+        shza_capture *probe = shza_capture_open(fmt, f->nChannels, f->nSamplesPerSec);   /* may this program record? */
+        if (!probe) hr = rec_open_error();
+        else {
+            shza_capture_close(probe);
+            r->period = f->nSamplesPerSec / 100;
+            r->packet = HeapAlloc(GetProcessHeap(), 0, (size_t)r->period * f->nBlockAlign);
+            if (!r->packet) hr = E_OUTOFMEMORY;
+            else {
+                r->frames = want > f->nSamplesPerSec ? f->nSamplesPerSec : (uint32_t)want;
+                if (r->frames < r->period * 3) r->frames = r->period * 3;
+                r->fmt = fmt;
+                r->block = f->nBlockAlign;
+                r->rate = f->nSamplesPerSec;
+                r->channels = f->nChannels;
+                r->flags = flags;
+                r->initialized = 1;
+            }
+        }
+    }
+    LeaveCriticalSection(&r->lock);
+    return hr;
+}
+
+#define NEED_INIT(r) if (!(r)->initialized) return AUDCLNT_E_NOT_INITIALIZED
+
+static HRESULT WINAPI ra_GetBufferSize(IAudioClient3 *t, UINT32 *out)
+{
+    recorder_t *r = REC(t, client);
+    if (!out) return E_POINTER;
+    NEED_INIT(r);
+    *out = r->frames;
+    return S_OK;
+}
+
+static HRESULT WINAPI ra_GetStreamLatency(IAudioClient3 *t, REFERENCE_TIME *out)
+{
+    recorder_t *r = REC(t, client);
+    if (!out) return E_POINTER;
+    NEED_INIT(r);
+    *out = 2 * PERIOD_HNS;
+    return S_OK;
+}
+
+static HRESULT WINAPI ra_GetCurrentPadding(IAudioClient3 *t, UINT32 *out)
+{
+    recorder_t *r = REC(t, client);
+    uint32_t have;
+    if (!out) return E_POINTER;
+    NEED_INIT(r);
+    EnterCriticalSection(&r->lock);
+    have = r->fill + (r->cap ? shza_capture_available(r->cap) : 0);
+    *out = have > r->frames ? r->frames : have;
+    LeaveCriticalSection(&r->lock);
+    return S_OK;
+}
+
+static HRESULT WINAPI ra_IsFormatSupported(IAudioClient3 *t, AUDCLNT_SHAREMODE mode, const WAVEFORMATEX *f, WAVEFORMATEX **closest)
+{
+    const HRESULT hr = ac_IsFormatSupported(t, mode, f, closest);
+    if (hr == S_OK && f->nChannels > 2) {
+        if (!closest) return AUDCLNT_E_UNSUPPORTED_FORMAT;
+        *closest = mix_format();
+        return *closest ? S_FALSE : E_OUTOFMEMORY;
+    }
+    return hr;
+}
+
+static HRESULT WINAPI ra_Start(IAudioClient3 *t)
+{
+    recorder_t *r = REC(t, client);
+    HRESULT hr = S_OK;
+    NEED_INIT(r);
+    EnterCriticalSection(&r->lock);
+    if (r->started) hr = AUDCLNT_E_NOT_STOPPED;
+    else if ((r->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK) && !r->app_event) hr = AUDCLNT_E_EVENTHANDLE_NOT_SET;
+    else if (!(r->cap = shza_capture_open(r->fmt, r->channels, r->rate))) hr = rec_open_error();
+    else {
+        r->dropped = shza_capture_dropped(r->cap);
+        r->started = 1;
+    }
+    LeaveCriticalSection(&r->lock);
+    return hr;
+}
+
+static HRESULT WINAPI ra_Stop(IAudioClient3 *t)
+{
+    recorder_t *r = REC(t, client);
+    HRESULT hr;
+    NEED_INIT(r);
+    EnterCriticalSection(&r->lock);
+    hr = r->started ? S_OK : S_FALSE;
+    r->started = 0;
+    shza_capture_close(r->cap);
+    r->cap = 0;
+    LeaveCriticalSection(&r->lock);
+    return hr;
+}
+
+static HRESULT WINAPI ra_Reset(IAudioClient3 *t)
+{
+    recorder_t *r = REC(t, client);
+    HRESULT hr = S_OK;
+    NEED_INIT(r);
+    EnterCriticalSection(&r->lock);
+    if (r->started) hr = AUDCLNT_E_NOT_STOPPED;
+    else if (r->holding) hr = AUDCLNT_E_BUFFER_OPERATION_PENDING;
+    else { r->fill = 0; r->delivered = 0; r->discontinuity = 0; }
+    LeaveCriticalSection(&r->lock);
+    return hr;
+}
+
+static HRESULT WINAPI ra_SetEventHandle(IAudioClient3 *t, HANDLE event)
+{
+    recorder_t *r = REC(t, client);
+    HRESULT hr = S_OK;
+    if (!event) return E_INVALIDARG;
+    NEED_INIT(r);
+    if (!(r->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK)) return AUDCLNT_E_EVENTHANDLE_NOT_EXPECTED;
+    EnterCriticalSection(&r->lock);
+    r->app_event = event;
+    if (!r->thread) {
+        r->thread = CreateThread(0, 0, rec_thread, r, 0, 0);
+        if (!r->thread) hr = E_OUTOFMEMORY;
+        else SetThreadPriority(r->thread, THREAD_PRIORITY_TIME_CRITICAL);
+    }
+    LeaveCriticalSection(&r->lock);
+    return hr;
+}
+
+static HRESULT WINAPI ra_GetService(IAudioClient3 *t, REFIID iid, void **out)
+{
+    recorder_t *r = REC(t, client);
+    if (!out) return E_POINTER;
+    *out = 0;
+    NEED_INIT(r);
+    if (SAME(iid, &IID_IAudioCaptureClient)) *out = &r->capture;
+    else if (SAME(iid, &IID_IAudioClock)) *out = &r->clock;
+    else return E_NOINTERFACE;
+    rec_addref(r);
+    return S_OK;
+}
+
+static HRESULT WINAPI ra_InitializeSharedAudioStream(IAudioClient3 *t, DWORD flags, UINT32 period, const WAVEFORMATEX *f,
+                                                     LPCGUID session)
+{
+    (void)period;
+    return ra_Initialize(t, AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, f, session);
+}
+
+static const IAudioClient3Vtbl recorder_vtbl = {
+    .QueryInterface = ra_QueryInterface, .AddRef = ra_AddRef, .Release = ra_Release, .Initialize = ra_Initialize,
+    .GetBufferSize = ra_GetBufferSize, .GetStreamLatency = ra_GetStreamLatency, .GetCurrentPadding = ra_GetCurrentPadding,
+    .IsFormatSupported = ra_IsFormatSupported, .GetMixFormat = ac_GetMixFormat, .GetDevicePeriod = ac_GetDevicePeriod,
+    .Start = ra_Start, .Stop = ra_Stop, .Reset = ra_Reset, .SetEventHandle = ra_SetEventHandle, .GetService = ra_GetService,
+    .IsOffloadCapable = ac_IsOffloadCapable, .SetClientProperties = ac_SetClientProperties,
+    .GetBufferSizeLimits = ac_GetBufferSizeLimits, .GetSharedModeEnginePeriod = ac_GetSharedModeEnginePeriod,
+    .GetCurrentSharedModeEnginePeriod = ac_GetCurrentSharedModeEnginePeriod,
+    .InitializeSharedAudioStream = ra_InitializeSharedAudioStream };
+
+static HRESULT WINAPI cc_QueryInterface(IAudioCaptureClient *t, REFIID iid, void **out)
+{
+    if (!out) return E_POINTER;
+    if (SAME(iid, &iid_unknown) || SAME(iid, &IID_IAudioCaptureClient)) { *out = t; rec_addref(REC(t, capture)); return S_OK; }
+    *out = 0;
+    return E_NOINTERFACE;
+}
+static ULONG WINAPI cc_AddRef(IAudioCaptureClient *t) { return rec_addref(REC(t, capture)); }
+static ULONG WINAPI cc_Release(IAudioCaptureClient *t) { return rec_release(REC(t, capture)); }
+
+static UINT64 qpc_hns(void)
+{
+    LARGE_INTEGER n, f;
+    QueryPerformanceCounter(&n);
+    QueryPerformanceFrequency(&f);
+    return (UINT64)(n.QuadPart / f.QuadPart) * 10000000u + (UINT64)(n.QuadPart % f.QuadPart) * 10000000u / (UINT64)f.QuadPart;
+}
+
+static HRESULT WINAPI cc_GetBuffer(IAudioCaptureClient *t, BYTE **data, UINT32 *frames, DWORD *flags, UINT64 *devpos, UINT64 *qpc)
+{
+    recorder_t *r = REC(t, capture);
+    HRESULT hr = S_OK;
+    if (!data || !frames || !flags) return E_POINTER;
+    *data = 0;
+    *frames = 0;
+    *flags = 0;
+    EnterCriticalSection(&r->lock);
+    if (r->holding) hr = AUDCLNT_E_OUT_OF_ORDER;
+    else if (!rec_packet(r)) hr = AUDCLNT_S_BUFFER_EMPTY;
+    else {
+        const uint32_t dropped = r->cap ? shza_capture_dropped(r->cap) : r->dropped;
+        if (dropped != r->dropped) { r->discontinuity = 1; r->dropped = dropped; }
+        r->holding = 1;
+        *data = r->packet;
+        *frames = r->period;
+        *flags = r->discontinuity ? AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY : 0;
+        if (devpos) *devpos = r->delivered;
+        if (qpc) *qpc = qpc_hns() - PERIOD_HNS;
+    }
+    LeaveCriticalSection(&r->lock);
+    return hr;
+}
+
+static HRESULT WINAPI cc_ReleaseBuffer(IAudioCaptureClient *t, UINT32 frames)
+{
+    recorder_t *r = REC(t, capture);
+    HRESULT hr = S_OK;
+    EnterCriticalSection(&r->lock);
+    if (!r->holding) hr = frames ? AUDCLNT_E_OUT_OF_ORDER : S_OK;
+    else if (frames && frames != r->period) hr = AUDCLNT_E_INVALID_SIZE;
+    else {
+        if (frames) {
+            r->delivered += frames;
+            r->fill = 0;
+            r->discontinuity = 0;
+        }
+        r->holding = 0;
+    }
+    LeaveCriticalSection(&r->lock);
+    return hr;
+}
+
+static HRESULT WINAPI cc_GetNextPacketSize(IAudioCaptureClient *t, UINT32 *out)
+{
+    recorder_t *r = REC(t, capture);
+    if (!out) return E_POINTER;
+    EnterCriticalSection(&r->lock);
+    *out = rec_packet(r) ? r->period : 0;
+    LeaveCriticalSection(&r->lock);
+    return S_OK;
+}
+
+static const IAudioCaptureClientVtbl capture_vtbl = {
+    .QueryInterface = cc_QueryInterface, .AddRef = cc_AddRef, .Release = cc_Release, .GetBuffer = cc_GetBuffer,
+    .ReleaseBuffer = cc_ReleaseBuffer, .GetNextPacketSize = cc_GetNextPacketSize };
+
+static HRESULT WINAPI rk_QueryInterface(IAudioClock *t, REFIID iid, void **out)
+{
+    if (!out) return E_POINTER;
+    if (SAME(iid, &iid_unknown) || SAME(iid, &IID_IAudioClock)) { *out = t; rec_addref(REC(t, clock)); return S_OK; }
+    *out = 0;
+    return E_NOINTERFACE;
+}
+static ULONG WINAPI rk_AddRef(IAudioClock *t) { return rec_addref(REC(t, clock)); }
+static ULONG WINAPI rk_Release(IAudioClock *t) { return rec_release(REC(t, clock)); }
+
+static HRESULT WINAPI rk_GetFrequency(IAudioClock *t, UINT64 *out)
+{
+    if (!out) return E_POINTER;
+    *out = REC(t, clock)->rate;
+    return S_OK;
+}
+
+static HRESULT WINAPI rk_GetPosition(IAudioClock *t, UINT64 *pos, UINT64 *qpc)
+{
+    recorder_t *r = REC(t, clock);
+    if (!pos) return E_POINTER;
+    EnterCriticalSection(&r->lock);
+    *pos = r->delivered + r->fill + (r->cap ? shza_capture_available(r->cap) : 0);
+    LeaveCriticalSection(&r->lock);
+    if (qpc) *qpc = qpc_hns();
+    return S_OK;
+}
+
+static const IAudioClockVtbl recorder_clock_vtbl = {
+    .QueryInterface = rk_QueryInterface, .AddRef = rk_AddRef, .Release = rk_Release,
+    .GetFrequency = rk_GetFrequency, .GetPosition = rk_GetPosition, .GetCharacteristics = ck_GetCharacteristics };
+
+static HRESULT recorder_create(void **out, REFIID iid)
+{
+    recorder_t *r = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *r);
+    HRESULT hr;
+    if (!r) return E_OUTOFMEMORY;
+    r->client.lpVtbl = (IAudioClient3Vtbl *)&recorder_vtbl;
+    r->capture.lpVtbl = (IAudioCaptureClientVtbl *)&capture_vtbl;
+    r->clock.lpVtbl = (IAudioClockVtbl *)&recorder_clock_vtbl;
+    r->refs = 1;
+    InitializeCriticalSection(&r->lock);
+    hr = rec_qi(r, iid, out);
+    rec_release(r);
+    return hr;
+}
+
+/* The capture endpoint's level is the microphone level of the Sound Manager: 1.0 is the recorded signal unchanged. */
+static HRESULT mic_get(float *level, BOOL *mute)
+{
+    uint32_t percent;
+    BOOL m, in_use;
+    if (!ShzSoundGetMic(&percent, &m, &in_use)) return AUDCLNT_E_DEVICE_INVALIDATED;
+    if (level) *level = (float)(percent > 100 ? 100 : percent) / 100.0f;
+    if (mute) *mute = m;
+    return S_OK;
+}
+
+static HRESULT mic_set(const float *level, const BOOL *mute)
+{
+    uint32_t percent;
+    BOOL m, in_use;
+    if (!ShzSoundGetMic(&percent, &m, &in_use)) return AUDCLNT_E_DEVICE_INVALIDATED;
+    if (level) {
+        if (!(*level >= 0 && *level <= 1)) return E_INVALIDARG;
+        percent = (uint32_t)(*level * 100.0f + 0.5f);
+    }
+    if (mute) m = *mute;
+    return ShzSoundSetMic(percent, m) ? S_OK : E_ACCESSDENIED;
+}
+
 /* ---------------------------------------------------------------- endpoint volume and meter (one object each) */
 static HRESULT WINAPI one_qi(void *self, REFIID iid, void **out, const GUID *a, const GUID *b)
 {
@@ -726,6 +1132,16 @@ static HRESULT master_set(const float *level, const BOOL *mute)
     return ShzSoundSetMaster((uint32_t)(v * 100.0f + 0.5f), m) ? S_OK : E_ACCESSDENIED;
 }
 
+static IAudioEndpointVolume capture_volume;
+static HRESULT level_get(const IAudioEndpointVolume *t, float *level, BOOL *mute)
+{
+    return t == &capture_volume ? mic_get(level, mute) : master_get(level, mute);
+}
+static HRESULT level_set(const IAudioEndpointVolume *t, const float *level, const BOOL *mute)
+{
+    return t == &capture_volume ? mic_set(level, mute) : master_set(level, mute);
+}
+
 static HRESULT WINAPI ev_QueryInterface(IAudioEndpointVolume *t, REFIID iid, void **out) { return one_qi(t, iid, out, &IID_IAudioEndpointVolume, 0); }
 static HRESULT WINAPI ev_Register(IAudioEndpointVolume *t, IAudioEndpointVolumeCallback *cb) { (void)t; return cb ? S_OK : E_POINTER; }
 static HRESULT WINAPI ev_Unregister(IAudioEndpointVolume *t, IAudioEndpointVolumeCallback *cb) { (void)t; return cb ? S_OK : E_POINTER; }
@@ -741,24 +1157,23 @@ static HRESULT WINAPI ev_GetChannelCount(IAudioEndpointVolume *t, UINT *out)
 static HRESULT WINAPI ev_SetMasterVolumeLevel(IAudioEndpointVolume *t, float db, LPCGUID ctx)
 {
     const float v = scalar_of(db);
-    (void)t; (void)ctx;
-    return db >= DB_FLOOR && db <= 0 ? master_set(&v, 0) : E_INVALIDARG;
+    (void)ctx;
+    return db >= DB_FLOOR && db <= 0 ? level_set(t, &v, 0) : E_INVALIDARG;
 }
 
-static HRESULT WINAPI ev_SetMasterVolumeLevelScalar(IAudioEndpointVolume *t, float v, LPCGUID ctx) { (void)t; (void)ctx; return master_set(&v, 0); }
+static HRESULT WINAPI ev_SetMasterVolumeLevelScalar(IAudioEndpointVolume *t, float v, LPCGUID ctx) { (void)ctx; return level_set(t, &v, 0); }
 
 static HRESULT WINAPI ev_GetMasterVolumeLevel(IAudioEndpointVolume *t, float *out)
 {
     float v;
     HRESULT hr;
-    (void)t;
     if (!out) return E_POINTER;
-    if (FAILED(hr = master_get(&v, 0))) return hr;
+    if (FAILED(hr = level_get(t, &v, 0))) return hr;
     *out = db_of(v);
     return S_OK;
 }
 
-static HRESULT WINAPI ev_GetMasterVolumeLevelScalar(IAudioEndpointVolume *t, float *out) { (void)t; return out ? master_get(out, 0) : E_POINTER; }
+static HRESULT WINAPI ev_GetMasterVolumeLevelScalar(IAudioEndpointVolume *t, float *out) { return out ? level_get(t, out, 0) : E_POINTER; }
 
 /* the device has one level: the channels follow the master */
 static HRESULT WINAPI ev_SetChannelVolumeLevel(IAudioEndpointVolume *t, UINT i, float db, LPCGUID ctx)
@@ -778,33 +1193,32 @@ static HRESULT WINAPI ev_GetChannelVolumeLevelScalar(IAudioEndpointVolume *t, UI
     return i < 2 ? ev_GetMasterVolumeLevelScalar(t, out) : E_INVALIDARG;
 }
 
-static HRESULT WINAPI ev_SetMute(IAudioEndpointVolume *t, BOOL m, LPCGUID ctx) { (void)t; (void)ctx; return master_set(0, &m); }
-static HRESULT WINAPI ev_GetMute(IAudioEndpointVolume *t, BOOL *out) { (void)t; return out ? master_get(0, out) : E_POINTER; }
+static HRESULT WINAPI ev_SetMute(IAudioEndpointVolume *t, BOOL m, LPCGUID ctx) { (void)ctx; return level_set(t, 0, &m); }
+static HRESULT WINAPI ev_GetMute(IAudioEndpointVolume *t, BOOL *out) { return out ? level_get(t, 0, out) : E_POINTER; }
 
 static HRESULT WINAPI ev_GetVolumeStepInfo(IAudioEndpointVolume *t, UINT *step, UINT *count)
 {
     float v;
     HRESULT hr;
-    (void)t;
     if (!step && !count) return E_POINTER;
-    if (FAILED(hr = master_get(&v, 0))) return hr;
+    if (FAILED(hr = level_get(t, &v, 0))) return hr;
     if (step) *step = (UINT)(v * 50.0f + 0.5f);
     if (count) *count = 51;
     return S_OK;
 }
 
-static HRESULT step_by(int d)
+static HRESULT step_by(const IAudioEndpointVolume *t, int d)
 {
     float v;
-    HRESULT hr = master_get(&v, 0);
+    HRESULT hr = level_get(t, &v, 0);
     if (FAILED(hr)) return hr;
     v += (float)d * 0.02f;
     v = v < 0 ? 0 : v > 1 ? 1 : v;
-    return master_set(&v, 0);
+    return level_set(t, &v, 0);
 }
 
-static HRESULT WINAPI ev_VolumeStepUp(IAudioEndpointVolume *t, LPCGUID ctx) { (void)t; (void)ctx; return step_by(1); }
-static HRESULT WINAPI ev_VolumeStepDown(IAudioEndpointVolume *t, LPCGUID ctx) { (void)t; (void)ctx; return step_by(-1); }
+static HRESULT WINAPI ev_VolumeStepUp(IAudioEndpointVolume *t, LPCGUID ctx) { (void)ctx; return step_by(t, 1); }
+static HRESULT WINAPI ev_VolumeStepDown(IAudioEndpointVolume *t, LPCGUID ctx) { (void)ctx; return step_by(t, -1); }
 
 static HRESULT WINAPI ev_QueryHardwareSupport(IAudioEndpointVolume *t, DWORD *out)
 {
@@ -835,6 +1249,7 @@ static const IAudioEndpointVolumeVtbl endpoint_volume_vtbl = {
     .GetVolumeStepInfo = ev_GetVolumeStepInfo, .VolumeStepUp = ev_VolumeStepUp, .VolumeStepDown = ev_VolumeStepDown,
     .QueryHardwareSupport = ev_QueryHardwareSupport, .GetVolumeRange = ev_GetVolumeRange };
 static IAudioEndpointVolume endpoint_volume = { (IAudioEndpointVolumeVtbl *)&endpoint_volume_vtbl };
+static IAudioEndpointVolume capture_volume = { (IAudioEndpointVolumeVtbl *)&endpoint_volume_vtbl };
 
 static void peaks(float *l, float *r)
 {
@@ -909,15 +1324,16 @@ static HRESULT WINAPI ps_GetAt(IPropertyStore *t, DWORD i, PROPERTYKEY *out)
     return S_OK;
 }
 
+static IPropertyStore capture_properties;
+
 static HRESULT WINAPI ps_GetValue(IPropertyStore *t, REFPROPERTYKEY key, PROPVARIANT *out)
 {
     int i;
-    (void)t;
     if (!key || !out) return E_POINTER;
     memset(out, 0, sizeof *out);                                    /* VT_EMPTY for what is not kept */
     for (i = 0; i < 3; ++i)
         if (key->pid == keys[i]->pid && SAME(&key->fmtid, &keys[i]->fmtid)) {
-            out->pwszVal = task_string(i == 2 ? L"ShizukuOS 오디오" : L"스피커");
+            out->pwszVal = task_string(i == 2 ? L"ShizukuOS 오디오" : t == &capture_properties ? L"마이크" : L"스피커");
             if (!out->pwszVal) return E_OUTOFMEMORY;
             out->vt = VT_LPWSTR;
             break;
@@ -932,6 +1348,7 @@ static const IPropertyStoreVtbl properties_vtbl = {
     .QueryInterface = ps_QueryInterface, .AddRef = (void *)st_addref_any, .Release = (void *)st_release_any,
     .GetCount = ps_GetCount, .GetAt = ps_GetAt, .GetValue = ps_GetValue, .SetValue = ps_SetValue, .Commit = ps_Commit };
 static IPropertyStore properties = { (IPropertyStoreVtbl *)&properties_vtbl };
+static IPropertyStore capture_properties = { (IPropertyStoreVtbl *)&properties_vtbl };
 
 /* ---------------------------------------------------------------- session manager: every program that plays */
 typedef struct {
@@ -1143,21 +1560,28 @@ static const IAudioSessionManager2Vtbl manager_vtbl = {
 static IAudioSessionManager2 manager = { (IAudioSessionManager2Vtbl *)&manager_vtbl };
 
 /* ---------------------------------------------------------------- the endpoint, the collection, the enumerator */
-static IMMDevice device;
-static IMMEndpoint endpoint;
+static IMMDevice device, capture_device;
+static IMMEndpoint endpoint, capture_endpoint;
 
 static HRESULT WINAPI dv_QueryInterface(IMMDevice *t, REFIID iid, void **out)
 {
     if (!out) return E_POINTER;
-    if (SAME(iid, &IID_IMMEndpoint)) { *out = &endpoint; return S_OK; }
+    if (SAME(iid, &IID_IMMEndpoint)) { *out = t == &capture_device ? &capture_endpoint : &endpoint; return S_OK; }
     return one_qi(t, iid, out, &IID_IMMDevice, 0);
 }
 
 static HRESULT WINAPI dv_Activate(IMMDevice *t, REFIID iid, DWORD ctx, PROPVARIANT *params, void **out)
 {
-    (void)t; (void)ctx; (void)params;
+    (void)ctx; (void)params;
     if (!out || !iid) return E_POINTER;
     *out = 0;
+    if (t == &capture_device) {
+        if (!shza_capture_present()) return AUDCLNT_E_DEVICE_INVALIDATED;
+        if (SAME(iid, &IID_IAudioClient) || SAME(iid, &IID_IAudioClient2) || SAME(iid, &IID_IAudioClient3))
+            return recorder_create(out, iid);
+        if (SAME(iid, &IID_IAudioEndpointVolume)) { *out = &capture_volume; return S_OK; }
+        return E_NOINTERFACE;
+    }
     if (!shza_present()) return AUDCLNT_E_DEVICE_INVALIDATED;
     if (SAME(iid, &IID_IAudioClient) || SAME(iid, &IID_IAudioClient2) || SAME(iid, &IID_IAudioClient3)) return client_create(out, iid);
     if (SAME(iid, &IID_IAudioEndpointVolume)) { *out = &endpoint_volume; return S_OK; }
@@ -1168,25 +1592,23 @@ static HRESULT WINAPI dv_Activate(IMMDevice *t, REFIID iid, DWORD ctx, PROPVARIA
 
 static HRESULT WINAPI dv_OpenPropertyStore(IMMDevice *t, DWORD access, IPropertyStore **out)
 {
-    (void)t; (void)access;
+    (void)access;
     if (!out) return E_POINTER;
-    *out = &properties;
+    *out = t == &capture_device ? &capture_properties : &properties;
     return S_OK;
 }
 
 static HRESULT WINAPI dv_GetId(IMMDevice *t, LPWSTR *out)
 {
-    (void)t;
     if (!out) return E_POINTER;
-    *out = task_string(DEVICE_ID);
+    *out = task_string(t == &capture_device ? CAPTURE_ID : DEVICE_ID);
     return *out ? S_OK : E_OUTOFMEMORY;
 }
 
 static HRESULT WINAPI dv_GetState(IMMDevice *t, DWORD *out)
 {
-    (void)t;
     if (!out) return E_POINTER;
-    *out = shza_present() ? DEVICE_STATE_ACTIVE : DEVICE_STATE_NOTPRESENT;
+    *out = (t == &capture_device ? shza_capture_present() : shza_present()) ? DEVICE_STATE_ACTIVE : DEVICE_STATE_NOTPRESENT;
     return S_OK;
 }
 
@@ -1194,18 +1616,17 @@ static const IMMDeviceVtbl device_vtbl = {
     .QueryInterface = dv_QueryInterface, .AddRef = (void *)st_addref_any, .Release = (void *)st_release_any,
     .Activate = dv_Activate, .OpenPropertyStore = dv_OpenPropertyStore, .GetId = dv_GetId, .GetState = dv_GetState };
 static IMMDevice device = { (IMMDeviceVtbl *)&device_vtbl };
+static IMMDevice capture_device = { (IMMDeviceVtbl *)&device_vtbl };
 
 static HRESULT WINAPI ep_QueryInterface(IMMEndpoint *t, REFIID iid, void **out)
 {
-    (void)t;
-    return dv_QueryInterface(&device, iid, out);
+    return dv_QueryInterface(t == &capture_endpoint ? &capture_device : &device, iid, out);
 }
 
 static HRESULT WINAPI ep_GetDataFlow(IMMEndpoint *t, EDataFlow *out)
 {
-    (void)t;
     if (!out) return E_POINTER;
-    *out = eRender;
+    *out = t == &capture_endpoint ? eCapture : eRender;
     return S_OK;
 }
 
@@ -1213,11 +1634,13 @@ static const IMMEndpointVtbl endpoint_vtbl = {
     .QueryInterface = ep_QueryInterface, .AddRef = (void *)st_addref_any, .Release = (void *)st_release_any,
     .GetDataFlow = ep_GetDataFlow };
 static IMMEndpoint endpoint = { (IMMEndpointVtbl *)&endpoint_vtbl };
+static IMMEndpoint capture_endpoint = { (IMMEndpointVtbl *)&endpoint_vtbl };
 
 typedef struct {
     IMMDeviceCollection iface;
     LONG refs;
     UINT count;
+    IMMDevice *items[2];
 } collection_t;
 
 static HRESULT WINAPI co_QueryInterface(IMMDeviceCollection *t, REFIID iid, void **out)
@@ -1246,7 +1669,7 @@ static HRESULT WINAPI co_GetCount(IMMDeviceCollection *t, UINT *out)
 static HRESULT WINAPI co_Item(IMMDeviceCollection *t, UINT i, IMMDevice **out)
 {
     if (!out) return E_POINTER;
-    *out = i < ((collection_t *)t)->count ? &device : 0;
+    *out = i < ((collection_t *)t)->count ? ((collection_t *)t)->items[i] : 0;
     return *out ? S_OK : E_INVALIDARG;
 }
 
@@ -1266,7 +1689,10 @@ static HRESULT WINAPI en_EnumAudioEndpoints(IMMDeviceEnumerator *t, EDataFlow fl
     if (!c) return E_OUTOFMEMORY;
     c->iface.lpVtbl = (IMMDeviceCollectionVtbl *)&collection_vtbl;
     c->refs = 1;
-    c->count = (flow == eRender || flow == eAll) && (mask & DEVICE_STATE_ACTIVE) && shza_present();
+    if (mask & DEVICE_STATE_ACTIVE) {
+        if ((flow == eRender || flow == eAll) && shza_present()) c->items[c->count++] = &device;
+        if ((flow == eCapture || flow == eAll) && shza_capture_present()) c->items[c->count++] = &capture_device;
+    }
     *out = &c->iface;
     return S_OK;
 }
@@ -1277,8 +1703,8 @@ static HRESULT WINAPI en_GetDefaultAudioEndpoint(IMMDeviceEnumerator *t, EDataFl
     if (!out) return E_POINTER;
     *out = 0;
     if ((flow != eRender && flow != eCapture) || (unsigned)role > eCommunications) return E_INVALIDARG;
-    if (flow != eRender || !shza_present()) return E_NOTFOUND_;
-    *out = &device;
+    if (flow == eRender ? !shza_present() : !shza_capture_present()) return E_NOTFOUND_;
+    *out = flow == eRender ? &device : &capture_device;
     return S_OK;
 }
 
@@ -1287,8 +1713,9 @@ static HRESULT WINAPI en_GetDevice(IMMDeviceEnumerator *t, LPCWSTR id, IMMDevice
     (void)t;
     if (!id || !out) return E_POINTER;
     *out = 0;
-    if (lstrcmpiW(id, DEVICE_ID)) return E_NOTFOUND_;
-    *out = &device;
+    if (!lstrcmpiW(id, DEVICE_ID)) *out = &device;
+    else if (!lstrcmpiW(id, CAPTURE_ID)) *out = &capture_device;
+    else return E_NOTFOUND_;
     return S_OK;
 }
 

@@ -41,6 +41,32 @@ DLLAPI BOOL WINAPI ShzSoundSetMaster(uint32_t percent, BOOL muted)
     return NtShzSound(SHZ_SND_OP_OUTPUT_SET, &o, sizeof o, &back, sizeof back, &ret) >= 0;
 }
 
+DLLAPI BOOL WINAPI ShzSoundGetMic(uint32_t *percent, BOOL *muted, BOOL *in_use)
+{
+    shz_snd_capture_caps caps;
+    ULONG ret = 0;
+    memset(&caps, 0, sizeof caps);
+    caps.size = sizeof caps;
+    if (NtShzSound(SHZ_SND_OP_CAPTURE_QUERY, 0, 0, &caps, sizeof caps, &ret) < 0 || ret < sizeof caps || !caps.present)
+        return FALSE;
+    if (percent) *percent = to_percent(caps.gain, SHZ_SND_CAPTURE_UNITY);
+    if (muted) *muted = caps.muted != 0;
+    if (in_use) *in_use = caps.active != 0;
+    return TRUE;
+}
+
+DLLAPI BOOL WINAPI ShzSoundSetMic(uint32_t percent, BOOL muted)
+{
+    shz_snd_capture_gain g;
+    ULONG ret = 0;
+    if (percent > 800) percent = 800;
+    memset(&g, 0, sizeof g);
+    g.size = sizeof g;
+    g.gain = (uint32_t)(((uint64_t)percent * SHZ_SND_CAPTURE_UNITY + 50u) / 100u);
+    g.muted = muted != 0;
+    return NtShzSound(SHZ_SND_OP_CAPTURE_GAIN_SET, &g, sizeof g, 0, 0, &ret) >= 0;
+}
+
 DLLAPI uint32_t WINAPI ShzSoundApps(shzsound_app *out, uint32_t max)
 {
     shza_session s[SHZA_MAX_SESSIONS];

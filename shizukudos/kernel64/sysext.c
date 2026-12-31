@@ -20,6 +20,7 @@ EXT_WEAK(sys_ext_setup)
 EXT_WEAK(sys_ext_blk)
 EXT_WEAK(sys_ext_ntdrv)
 EXT_WEAK(sys_ext_audio)               /* audio 0xda-0xdf (kernel64/audio.c) */
+EXT_WEAK(sys_ext_capture)             /* NtShzSound ops 0x10-0x1f (kernel64/audio_capture.c) */
 EXT_WEAK(sys_ext_ipc)                 /* IPC / process model 0xc0-0xcf and 0x100-0x10f (kernel64/ipc_core.c) */
 EXT_WEAK(sys_ext_saw)
 EXT_WEAK(sys_ext_bt)                  /* Bluetooth service, 0x110 (kernel64/bthci.c) */
@@ -34,6 +35,7 @@ int32_t sysext_dispatch(process_t *cur, struct regs *r, uint32_t num, uint64_t a
     if (num == SYS_NtShzWlan) return sys_ext_wlan(cur, r, num, a1, a2, a3, a4);   /* inside the kernel32 range */
     if (num >= 0x90 && num < 0xa0) return sys_ext_k32(cur, r, num, a1, a2, a3, a4);
     if (num >= 0xa0 && num < 0xb0) return sys_ext_misc(cur, r, num, a1, a2, a3, a4);
+    if (num == 0xda && a1 >= 0x10 && a1 < 0x20) return sys_ext_capture(cur, r, num, a1, a2, a3, a4);
     if (num >= 0xda && num < 0xe0) return sys_ext_audio(cur, r, num, a1, a2, a3, a4);   /* before the gpu range 0xd0-0xdf */
     if ((num >= 0xd0 && num < 0xe0) || (num >= 0x110 && num < 0x120)) return sys_ext_gpu(cur, r, num, a1, a2, a3, a4);
     if (num >= 0xb0 && num < 0xc0) return sys_ext_setup(cur, r, num, a1, a2, a3, a4);

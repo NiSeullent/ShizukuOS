@@ -371,6 +371,12 @@ int shz_auth_saw_force_allowed(process_t *p) {
     return realm_active() && s.uid && s.roles==SHZ_ROLE_ADMIN &&
            s.integrity>=0x3000 && !s.flags;
 }
+int shz_auth_capture_allowed(process_t *p) {
+    /* Recording: any program that is not sandboxed or restricted. The audio service, which records on behalf of other
+     * programs, checks its senders the same way (SHZ_PORT_SENDER_SANDBOXED). */
+    if(!p||!p->used||p->terminated)return 0;
+    return !subject(p).flags && !is_logon_broker(p);
+}
 int shz_auth_sound_control_allowed(process_t *p) {
     shz_subject s;binding *b;int denied;uint64_t f;
     if(!p||!p->used||p->terminated)return 0;
