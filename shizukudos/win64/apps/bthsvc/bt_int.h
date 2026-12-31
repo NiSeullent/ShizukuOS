@@ -3,6 +3,7 @@
 #define SHZ_BT_INT_H
 #include <string.h>
 #include "bt.h"
+#include "bt_sbc.h"
 
 #define BT_MAX_LINKS 8
 #define BT_MAX_CHANNELS 32
@@ -91,10 +92,11 @@ struct bt_link {
     uint8_t hid_desc[BT_HID_DESC_MAX];         /* classic: SDP record; LE: report map */
     struct bt_smp smp;
     struct bt_gatt gatt;
+    uint64_t audio_at;                        /* classic audio device: when to set up its stream */
 };
 
 enum { CH_FREE = 0, CH_WAIT_CONNECT, CH_WAIT_SECURITY, CH_CONFIG, CH_OPEN, CH_WAIT_DISCONNECT };
-enum { OWN_NONE = 0, OWN_SDP_CLIENT, OWN_SDP_SERVER, OWN_HID_CONTROL, OWN_HID_INTERRUPT };
+enum { OWN_NONE = 0, OWN_SDP_CLIENT, OWN_SDP_SERVER, OWN_HID_CONTROL, OWN_HID_INTERRUPT, OWN_AVDTP_SIGNAL, OWN_AVDTP_MEDIA };
 struct bt_chan {
     uint8_t state, owner, local_done, remote_done, ident, initiator;
     uint16_t scid, dcid, psm, remote_mtu;
@@ -111,6 +113,18 @@ struct bt_sdp {
     uint8_t data[BT_SDP_MAX];
     uint32_t hid_length;
     uint8_t hid_desc[BT_HID_DESC_MAX];
+};
+
+enum { A2DP_IDLE = 0, A2DP_CONFIGURED, A2DP_MEDIA, A2DP_SUSPENDED, A2DP_STREAMING };
+struct bt_a2dp {
+    struct bt_link *link;                     /* NULL: no audio device */
+    uint8_t state, pending, label, remote_seid, sep[8], sep_count, sep_next, bitpool, frames;
+    uint16_t sequence, fill;
+    uint32_t timestamp, packet_length, dropped;
+    uint64_t deadline;
+    struct bt_sbc sbc;
+    int16_t pcm[2 * BT_SBC_SAMPLES];
+    uint8_t packet[BT_TX_PDU - 4];
 };
 
 struct bt_cmd { uint16_t opcode, length; uint8_t data[3 + 255]; };
@@ -133,6 +147,7 @@ struct bt_stack {
     struct bt_link link[BT_MAX_LINKS];
     struct bt_chan chan[BT_MAX_CHANNELS];
     struct bt_sdp sdp;
+    struct bt_a2dp a2dp;
     struct bt_prompt prompt;
     uint64_t prompt_deadline;
     uint32_t next_id, next_serial;
@@ -181,6 +196,13 @@ int  bt_classic_connect(struct bt_stack *, struct bt_dev *);
 void bt_hid_opened(struct bt_stack *, struct bt_chan *);
 void bt_hid_data(struct bt_stack *, struct bt_chan *, const uint8_t *, uint16_t);
 void bt_hid_closed(struct bt_stack *, struct bt_chan *);
+/* bt_a2dp.c */
+int  bt_a2dp_accept(struct bt_stack *, struct bt_link *);                  /* 0: audio is busy with another device */
+void bt_a2dp_link_ready(struct bt_stack *, struct bt_link *);
+void bt_a2dp_opened(struct bt_stack *, struct bt_chan *);
+void bt_a2dp_signal(struct bt_stack *, struct bt_chan *, const uint8_t *, uint16_t);
+void bt_a2dp_closed(struct bt_stack *, struct bt_chan *);
+void bt_a2dp_tick(struct bt_stack *);
 /* bt_le.c */
 void bt_le_event(struct bt_stack *, const uint8_t *, uint8_t);
 int  bt_le_connect(struct bt_stack *, struct bt_dev *);
