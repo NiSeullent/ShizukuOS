@@ -266,36 +266,33 @@ pub fn set_theme(theme: &[u8; macrust_ui::theme::THEME_BYTES]) {
     }
 }
 
-/// The events of the sound scheme (winmm's sndscheme.c).
-const SOUND_EVENTS: [&str; 14] = [
-    "SystemStart", "WindowsLogon", "WindowsLogoff", "SystemExit", "SystemAsterisk", "Notification.Default", "MailBeep",
-    "SystemExclamation", "SystemHand", ".Default", "DeviceConnect", "DeviceDisconnect", "MenuCommand", "Navigating",
-];
-
-/// Mutes every system sound, or gives them back, in `%WINDIR%\SHZSOUND.INI`: "-" mutes an event, no entry is the default.
+/// Mutes every system sound, or gives them back, in `%WINDIR%\SHZSOUND.INI` (`shz_theme::sounds`).
 pub fn set_system_sounds(on: bool) {
-    use windows::Win32::System::WindowsProgramming::WritePrivateProfileStringW;
     let windir = std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into());
-    let ini = windir.to_string_lossy().into_owned() + r"\SHZSOUND.INI";
-    if on && !std::path::Path::new(&ini).exists() {
-        return;
-    }
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (ini, section, mute) = (wide(&ini), wide("Events"), wide("-"));
-    for event in SOUND_EVENTS {
-        let key = wide(event);
-        // SAFETY: NUL-terminated strings that live through the call; a null value removes the key.
-        let written = unsafe {
-            WritePrivateProfileStringW(
-                PCWSTR(section.as_ptr()),
-                PCWSTR(key.as_ptr()),
-                if on { PCWSTR::null() } else { PCWSTR(mute.as_ptr()) },
-                PCWSTR(ini.as_ptr()),
-            )
-        };
-        if let Err(e) = written {
+    let ini = std::path::PathBuf::from(windir).join("SHZSOUND.INI");
+    let bytes = match std::fs::read(&ini) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !on => Vec::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => return log(format!("the sound scheme could not be read: {e}")),
+    };
+    // Windows writes these files as UTF-16 too; a code page that is not UTF-8 is left alone.
+    let wide = bytes.starts_with(&[0xff, 0xfe]);
+    let text = if wide {
+        String::from_utf16(&bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).ok()
+    } else {
+        String::from_utf8(bytes.clone()).ok()
+    };
+    let Some(text) = text else { return log("the sound scheme is not readable text".to_string()) };
+    let new = shz_theme::sounds::switch(&text, on);
+    let new = if wide {
+        [0xff, 0xfe].into_iter().chain(new.encode_utf16().flat_map(u16::to_le_bytes)).collect()
+    } else {
+        new.into_bytes()
+    };
+    if new != bytes {
+        if let Err(e) = shz_apps::store::replace(&ini, &new) {
             log(format!("the sound scheme was not changed: {e}"));
-            return;
         }
     }
 }
