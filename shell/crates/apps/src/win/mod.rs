@@ -543,7 +543,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 0xDC00..=0xDFFF => char::decode_utf16([SURROGATE.take(), unit]).next().and_then(Result::ok),
                 _ => char::from_u32(unit as u32),
             };
-            if let Some(c) = c.filter(|c| !c.is_control()) {
+            // Backspace (and Ctrl+Backspace) are editing characters: the
+            // Korean IME takes a composed syllable back with one.
+            if let Some(c) = c.filter(|&c| !c.is_control() || c == '\u{8}' || c == '\u{7f}') {
                 send(hwnd, Input::Char(c));
             }
             0
