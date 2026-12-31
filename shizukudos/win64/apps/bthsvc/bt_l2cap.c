@@ -9,6 +9,7 @@
 #define PSM_SDP 0x0001
 #define PSM_HID_CONTROL 0x0011
 #define PSM_HID_INTERRUPT 0x0013
+#define PSM_AVDTP 0x0019
 #define CHAN_TIMEOUT_MS 15000u
 
 enum { SIG_REJECT = 1, SIG_CONN_REQ, SIG_CONN_RSP, SIG_CONF_REQ, SIG_CONF_RSP, SIG_DISC_REQ, SIG_DISC_RSP,
@@ -67,6 +68,7 @@ static void closed(struct bt_stack *s, struct bt_chan *c)
     c->state = CH_FREE;
     if (owner == OWN_SDP_CLIENT) bt_sdp_closed(s, c);
     else if (owner == OWN_HID_CONTROL || owner == OWN_HID_INTERRUPT) bt_hid_closed(s, c);
+    else if (owner == OWN_AVDTP_SIGNAL || owner == OWN_AVDTP_MEDIA) bt_a2dp_closed(s, c);
 }
 
 static void send_config(struct bt_stack *s, struct bt_chan *c)
@@ -85,6 +87,7 @@ static void maybe_open(struct bt_stack *s, struct bt_chan *c)
     c->deadline = 0;
     if (c->owner == OWN_SDP_CLIENT) bt_sdp_open(s, c);
     else if (c->owner == OWN_HID_CONTROL || c->owner == OWN_HID_INTERRUPT) bt_hid_opened(s, c);
+    else if (c->owner == OWN_AVDTP_SIGNAL || c->owner == OWN_AVDTP_MEDIA) bt_a2dp_opened(s, c);
 }
 
 struct bt_chan *bt_l2cap_connect(struct bt_stack *s, struct bt_link *l, uint16_t psm, uint8_t owner)
@@ -145,12 +148,19 @@ static void connect_request(struct bt_stack *s, struct bt_link *l, uint8_t ident
     case PSM_SDP: owner = OWN_SDP_SERVER; break;
     case PSM_HID_CONTROL: owner = OWN_HID_CONTROL; break;
     case PSM_HID_INTERRUPT: owner = OWN_HID_INTERRUPT; break;
+    case PSM_AVDTP:                                          /* the first channel signals, the second carries audio */
+        owner = bt_chan_find(s, l, OWN_AVDTP_SIGNAL) ? OWN_AVDTP_MEDIA : OWN_AVDTP_SIGNAL;
+        break;
     default: conn_response(s, l, ident, 0, dcid, 2); return;
     }
     if (owner != OWN_SDP_SERVER) {
         if (!l->dev || !l->dev->bond.has_link_key) { conn_response(s, l, ident, 0, dcid, 3); return; }
         c = bt_chan_find(s, l, owner);
         if (c) { conn_response(s, l, ident, 0, dcid, 4); return; }
+        if ((owner == OWN_AVDTP_SIGNAL || owner == OWN_AVDTP_MEDIA) && !bt_a2dp_accept(s, l)) {
+            conn_response(s, l, ident, 0, dcid, 4);
+            return;
+        }
     }
     c = chan_alloc(s, l);
     if (!c) { conn_response(s, l, ident, 0, dcid, 4); return; }
@@ -341,7 +351,8 @@ void bt_l2cap_receive(struct bt_stack *s, struct bt_link *l, const uint8_t *pdu,
     if (!c || c->state != CH_OPEN || len > BT_L2CAP_MTU) return;
     if (c->owner == OWN_SDP_CLIENT) bt_sdp_data(s, c, pdu, len);
     else if (c->owner == OWN_SDP_SERVER) bt_sdp_server_data(s, c, pdu, len);
-    else bt_hid_data(s, c, pdu, len);
+    else if (c->owner == OWN_HID_CONTROL || c->owner == OWN_HID_INTERRUPT) bt_hid_data(s, c, pdu, len);
+    else if (c->owner == OWN_AVDTP_SIGNAL) bt_a2dp_signal(s, c, pdu, len);
 }
 
 void bt_l2cap_link_down(struct bt_stack *s, struct bt_link *l)

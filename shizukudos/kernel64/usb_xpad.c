@@ -103,8 +103,8 @@ static void xpad_detach(void *context, struct xhcih_function *fn)
     p->used = 0;
     kprintf("K64 usb-input: Xbox controller removed\n");
 }
-const struct xhcih_class k64_xpad_class = { "xpad", xpad_claim, xpad_attach, xpad_data, xpad_detach, xpad_poll, 0 };
+const struct xhcih_class k64_xpad_class = { "xpad", xpad_claim, xpad_attach, xpad_data, xpad_detach, xpad_poll, 0, 0 };
 
 #else  /* Supervisor profile: no USB host */
-const struct xhcih_class k64_xpad_class = { "xpad", 0, 0, 0, 0, 0, 0 };
+const struct xhcih_class k64_xpad_class = { "xpad", 0, 0, 0, 0, 0, 0, 0 };
 #endif

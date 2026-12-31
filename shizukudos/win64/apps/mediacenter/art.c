@@ -424,7 +424,12 @@ void mc_art_render(const mc_item *it, mc_surface *dst, int title_px)
         stroke_path(&scratch, 1.5f, 0xFFFFFF, 0.45f);
         plutovg_canvas_arc(scratch.vg, cx, cy, s * 0.20f, 3.45f, 4.75f, 0);
         stroke_path(&scratch, s * 0.014f + 1.0f, 0xFFFFFF, 0.55f);
-        if (!desktop_icon(it->icon, &scratch, (int)cx, (int)cy, (int)(s * 0.34f)))
+        if (it->cover_state == 2) {
+            mc_surface out = {scratch.px, w, h};
+            int side = (int)(s * 0.34f);
+            GdiFlush();
+            mc_scale_image(&it->cover, &out, (int)cx - side / 2, (int)cy - side / 2, side, side);
+        } else if (!desktop_icon(it->icon, &scratch, (int)cx, (int)cy, (int)(s * 0.34f)))
             glyph(&scratch, it->glyph, cx, cy, s * 0.26f, it->tone);
     }
     /* title on a soft scrim */
@@ -472,9 +477,16 @@ void mc_art_backdrop(const mc_item *it, mc_surface *dst)
             }
     }
     mc_blur(small, SW, SH, 6, 3);
-    /* darken: text must stay readable on any picture */
+    /* darken: text must stay readable on any picture, so a bright one (a day sky) is shaded more */
+    unsigned long long light = 0;
+    unsigned base;
+    for (x = 0; x < SW * SH; ++x)
+        light += ((small[x] >> 16 & 255) * 2 + (small[x] >> 8 & 255) * 5 + (small[x] & 255)) / 8;
+    light /= SW * SH;
+    base = 110 + (light > 80 ? (unsigned)(light - 80) * 2 / 3 : 0);
+    if (base > 190) base = 190;
     for (y = 0; y < SH; ++y) {
-        unsigned t = 110 + (unsigned)(y > SH / 3 ? (y - SH / 3) * 140 / (SH * 2 / 3) : 0);
+        unsigned t = base + (unsigned)(y > SH / 3 ? (y - SH / 3) * (250 - base) / (SH * 2 / 3) : 0);
         for (x = 0; x < SW; ++x) small[y * SW + x] = mix(small[y * SW + x], 0x05070D, t);
     }
     upscale(dst, small, SW, SH);

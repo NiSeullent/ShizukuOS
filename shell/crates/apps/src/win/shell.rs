@@ -229,6 +229,11 @@ fn start(program: &Path, arguments: &str, folder: Option<&Path>) -> std::io::Res
     Ok(())
 }
 
+/// Starts `program` with `arguments`.
+pub fn run(program: &str, arguments: &str) -> bool {
+    start(Path::new(program), arguments, None).is_ok()
+}
+
 /// The program of the image that opens this kind of file, and what goes
 /// before the path.
 fn association(ext: &str) -> Option<(&'static str, &'static str)> {
