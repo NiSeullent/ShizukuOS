@@ -127,7 +127,7 @@ struct gwin {
     int32_t lw, lh;
     shz_rect_t *rgn;                                /* SetWindowRgn: disjoint rectangles in window coordinates (kmalloc), 0 = none */
     uint32_t nrgn;
-    uint32_t affinity;                              /* SetWindowDisplayAffinity (stored; there is no capture API to exclude from) */
+    uint32_t affinity;                              /* SetWindowDisplayAffinity: left out of captures (gfx_capture.c) */
 };
 
 typedef struct gmsg gmsg_t;
@@ -203,6 +203,7 @@ static inline void rc_union(shz_rect_t *a, const shz_rect_t *b)
 
 /* gfx_wm.c */
 extern kmutex_t gfx_lock;                           /* protects every structure in this file set; never held across a sleep */
+void gin_note_input(void);                          /* gfx_lock held: counts as user input */
 /* The big tables live in graphics-arena pages allocated when the window manager starts (gfx_tables_init), not in .bss:
  * the kernel image must stay small, and a machine without a display never pays for them. */
 extern gwin_t *g_win;                               /* [GFX_MAX_WINDOWS], slot 0 is the desktop */
@@ -213,6 +214,7 @@ int gq_tables_init(void);                           /* gfx_msg.c: queues and the
 int gin_tables_init(void);                          /* gfx_input.c: pointer images and raw input records */
 gwin_t *wm_lookup(uint64_t handle);                 /* NULL if stale or destroying */
 gwin_t *wm_desktop(void);
+int wm_covers_opaquely(const gwin_t *w, const shz_rect_t *r);    /* w alone paints every pixel of r (screen) */
 int wm_is_visible(gwin_t *w);
 int wm_screen_rect(gwin_t *w, shz_rect_t *r);       /* visible screen rectangle of the whole window (clipped by ancestors) */
 void wm_client_origin(gwin_t *w, int32_t *sx, int32_t *sy);
@@ -245,6 +247,8 @@ void gin_init(void);                                /* wm_init: probe the i8042,
 void gin_queue_init(gqueue_t *q);                   /* lock held: a new queue starts with the system key state */
 void gin_message_removed(gqueue_t *q, const shz_msg_t *m);   /* lock held: keep q->keys in step with retrieved input */
 void gin_draw_pointer(const shz_rect_t *clip);      /* compositor: the pointer sprite over the composed back buffer */
+/* lock held: row holds screen pixels [left, right) of line y; puts back what the pointer covers */
+void gin_pointer_erase(uint32_t *row, int y, int left, int right);
 void gin_windows_changed(void);                     /* lock held: the window under the pointer may have changed */
 void gin_tick(void);                                /* gfxd, lock held: mouse-hover tracking */
 int32_t gfx_syscall_input(process_t *cur, uint64_t arg);

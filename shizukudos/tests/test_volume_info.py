@@ -52,6 +52,8 @@ def main():
                block(disk, "typedef struct {", " disk_vol_t;"),
                block(sfs, "typedef struct sfsk_vol {", " sfsk_vol;"),
                "static disk_vol_t dvol;",
+               "static int fat_volume_info(fsvol_t *fv, fs_volume_info_t *out);",
+               block(disk, "static int vol_enter("),
                "int disk_volume_info(const fsnode_t *, uint32_t *, char [12], uint64_t *, uint64_t *, uint32_t *, int *);",
                block(disk, "int disk_volume_info("),
                block(query, "static int32_t put_result("),
