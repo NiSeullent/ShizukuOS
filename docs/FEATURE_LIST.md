@@ -56,3 +56,28 @@ E 구획(일상 기능)과 M 구획(멀티미디어)은 각 담당이 자기 구
 블루투스, 네트워크, 오디오, 코덱, 업데이트·복구·백업.
 
 ## 멀티미디어 (M)
+
+게스트 확인은 `shizukudos/tests/run_k64_media_apps.py`의 `sapphire`(키보드 70단계)와 `sapphire_mouse`(마우스 도구) 시나리오입니다.
+파일 해석기(EXIF, GIF)와 화소 연산은 `shizukudos/win64/apps/sapphire/tests/run.py`가 ASan·UBSan으로 확인합니다.
+
+| 번호 | 기능 (사진 앱 Sapphire) | 현재 | 증거 |
+|---|---|---|---|
+| M01 | 폴더의 사진 넘겨 보기 (숫자 순서 정렬) | 완료 | GUEST_RUN |
+| M02 | 썸네일 격자 보기 (T) | 완료 | GUEST_RUN |
+| M03 | 확대·축소·화면 맞춤·실제 크기 (끌어서 이동은 게스트 미확인) | 완료 | GUEST_RUN |
+| M04 | 슬라이드 쇼 (F5) | 완료 | GUEST_RUN |
+| M05 | 전체 화면 (F11) | 완료 | GUEST_RUN |
+| M06 | 움직이는 GIF 재생 | 완료 | GUEST_RUN |
+| M07 | 촬영 정보(EXIF) 보기 (Ctrl+I) | 완료 | GUEST_RUN |
+| M08 | 촬영 방향 자동 맞춤 | 완료 | GUEST_RUN |
+| M09 | 사진에 펜·직선·사각형·타원 그리기, 색 채우기 | 완료 | GUEST_RUN |
+| M10 | 자르기 | 완료 | GUEST_RUN |
+| M11 | 90도 회전 | 완료 | GUEST_RUN |
+| M12 | 좌우·상하 뒤집기 | 완료 | GUEST_RUN |
+| M13 | 필터: 흑백·세피아·반전·흐리게·선명하게 | 완료 | GUEST_RUN |
+| M14 | 밝기·대비·채도 조절 | 완료 | GUEST_RUN |
+| M15 | 크기 바꾸기 (25·50·75·200%) | 완료 | GUEST_RUN |
+| M16 | 여러 단계 되돌리기·다시 하기 | 완료 | GUEST_RUN |
+| M17 | 안전한 저장, 다른 이름으로 PNG·JPEG·BMP 저장 (게스트 확인은 PNG) | 완료 | GUEST_RUN |
+| M18 | 폴더 일괄 JPEG 변환 (Ctrl+B) | 완료 | GUEST_RUN |
+| M19 | 폴더의 사진으로 움직이는 GIF 만들기 (Ctrl+G) | 완료 | GUEST_RUN |
