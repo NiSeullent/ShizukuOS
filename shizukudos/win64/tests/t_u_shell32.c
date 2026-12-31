@@ -124,6 +124,7 @@ int main(void)
         PWSTR k = 0;
         HRESULT hr;
         GetWindowsDirectoryW(a, MAX_PATH);
+        SetEnvironmentVariableW(L"USERPROFILE", 0);               /* first as a process without an account's profile */
         memset(b, 0xcc, sizeof b);
         hr = SHGetFolderPathW(0, 0x24 /* CSIDL_WINDOWS */, 0, 0, b);
         U_CHECKF("SHGetFolderPathW(CSIDL_WINDOWS) is the kernel32 Windows directory", hr == S_OK && u_wide_eq((const unsigned short *)a, (const unsigned short *)b), "hr=%x", (unsigned)hr);
