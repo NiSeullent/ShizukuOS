@@ -26,6 +26,7 @@ typedef struct mc_ui {
     DWORD anim_start;
     int player_item, player_generation;   /* library index of the track, -1 none */
     int photo_item, slideshow;
+    DWORD osd_until;                      /* video: the controls stay on screen until then */
     DWORD slide_due;
     WCHAR toast[160];
     DWORD toast_until;
