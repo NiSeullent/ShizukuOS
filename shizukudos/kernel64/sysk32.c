@@ -110,7 +110,8 @@ static int32_t sys_query_volume(process_t *p, struct regs *r, uint64_t handle, u
     case 4: {                                                   /* FileFsDeviceInformation */
         if (len < 8) return STATUS_INFO_LENGTH_MISMATCH;
         *(uint32_t *)out = f->console == 3 ? 0x15 : f->console ? 0x50 : 7;   /* FILE_DEVICE_NULL / FILE_DEVICE_CONSOLE / FILE_DEVICE_DISK */
-        *(uint32_t *)(out + 4) = disk && !volume.writable ? 0x2 : 0;  /* FILE_READ_ONLY_DEVICE */
+        *(uint32_t *)(out + 4) = (disk && !volume.writable ? 0x2 : 0)    /* FILE_READ_ONLY_DEVICE */
+                               | (disk && volume.removable ? 0x1 : 0);   /* FILE_REMOVABLE_MEDIA */
         return put_result(p, iosb, buf, len, out, 8, STATUS_SUCCESS);
     }
     case 5: {                                                   /* FileFsAttributeInformation */
