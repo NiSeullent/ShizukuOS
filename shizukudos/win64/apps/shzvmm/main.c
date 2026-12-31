@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * shzvmm.exe <machine folder> [options]
  *
- * The folder holds vm.cfg (name=, memory=, cdrom=, disk=, network=, sound=), the saved state (state.bin) and the
- * snapshots (snap\<n>\). Options:
- *   --shared NAME     show the screen and take input through the section the window created (vmipc.h)
+ * The folder holds vm.cfg (name=, memory=, cdrom=, disk=, disksize= in MB, network=, sound=), the saved state
+ * (state.bin) and the snapshots (snap\<n>\). A missing disk file is created when disksize= is set. Options:
+ *   --port NAME       show the screen and take input for the window, through this port (vmipc.h)
+ *   --parent PID      the window's process; only its messages are taken, and if it dies the state is saved
  *   --headless        no window: the text screen goes to the console
  *   --type TEXT       headless: type TEXT once the screen shows --after (\n for Enter)
  *   --after TEXT      headless: what to wait for before typing
@@ -13,12 +14,14 @@
  *   --save-after N    headless: save the state after N seconds and exit
  *   --verbose         also print the firmware's debug messages */
 #include <windows.h>
+#include "shzport.h"
 #include "machine.h"
 
 int machine_verbose;
 vmipc_t *ipc;
 
 static vmconfig_t config;
+static uint32_t disk_mb;
 static uint32_t picture[VMIPC_MAX_W * VMIPC_MAX_H];
 static char text[8192], last_text[8192];
 
@@ -94,6 +97,7 @@ static int load_config(const char *dir)
             else if (!strcmp(line, "memory")) config.memory_mb = number(value);
             else if (!strcmp(line, "cdrom") && *value) copy(config.iso, sizeof config.iso, full);
             else if (!strcmp(line, "disk") && *value) copy(config.disk, sizeof config.disk, full);
+            else if (!strcmp(line, "disksize")) disk_mb = number(value);
             else if (!strcmp(line, "network")) config.network = number(value) != 0;
             else if (!strcmp(line, "sound")) config.sound = number(value) != 0;
         }
@@ -153,7 +157,8 @@ static int snapshot(void)
 }
 
 /* ---------------------------------------------------------------- the window */
-static uint32_t command_seen;
+static HANDLE port, parent;
+static DWORD parent_pid;
 
 static void publish(void)
 {
@@ -173,47 +178,45 @@ static void publish(void)
     }
 }
 
-static void input(void)
+static void input(const vmipc_event *e, unsigned count)
 {
     static unsigned buttons;
-    uint32_t tail = ipc->in_tail;
-    for (unsigned n = 0; n < 64 && tail != ipc->in_head; ++n) {
-        const vmipc_event e = ipc->in[tail % VMIPC_EVENTS];
-        ++tail;
-        if (e.type == VMI_KEY) ps2_key((unsigned)e.a, e.b, e.c);
-        else if (e.type == VMI_MOUSE) { buttons = (unsigned)e.c; ps2_mouse(e.a, e.b, 0, buttons); }
-        else if (e.type == VMI_WHEEL) { buttons = (unsigned)e.c; ps2_mouse(0, 0, e.a, buttons); }
+    for (unsigned i = 0; i < count; ++i) {
+        if (e[i].type == VMI_KEY) ps2_key((unsigned)e[i].a, e[i].b, e[i].c);
+        else if (e[i].type == VMI_MOUSE) { buttons = (unsigned)e[i].c; ps2_mouse(e[i].a, e[i].b, 0, buttons); }
+        else if (e[i].type == VMI_WHEEL) { buttons = (unsigned)e[i].c; ps2_mouse(0, 0, e[i].a, buttons); }
     }
-    ipc->in_tail = tail;
+}
+
+static int save(const char *note)
+{
+    char path[600];
+    join(path, sizeof path, config.dir, "state.bin");
+    set_state(VMS_SAVING);
+    disk_flush(&disk_hdd);
+    if (state_save(path, machine_cpu(), machine_ram_bytes())) return -1;
+    if (note) set_message(note);
+    set_state(VMS_SAVED);
+    return 0;
 }
 
 /* returns 1 when the process should end */
-static int commands(int *paused)
+static int command(uint32_t type, int *paused)
 {
-    if (ipc->quit) return 1;
-    if (ipc->command_seq == command_seen) return 0;
-    command_seen = ipc->command_seq;
     int end = 0;
-    switch (ipc->command) {
-    case VMC_PAUSE: *paused = 1; set_state(VMS_PAUSED); break;
-    case VMC_RESUME: *paused = 0; set_state(VMS_RUNNING); break;
-    case VMC_POWEROFF: disk_flush(&disk_hdd); set_state(VMS_STOPPED); end = 1; break;
-    case VMC_RESET: machine_reset(); *paused = 0; set_state(VMS_RUNNING); break;
-    case VMC_SAVE: {
-        char path[600];
-        join(path, sizeof path, config.dir, "state.bin");
-        set_state(VMS_SAVING);
-        disk_flush(&disk_hdd);
-        if (state_save(path, machine_cpu(), machine_ram_bytes())) {
+    switch (type) {
+    case VMP_PAUSE: *paused = 1; set_state(VMS_PAUSED); break;
+    case VMP_RESUME: *paused = 0; set_state(VMS_RUNNING); break;
+    case VMP_POWEROFF: disk_flush(&disk_hdd); set_state(VMS_STOPPED); end = 1; break;
+    case VMP_RESET: machine_reset(); *paused = 0; set_state(VMS_RUNNING); break;
+    case VMP_SAVE:
+        if (!save(0)) end = 1;
+        else {
             set_message("상태를 저장하지 못했습니다. 디스크 공간을 확인해 주세요.");
             set_state(*paused ? VMS_PAUSED : VMS_RUNNING);
-        } else {
-            set_state(VMS_SAVED);
-            end = 1;
         }
         break;
-    }
-    case VMC_SNAPSHOT: {
+    case VMP_SNAPSHOT: {
         set_state(VMS_SAVING);
         const int n = snapshot();
         char msg[128];
@@ -223,10 +226,66 @@ static int commands(int *paused)
         set_state(*paused ? VMS_PAUSED : VMS_RUNNING);
         break;
     }
-    default: break;
+    default: return 0;
     }
-    ipc->command_done = command_seen;
+    ++ipc->done;
     return end;
+}
+
+static void drop_handles(const shz_port_msg *m, unsigned from)
+{
+    for (unsigned i = from; i < m->handle_count && i < SHZ_PORT_MAX_HANDLES; ++i)
+        CloseHandle((HANDLE)(uintptr_t)m->handles[i]);
+}
+
+/* takes every waiting message; returns 1 when the process should end */
+static int messages(int *paused)
+{
+    static vmipc_event events[VMIPC_EVENTS];
+    for (unsigned n = 0; n < 32; ++n) {
+        shz_port_msg m;
+        LARGE_INTEGER none;
+        none.QuadPart = 0;
+        memset(&m, 0, sizeof m);
+        m.size = sizeof m;
+        m.data = (uint64_t)(uintptr_t)events;
+        m.data_capacity = sizeof events;
+        if (NtShzPortReceive(port, &m, &none) != 0) break;
+        if (m.sender_pid != parent_pid) {          /* someone else opened the port: nothing of theirs counts */
+            drop_handles(&m, 0);
+            if (m.flags & SHZ_PORT_MSG_CALL) CloseHandle((HANDLE)(uintptr_t)m.reply);
+            continue;
+        }
+        if (m.type == VMP_ATTACH && m.handle_count >= 1 && !ipc) {
+            vmipc_t *view = MapViewOfFile((HANDLE)(uintptr_t)m.handles[0], FILE_MAP_ALL_ACCESS, 0, 0, sizeof *view);
+            drop_handles(&m, 0);
+            if (view && view->magic == VMIPC_MAGIC && view->version == VMIPC_VERSION) ipc = view;
+            continue;
+        }
+        drop_handles(&m, 0);
+        if (m.flags & SHZ_PORT_MSG_CALL) CloseHandle((HANDLE)(uintptr_t)m.reply);
+        if (!ipc) continue;
+        if (m.type == VMP_INPUT) input(events, m.data_length / sizeof events[0]);
+        else if (command(m.type, paused)) return 1;
+    }
+    return 0;
+}
+
+/* opens the port and waits for the window's section */
+static int attach(const char *name)
+{
+    HANDLE send;
+    int paused = 0;
+    if (NtShzPortCreate(&port, name, &send, 0) < 0) return -1;
+    CloseHandle(send);
+    parent = OpenProcess(SYNCHRONIZE, FALSE, parent_pid);
+    if (!parent) return -1;
+    for (unsigned i = 0; i < 1000 && !ipc; ++i) {
+        if (messages(&paused)) return -1;
+        if (WaitForSingleObject(parent, 0) == WAIT_OBJECT_0) return -1;
+        if (!ipc) Sleep(10);
+    }
+    return ipc ? 0 : -1;
 }
 
 /* ---------------------------------------------------------------- headless helpers */
@@ -280,13 +339,14 @@ static int contains(const char *hay, const char *needle)
 }
 
 /* ---------------------------------------------------------------- main */
-static char args[8][600];
+#define MAX_ARGS 32
+static char args[MAX_ARGS][600];
 
 static int split_command_line(void)
 {
     const WCHAR *s = GetCommandLineW();
     int argc = 0;
-    while (*s && argc < 8) {
+    while (*s && argc < MAX_ARGS) {
         while (*s == ' ') ++s;
         if (!*s) break;
         WCHAR w[600];
@@ -306,12 +366,13 @@ static int split_command_line(void)
 int main(int unused_argc, char **unused_argv)
 {
     (void)unused_argc; (void)unused_argv;
-    const char *dir = 0, *shared = 0, *type = 0, *after = 0, *until = 0, *shot = 0;
+    const char *dir = 0, *port_name = 0, *type = 0, *after = 0, *until = 0, *shot = 0;
     unsigned seconds = 0, save_after = 0;
     const int argc = split_command_line();
     for (int i = 1; i < argc; ++i) {
         const char *a = args[i];
-        if (!strcmp(a, "--shared") && i + 1 < argc) shared = args[++i];
+        if (!strcmp(a, "--port") && i + 1 < argc) port_name = args[++i];
+        else if (!strcmp(a, "--parent") && i + 1 < argc) parent_pid = number(args[++i]);
         else if (!strcmp(a, "--type") && i + 1 < argc) type = args[++i];
         else if (!strcmp(a, "--after") && i + 1 < argc) after = args[++i];
         else if (!strcmp(a, "--until") && i + 1 < argc) until = args[++i];
@@ -320,20 +381,19 @@ int main(int unused_argc, char **unused_argv)
         else if (!strcmp(a, "--save-after") && i + 1 < argc) save_after = number(args[++i]);
         else if (!strcmp(a, "--verbose")) machine_verbose = 1;
         else if (!strcmp(a, "--headless")) { }
+        else if (a[0] == '-') { plat_log("vmm: unknown or incomplete option %s", a); return 2; }
         else dir = a;
     }
-    if (shared) {
-        WCHAR name[260];
-        MultiByteToWideChar(CP_UTF8, 0, shared, -1, name, 260);
-        HANDLE section = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name);
-        ipc = section ? MapViewOfFile(section, FILE_MAP_ALL_ACCESS, 0, 0, sizeof *ipc) : 0;
-        if (!ipc || ipc->magic != VMIPC_MAGIC || ipc->version != VMIPC_VERSION) return 2;
-        command_seen = ipc->command_seq;
-    }
+    if (port_name && attach(port_name)) return 2;
     if (!dir || load_config(dir)) fail("가상 머신 설정(vm.cfg)을 읽을 수 없습니다.");
     set_state(VMS_STARTING);
     plat_time_init();
     if (config.iso[0] && disk_open(&disk_cd, config.iso, 1)) fail("ISO 파일을 열 수 없습니다.");
+    if (config.disk[0] && disk_mb) {
+        plat_file *f = plat_open(config.disk, 0, 0);
+        if (f) plat_close(f);
+        else if (disk_create(config.disk, (uint64_t)disk_mb << 20)) fail("가상 디스크를 만들 수 없습니다. 공간을 확인해 주세요.");
+    }
     if (config.disk[0] && disk_open(&disk_hdd, config.disk, 0)) fail("가상 디스크를 열 수 없습니다.");
     static char why[384];
     if (machine_create(&config, "C:\\SHZ\\VM\\BIOS.BIN", "C:\\SHZ\\VM\\VGABIOS.BIN", why, sizeof why)) fail(why);
@@ -359,15 +419,23 @@ int main(int unused_argc, char **unused_argv)
     set_state(VMS_RUNNING);
 
     const uint64_t start = plat_ns();
-    uint64_t frame_at = 0, dump_at = 0, io_at = 0, typed_at = 0;
+    uint64_t frame_at = 0, dump_at = 0, io_at = 0, parent_at = 0, typed_at = 0;
     int paused = 0, result = 0;
     unsigned type_pos = 0;
     for (;;) {
         const uint64_t now = plat_ns();
         if (ipc && now - io_at >= 2000000) {
             io_at = now;
-            if (commands(&paused)) break;
-            input();
+            if (messages(&paused)) break;
+        }
+        if (ipc && now - parent_at >= 500000000ull) {
+            parent_at = now;
+            if (WaitForSingleObject(parent, 0) == WAIT_OBJECT_0) {
+                /* the window is gone: keep the machine's work for next time */
+                result = save(0) ? 4 : 0;
+                plat_log("vmm: the window exited, state %s", result ? "not saved" : "saved");
+                break;
+            }
         }
         if (ipc && now - frame_at >= 33000000) { frame_at = now; publish(); }
         if (!ipc && now - dump_at >= 1000000000ull) {
@@ -403,12 +471,20 @@ int main(int unused_argc, char **unused_argv)
             plat_log("vmm: state save %s", result ? "failed" : "done");
             break;
         }
-        if (paused) { plat_sleep_ms(20); continue; }
+        if (paused) {
+            if (ipc) WaitForSingleObject(port, 20);
+            else plat_sleep_ms(20);
+            continue;
+        }
         const int r = machine_run_slice(why, sizeof why);
         if (r == MACHINE_IDLE) {
             /* wait for the next interrupt: a timer period or an event from outside */
             for (unsigned i = 0; i < 2 && !machine_interrupt_waiting(); ++i) {
-                plat_sleep_ms(1);
+                if (ipc) {
+                    WaitForSingleObject(port, 1);       /* input wakes the machine at once */
+                    if (messages(&paused)) goto out;
+                } else
+                    plat_sleep_ms(1);
                 machine_poll();
             }
         } else if (r == MACHINE_HALTED) {
@@ -423,6 +499,7 @@ int main(int unused_argc, char **unused_argv)
             fail(why);
         }
     }
+out:
     if (shot) write_ppm(shot);
     disk_flush(&disk_hdd);
     audio_close();

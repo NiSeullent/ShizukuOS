@@ -29,6 +29,7 @@
 #define SHZ_VM_FIRMWARE_DISABLED  2u    /* the processor has it, the firmware setting is off */
 #define SHZ_VM_NO_NESTED_PAGING   3u    /* AMD-V without NPT, or VT-x without EPT / unrestricted guest */
 #define SHZ_VM_INIT_FAILED        4u    /* the processor refused to enter virtualization mode */
+#define SHZ_VM_NESTED_BROKEN      5u    /* nested paging did not isolate a test guest (some emulators) */
 
 /* shz_vm_info.flags */
 #define SHZ_VM_INFO_UNDER_HYPERVISOR 1u /* ShizukuOS is itself running in a virtual machine (nested virtualization) */
@@ -87,7 +88,9 @@ typedef struct {
     uint32_t irq_vector, injected;      /* injected: 1 when irq_vector was delivered during this run */
     uint32_t exit_reason, hw_reason;
     uint32_t io_port, io_size, io_flags, io_addr_size;  /* sizes in bytes */
-    uint32_t io_seg, reserved;          /* segment of a string OUT's source (SHZ_SEG_*); string IN always uses ES */
+    uint32_t io_seg, reserved;          /* segment of a string OUT's source (SHZ_SEG_*), or SHZ_SEG_COUNT when the
+                                           processor does not report it and the caller must read the prefixes at rip;
+                                           string IN always uses ES */
     uint64_t next_rip, fault_gpa, hw_info;
     shz_vm_state st;
 } shz_vm_run;

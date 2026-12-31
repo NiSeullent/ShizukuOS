@@ -14,6 +14,7 @@ static uint32_t backend_reason = SHZ_VM_NO_CPU_SUPPORT;
 static int probed;
 static kmutex_t list_lock;
 static shvm_t *machines;
+static int nested_paging_works(const shvm_backend_t *b);
 
 static void cpuid(uint32_t leaf, uint32_t sub, uint32_t r[4])
 {
@@ -28,6 +29,10 @@ static void probe(void)
         backend = shvm_svm_probe(&reason);
         if (!backend && reason == SHZ_VM_NO_CPU_SUPPORT)
             backend = shvm_vmx_probe(&reason);
+        if (backend && !nested_paging_works(backend)) {
+            backend = 0;
+            reason = SHZ_VM_NESTED_BROKEN;
+        }
         backend_reason = backend ? SHZ_VM_OK : reason;
         probed = 1;
         cpuid(1, 0, r);
@@ -62,6 +67,68 @@ static void nested_free(uint64_t table, int level)
         else pmm_free(t[i] & 0x000ffffffffff000ull);
     }
     pmm_free(table);
+}
+
+/* ---------------------------------------------------------------- does this machine's nested paging hold? */
+#define PROBE_HOST  0x5au
+#define PROBE_GUEST 0xa5u
+
+/* The isolation of every guest rests on the nested tables being walked, including for a guest that has paging off (the
+ * state every PC starts in). Some emulators skip them there (QEMU's TCG before 9.2), so the guest would read and write
+ * host memory. Ask the processor before offering virtual machines: guest-physical page H is backed by another page G,
+ * and both hold "mov al, <marker>; hlt". Only G's marker proves the walk; neither outcome writes anything. */
+static int nested_paging_works(const shvm_backend_t *b)
+{
+    int works = 0;
+    const uint64_t h = pmm_alloc(), g = pmm_alloc();
+    shvm_t *vm = kmalloc_large(sizeof *vm);
+    shz_vm_run *run = kmalloc(sizeof *run);
+    if (!h || h >= SHVM_MAX_GPA || !g || !vm || !run) goto done;
+    const uint8_t host_code[3] = { 0xb0, PROBE_HOST, 0xf4 }, guest_code[3] = { 0xb0, PROBE_GUEST, 0xf4 };
+    memcpy((void *)p2v(h), host_code, sizeof host_code);
+    memcpy((void *)p2v(g), guest_code, sizeof guest_code);
+    mutex_init(&vm->lock);
+    vm->nested_root = pmm_alloc();
+    if (!vm->nested_root) goto done;
+    uint64_t *e = nested_entry(vm, h, 1);
+    if (e) *e = g | b->leaf_bits;
+    if (e && !b->init(vm)) {
+        memset(run, 0, sizeof *run);
+        shz_vm_state *st = &run->st;
+        st->cr0 = 0x11;                                     /* protected mode, paging off */
+        st->rflags = 2;
+        st->rip = h;
+        st->pat = 0x0007040600070406ull;
+        for (unsigned i = 0; i < SHZ_SEG_COUNT; ++i) {
+            st->seg[i].selector = 0x10;
+            st->seg[i].attrib = 0xc93;                      /* flat 32-bit data */
+            st->seg[i].limit = 0xffffffffu;
+        }
+        st->seg[SHZ_SEG_CS].selector = 8;
+        st->seg[SHZ_SEG_CS].attrib = 0xc9b;                 /* flat 32-bit code */
+        st->seg[SHZ_SEG_TR].attrib = 0x8b; st->seg[SHZ_SEG_TR].limit = 0x67;
+        st->seg[SHZ_SEG_LDTR].attrib = 0; st->seg[SHZ_SEG_LDTR].limit = 0;
+        st->seg[SHZ_SEG_GDTR].limit = st->seg[SHZ_SEG_IDTR].limit = 0;
+        *(uint16_t *)(st->fpu + 0) = 0x37f;
+        *(uint32_t *)(st->fpu + 24) = 0x1f80;
+        for (unsigned tries = 0; tries < 1000; ++tries) {
+            b->run(vm, run);
+            if (run->exit_reason != SHZ_VM_EXIT_HOST) break;
+        }
+        works = run->exit_reason == SHZ_VM_EXIT_HLT && (st->gpr[SHZ_RAX] & 0xff) == PROBE_GUEST;
+        if (!works)
+            kprintf("K64 shvm: nested paging check failed (exit %u hw %x al %x)\n", run->exit_reason, run->hw_reason,
+                    (unsigned)(st->gpr[SHZ_RAX] & 0xff));
+        b->destroy(vm);
+    }
+    if (e) *e = 0;                                          /* G is freed below, not with the tables */
+    nested_free(vm->nested_root, 3);
+done:
+    if (run) kfree(run);
+    if (vm) kfree_large(vm);
+    if (g) pmm_free(g);
+    if (h) pmm_free(h);
+    return works;
 }
 
 /* ---------------------------------------------------------------- the owner's view of guest memory */

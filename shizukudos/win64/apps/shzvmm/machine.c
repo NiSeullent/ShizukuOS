@@ -145,6 +145,33 @@ static void set_address(unsigned reg, uint64_t value, unsigned addr_size)
     else *r = value;
 }
 
+/* The segment of an OUTS source when the processor did not report it: the last segment prefix of the instruction
+ * at rip, DS without one. Firmware uses this (SeaBIOS sends CD commands with "rep outsw %es:(%esi)"). */
+static unsigned outs_segment(void)
+{
+    const int long64 = (run.st.efer & 0x400) && (run.st.seg[SHZ_SEG_CS].attrib & 0x200);
+    const uint64_t at = (long64 ? 0 : run.st.seg[SHZ_SEG_CS].base) + run.st.rip;
+    unsigned seg = SHZ_SEG_DS;
+    for (unsigned i = 0; i < 15; ++i) {
+        uint64_t phys;
+        const uint8_t *b = !guest_phys(at + i, &phys) ? gpa_ptr(phys, 1) : 0;
+        if (!b) break;
+        switch (*b) {
+        case 0x26: seg = SHZ_SEG_ES; break;
+        case 0x2e: seg = SHZ_SEG_CS; break;
+        case 0x36: seg = SHZ_SEG_SS; break;
+        case 0x3e: seg = SHZ_SEG_DS; break;
+        case 0x64: seg = SHZ_SEG_FS; break;
+        case 0x65: seg = SHZ_SEG_GS; break;
+        case 0x66: case 0x67: case 0xf0: case 0xf2: case 0xf3: break;
+        default:
+            if (long64 && (*b & 0xf0) == 0x40) break;           /* REX */
+            return seg;
+        }
+    }
+    return seg;
+}
+
 static void string_io(void)
 {
     const int in = run.io_flags & SHZ_VM_IO_IN, rep = run.io_flags & SHZ_VM_IO_REP;
@@ -152,7 +179,7 @@ static void string_io(void)
     const uint16_t port = (uint16_t)run.io_port;
     const uint64_t mask = asize == 2 ? 0xffff : asize == 4 ? 0xffffffffu : ~0ull;
     const int64_t step = (run.st.rflags & 0x400) ? -(int64_t)size : (int64_t)size;
-    const unsigned seg = in ? SHZ_SEG_ES : run.io_seg < 6 ? run.io_seg : SHZ_SEG_DS;
+    const unsigned seg = in ? SHZ_SEG_ES : run.io_seg < 6 ? run.io_seg : outs_segment();
     uint64_t count = rep ? run.st.gpr[SHZ_RCX] & mask : 1;
     const int long64 = (run.st.efer & 0x400) && (run.st.seg[SHZ_SEG_CS].attrib & 0x200);
     const uint64_t base = long64 && seg != SHZ_SEG_FS && seg != SHZ_SEG_GS ? 0 : run.st.seg[seg].base;
@@ -322,6 +349,9 @@ const char *machine_no_backend_text(uint32_t reason, uint32_t flags)
         return "이 CPU는 2단계 주소 변환(EPT 또는 NPT)을 지원하지 않아 가상 머신을 실행할 수 없습니다.";
     case SHZ_VM_INIT_FAILED:
         return "CPU가 가상화 모드 진입을 거부했습니다.";
+    case SHZ_VM_NESTED_BROKEN:
+        return "이 환경의 중첩 페이징에 결함이 있어 가상 머신을 안전하게 실행할 수 없습니다. "
+               "(QEMU에서 시험 중이라면 9.2 이상을 써 주세요.)";
     default:
         return nested ? "이 환경(가상 머신 안)에는 CPU 가상화 기능이 전달되지 않았습니다. 중첩 가상화를 켜 주세요."
                       : "이 CPU에는 Intel VT-x나 AMD-V가 없어 가상 머신을 실행할 수 없습니다.";

@@ -308,10 +308,10 @@ static void svm_run(shvm_t *vm, shz_vm_run *run)
             run->io_flags = ((info1 & 1) ? SHZ_VM_IO_IN : 0) | ((info1 & 4) ? SHZ_VM_IO_STRING : 0) |
                             ((info1 & 8) ? SHZ_VM_IO_REP : 0);
             run->io_addr_size = (info1 & 0x80) ? 2 : (info1 & 0x100) ? 4 : 8;
-            /* bits 12:10 name the segment only with decode assists; DS otherwise, which is what boot code uses */
+            /* bits 12:10 name the segment only with decode assists; without them the owner decodes the instruction */
             uint32_t r[4];
             __asm__ volatile("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(0x8000000au), "c"(0));
-            run->io_seg = (r[3] & (1u << 7)) ? (uint32_t)(info1 >> 10) & 7 : SHZ_SEG_DS;
+            run->io_seg = (r[3] & (1u << 7)) ? (uint32_t)(info1 >> 10) & 7 : SHZ_SEG_COUNT;
             run->next_rip = info2;
             st->interrupt_shadow = 0;
             break;
