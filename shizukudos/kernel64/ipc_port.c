@@ -340,6 +340,51 @@ static int32_t sys_open(process_t *p, uint64_t send_out, uint64_t name_va, uint3
     return ipc_give_handle(p, po, 0, 0, send_out, 0);
 }
 
+/* ---- kernel users of a service port (kernel64/bthci.c) ---- */
+static kobject_t *named_port(const char *name)                /* referenced, or 0 */
+{
+    char full[sizeof NAME_PREFIX + SHZ_PORT_NAME_MAX];
+    const size_t n = strlen(name);
+    kobject_t *po;
+    if (!n || n > SHZ_PORT_NAME_MAX) return 0;
+    memcpy(full, NAME_PREFIX, sizeof NAME_PREFIX - 1);
+    memcpy(full + sizeof NAME_PREFIX - 1, name, n + 1);
+    po = ob_open_named(full);
+    if (po && (po->type != OB_PORT || PORT(po)->dead)) { ob_deref(po); po = 0; }
+    return po;
+}
+
+/* A message without data from the kernel (sender_pid 0), so a start=demand service starts. 0 when it was queued. */
+int shz_port_notify(const char *name, uint32_t type)
+{
+    kobject_t *po = named_port(name);
+    pmsg_t *m;
+    int32_t st;
+    if (!po) return -1;
+    m = kzalloc(sizeof *m);
+    if (!m) { ob_deref(po); return -1; }
+    m->head.size = sizeof m->head;
+    m->head.type = type;
+    st = enqueue(po, m);
+    if (st) msg_free(m);
+    ob_deref(po);
+    return st ? -1 : 0;
+}
+
+/* Whether `handle` is the receive right of the port `name`: only shzlaunchd's child for that service can hold one. */
+int shz_port_holds_receive(process_t *p, uint64_t handle, const char *name)
+{
+    kobject_t *ro, *po;
+    uint32_t access;
+    int yes;
+    if (handle_ref(p, handle, OB_PORTRECV, &ro, &access)) return 0;
+    po = named_port(name);
+    yes = po && ro->type == OB_PORTRECV && RECV(ro)->port == po;
+    if (po) ob_deref(po);
+    ob_deref(ro);
+    return yes;
+}
+
 static int32_t sys_send(process_t *p, uint64_t handle, uint64_t msg_va)
 {
     kobject_t *po;
