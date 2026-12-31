@@ -179,6 +179,36 @@ int main(void)
         if (ei.hProcess) CloseHandle(ei.hProcess);
         ei.lpFile = L"C:\\SHZ\\TESTS\\NOTPE.TXT";
         U_CHECK("ShellExecuteExW of a document is FALSE with ERROR_NO_ASSOCIATION and hInstApp = SE_ERR_NOASSOC", !ShellExecuteExW(&ei) && GetLastError() == ERROR_NO_ASSOCIATION && ei.hInstApp == (HINSTANCE)SE_ERR_NOASSOC);
+        /* a document with a registered program (HKCU\Software\Classes): the program starts with the file in "%1" */
+        {
+            static const WCHAR cmdline[] = L"\"C:\\SHZ\\TESTS\\T_HELLO.EXE\" \"%1\"";
+            WCHAR doc[MAX_PATH];
+            HANDLE f;
+            HKEY k;
+            GetTempPathW(MAX_PATH - 16, doc);
+            lstrcatW(doc, L"assoc.shzt");
+            f = CreateFileW(doc, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+            if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+            if (!RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\.shzt", 0, 0, 0, KEY_SET_VALUE, 0, &k, 0)) {
+                RegSetValueExW(k, 0, 0, REG_SZ, (const BYTE *)L"shztfile", sizeof L"shztfile");
+                RegCloseKey(k);
+            }
+            if (!RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\shztfile\\shell\\open\\command", 0, 0, 0, KEY_SET_VALUE, 0, &k, 0)) {
+                RegSetValueExW(k, 0, 0, REG_SZ, (const BYTE *)cmdline, sizeof cmdline);
+                RegCloseKey(k);
+            }
+            ei.lpFile = doc;
+            ei.hProcess = 0;
+            code = 0;
+            U_CHECK("ShellExecuteExW opens a registered document type with its program",
+                    ShellExecuteExW(&ei) && ei.hProcess && WaitForSingleObject(ei.hProcess, 60000) == WAIT_OBJECT_0 &&
+                    GetExitCodeProcess(ei.hProcess, &code) && code == 7);
+            if (ei.hProcess) CloseHandle(ei.hProcess);
+            RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\shztfile");
+            RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\.shzt");
+            DeleteFileW(doc);
+        }
+        ei.lpFile = L"C:\\SHZ\\TESTS\\NOTPE.TXT";
         ei.cbSize = 4;
         U_CHECK("ShellExecuteExW with a bad cbSize is ERROR_INVALID_PARAMETER", !ShellExecuteExW(&ei) && GetLastError() == ERROR_INVALID_PARAMETER);
     }

@@ -104,12 +104,11 @@ K32API BOOL WINAPI SystemTimeToFileTime(const SYSTEMTIME *st, LPFILETIME ft)
     return TRUE;
 }
 K32API VOID WINAPI GetSystemTime(LPSYSTEMTIME st) { FILETIME ft; GetSystemTimeAsFileTime(&ft); FileTimeToSystemTime(&ft, st); }
-K32API VOID WINAPI GetLocalTime(LPSYSTEMTIME st) { GetSystemTime(st); }          /* the platform clock is UTC; no time zone database */
-K32API DWORD WINAPI GetTimeZoneInformation(LPTIME_ZONE_INFORMATION tz)
+K32API VOID WINAPI GetLocalTime(LPSYSTEMTIME st)                            /* the zone: k32_zone.c */
 {
-    memset(tz, 0, sizeof *tz);
-    tz->StandardName[0] = 'U'; tz->StandardName[1] = 'T'; tz->StandardName[2] = 'C';
-    return TIME_ZONE_ID_UNKNOWN;
+    SYSTEMTIME utc;
+    GetSystemTime(&utc);
+    if (!SystemTimeToTzSpecificLocalTime(0, &utc, st)) *st = utc;
 }
 K32API BOOL WINAPI SetSystemTime(const SYSTEMTIME *st) { (void)st; shz_set_last_error(ERROR_ACCESS_DENIED); return FALSE; }
 

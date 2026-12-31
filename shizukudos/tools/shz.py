@@ -183,18 +183,25 @@ def suite_host(results):
            "PASS" if hashes[0] == hashes[1] else "FAIL", detail=hashes[0][0][:16])
     # Determinism: rebuilding DOS16 twice must give identical bytes.
     hashes = []
-    for _ in range(2):
-        run([sys.executable, SHZ / "dos16" / "build.py"], capture=True, timeout=600)
-        hashes.append((sha256_file(BUILD / "dos16" / "command.com"), sha256_file(BUILD / "dos16" / "kernel.sys"),
-                       sha256_file(BUILD / "dos16" / "shizukudos-dos16-hd32.img"),
-                       sha256_file(BUILD / "dos16" / "shizukudos-dos16-dual.img"),
-                       sha256_file(BUILD / "dos16" / "shizukudos-dos10.img")))
-    record(results, "DOS16 build is reproducible (kernel, shell, image)", "PASS" if hashes[0][:3] == hashes[1][:3] else "FAIL",
-           detail=hashes[0][2][:16])
-    record(results, "DOS16 dual BIOS/UEFI image is reproducible (hd32 content + T_INTS + CSMWrap ESP files)",
-           "PASS" if hashes[0][3] == hashes[1][3] else "FAIL", detail=hashes[0][3][:16])
-    record(results, "DOS10 normal automatic-start/recovery image is reproducible",
-           "PASS" if hashes[0][4] == hashes[1][4] else "FAIL", detail=hashes[0][4][:16])
+    try:
+        for _ in range(2):
+            run([sys.executable, SHZ / "dos16" / "build.py"], capture=True, timeout=600)
+            hashes.append((sha256_file(BUILD / "dos16" / "command.com"), sha256_file(BUILD / "dos16" / "kernel.sys"),
+                           sha256_file(BUILD / "dos16" / "shizukudos-dos16-hd32.img"),
+                           sha256_file(BUILD / "dos16" / "shizukudos-dos16-dual.img"),
+                           sha256_file(BUILD / "dos16" / "shizukudos-dos10.img")))
+    except (RuntimeError, OSError) as exc:
+        # A failure here (for example a missing toolchain archive) must not hide the upstream pin checks below.
+        lines = str(exc).strip().splitlines()
+        record(results, "DOS16 builds (needed for the three DOS16 reproducibility checks)", "FAIL",
+               detail=lines[-1][:300] if lines else type(exc).__name__)
+    else:
+        record(results, "DOS16 build is reproducible (kernel, shell, image)",
+               "PASS" if hashes[0][:3] == hashes[1][:3] else "FAIL", detail=hashes[0][2][:16])
+        record(results, "DOS16 dual BIOS/UEFI image is reproducible (hd32 content + T_INTS + CSMWrap ESP files)",
+               "PASS" if hashes[0][3] == hashes[1][3] else "FAIL", detail=hashes[0][3][:16])
+        record(results, "DOS10 normal automatic-start/recovery image is reproducible",
+               "PASS" if hashes[0][4] == hashes[1][4] else "FAIL", detail=hashes[0][4][:16])
     used, pinned = shzlib.open_watcom_snapshot()
     record(results, f"Open Watcom snapshot is the pinned {pinned[:12]}", "PASS" if used == pinned else "SKIP",
            detail=used[:12] if used == pinned else f"used {used[:12] if used else 'unknown'}: the rolling Last-CI-build "

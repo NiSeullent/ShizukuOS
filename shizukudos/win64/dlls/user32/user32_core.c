@@ -143,7 +143,7 @@ static int retrieve(MSG *msg, HWND hwnd, UINT mn, UINT mx, UINT flags)
         if (st < 0) { u32_err(st); return -1; }
         if (g.result == SHZ_GM_RES_CALLBACK) { u32_service(&g.cb); continue; }
         if (g.result == SHZ_GM_RES_NONE) return 0;
-        if (g.msg.message >= SHZ_WM_WINEVENT && g.msg.message <= SHZ_WM_SENDCB) {   /* user32's own: consume, never return */
+        if (g.msg.message >= SHZ_WM_ASYNCPOS && g.msg.message <= SHZ_WM_SENDCB) {   /* user32's own: consume, never return */
             if (!(flags & PM_REMOVE)) {
                 shz_getmsg_t r;
                 for (;;) {                                        /* take exactly this one out (sent messages are served first) */

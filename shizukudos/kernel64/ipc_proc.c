@@ -915,6 +915,11 @@ static int32_t sys_duplicate(process_t *p, struct regs *r, uint64_t hsp, uint64_
         st = src->teardown ? STATUS_INVALID_HANDLE : handle_ref(src, hsrc & ~3ull, 0, &o, &access);
         if (st) { ob_deref(spo); return st; }
         flags = handle_flags_of(src, hsrc & ~3ull);
+        if (o->type == OB_PORTRECV && src != p) {        /* a receive right moves only in a message (ipc_port.c) */
+            ob_deref(o);
+            ob_deref(spo);
+            return STATUS_ACCESS_DENIED;
+        }
     }
     if (htp || !(options & DUPLICATE_CLOSE_SOURCE)) {
         st = ipc_ref_process(p, htp, PROCESS_DUP_HANDLE, &dst, &dpo);

@@ -232,6 +232,8 @@ DLLAPI BOOL WINAPI ShowWindow(HWND hwnd, int cmd)
     return s.was_visible != 0;
 }
 
+static int foreign_window(HWND hwnd);
+
 DLLAPI BOOL WINAPI SetWindowPos(HWND hwnd, HWND after, int x, int y, int cx, int cy, UINT flags)
 {
     shz_setpos_t p;
@@ -239,6 +241,12 @@ DLLAPI BOOL WINAPI SetWindowPos(HWND hwnd, HWND after, int x, int y, int cx, int
     int32_t st;
     U32_NEED_GFX(FALSE);
     if (!IsWindow(hwnd)) return FALSE;
+    /* The position messages carry a pointer, which another process cannot read: its owner moves the window itself. */
+    if (foreign_window(hwnd))
+        return PostMessageW(hwnd, SHZ_WM_ASYNCPOS,
+                            (WPARAM)((uint64_t)(uint16_t)x | (uint64_t)(uint16_t)y << 16 | (uint64_t)(uint16_t)cx << 32 |
+                                     (uint64_t)(uint16_t)cy << 48),
+                            (LPARAM)((uint64_t)flags | (uint64_t)(uint32_t)(uintptr_t)after << 32));
     memset(&wp, 0, sizeof wp);
     wp.hwnd = hwnd; wp.hwndInsertAfter = after; wp.x = x; wp.y = y; wp.cx = cx; wp.cy = cy; wp.flags = flags;
     if (!(flags & SWP_NOSENDCHANGING)) {

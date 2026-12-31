@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * ShizukuOS 그림판: pencil, brush, eraser, line, rectangle, ellipse, flood fill, colour picker, undo, and open/save
+ * ShizukuOS 그림판: pencil, brush, eraser, line, rectangle, ellipse, flood fill, colour picker, undo, clipboard copy and
+ * paste (Ctrl+C, Ctrl+V), and open/save
  * (PNG output; PNG/JPEG/BMP/GIF/TGA/WebP/QOI/SVG input through the runtime's codec DLLs). */
 #include "appkit.h"
 #include "image.h"
@@ -8,7 +9,7 @@
 #define TOOLBAR_H 100
 
 enum { T_PENCIL = 10, T_BRUSH, T_ERASER, T_LINE, T_RECT, T_ELLIPSE, T_FILL, T_PICK };
-enum { C_NEW = 1, C_OPEN, C_SAVE, C_UNDO, C_REDO, C_FILLED, C_SMALLER, C_LARGER, C_COLOR = 100 };
+enum { C_NEW = 1, C_OPEN, C_SAVE, C_UNDO, C_REDO, C_FILLED, C_SMALLER, C_LARGER, C_COPY = 20, C_PASTE, C_COLOR = 100 };
 
 static const uint32_t palette[20] = {
     0x000000, 0x7F7F7F, 0x880015, 0xED1C24, 0xFF7F27, 0xFFF200, 0x22B14C, 0x00A2E8, 0x3F48CC, 0xA349A4,
@@ -194,6 +195,70 @@ static void open_path(HWND w, const WCHAR *path)
     set_status(L"열었습니다");
 }
 
+static void top_down_header(BITMAPINFO *bi, int w, int h)
+{
+    ZeroMemory(bi, sizeof *bi);
+    bi->bmiHeader.biSize = sizeof bi->bmiHeader;
+    bi->bmiHeader.biWidth = w;
+    bi->bmiHeader.biHeight = -h;
+    bi->bmiHeader.biPlanes = 1;
+    bi->bmiHeader.biBitCount = 32;
+}
+
+/* The whole picture goes to the clipboard as a bitmap. */
+static void copy_picture(HWND w)
+{
+    BITMAPINFO bi;
+    void *bits = NULL;
+    HBITMAP bm;
+    int ok = 0;
+    top_down_header(&bi, img.w, img.h);
+    bm = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (bm) {
+        CopyMemory(bits, img.px, (size_t)img.w * img.h * 4);
+        if (OpenClipboard(w)) {
+            EmptyClipboard();
+            ok = SetClipboardData(CF_BITMAP, bm) != NULL;
+            CloseClipboard();
+        }
+        if (!ok) DeleteObject(bm);                        /* otherwise the clipboard owns it */
+    }
+    set_status(ok ? L"복사했습니다" : L"복사하지 못했습니다");
+}
+
+/* The clipboard's picture goes to the top-left corner; the canvas grows to hold it. */
+static void paste_picture(HWND w)
+{
+    BITMAP bm_info;
+    BITMAPINFO bi;
+    ak_image in = {0, 0, 0}, out = {0, 0, 0};
+    HBITMAP bm;
+    HDC dc;
+    int y, x, W, H, ok = 0;
+    if (!OpenClipboard(w)) return;
+    bm = (HBITMAP)GetClipboardData(CF_BITMAP);
+    if (bm && GetObjectW(bm, sizeof bm_info, &bm_info) && ak_image_new(&in, bm_info.bmWidth, bm_info.bmHeight, 0)) {
+        top_down_header(&bi, in.w, in.h);
+        dc = GetDC(w);
+        ok = GetDIBits(dc, bm, 0, (UINT)in.h, in.px, &bi, DIB_RGB_COLORS) == in.h;
+        ReleaseDC(w, dc);
+    }
+    CloseClipboard();
+    W = in.w > img.w ? in.w : img.w;
+    H = in.h > img.h ? in.h : img.h;
+    if (ok && ak_image_new(&out, W, H, 0xFFFFFFFF)) {
+        remember();
+        for (y = 0; y < img.h; ++y) CopyMemory(out.px + (size_t)y * W, img.px + (size_t)y * img.w, (size_t)img.w * 4);
+        for (y = 0; y < in.h; ++y)
+            for (x = 0; x < in.w; ++x) out.px[(size_t)y * W + x] = 0xFF000000u | in.px[(size_t)y * in.w + x];
+        ak_image_free(&img);
+        img = out;
+        dirty = 1;
+        set_status(L"붙여 넣었습니다");
+    } else set_status(L"붙여 넣을 그림이 없습니다");
+    ak_image_free(&in);
+}
+
 static void swatch(int cx, int cy, int r, int i)
 {
     ak_circle(&cv, (float)cx, (float)cy, (float)r, ak_dark ? 0x60606A : 0xC6CAD4);
@@ -278,6 +343,8 @@ static void command(HWND w, int id)
     } else if (id == C_SAVE) save(w);
     else if (id == C_UNDO) history_step(undo_stack, &undo_n, redo_stack, &redo_n);
     else if (id == C_REDO) history_step(redo_stack, &redo_n, undo_stack, &undo_n);
+    else if (id == C_COPY) copy_picture(w);
+    else if (id == C_PASTE) paste_picture(w);
     else if (id == C_FILLED) filled = !filled;
     else if (id == C_SMALLER) size_px -= size_px > 12 ? 4 : size_px > 1 ? 1 : 0;
     else if (id == C_LARGER) size_px += size_px >= 64 ? 0 : size_px >= 12 ? 4 : 1;
@@ -369,7 +436,8 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         return 0;
     case WM_KEYDOWN:
         if (GetKeyState(VK_CONTROL) < 0) {
-            id = wp == 'Z' ? C_UNDO : wp == 'Y' ? C_REDO : wp == 'S' ? C_SAVE : wp == 'O' ? C_OPEN : wp == 'N' ? C_NEW : 0;
+            id = wp == 'Z' ? C_UNDO : wp == 'Y' ? C_REDO : wp == 'S' ? C_SAVE : wp == 'O' ? C_OPEN : wp == 'N' ? C_NEW
+                 : wp == 'C' ? C_COPY : wp == 'V' ? C_PASTE : 0;
             if (id) command(w, id);
         }
         return 0;
