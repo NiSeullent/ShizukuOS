@@ -38,6 +38,7 @@ pub const ALL: &[Program] = &[
     p("charmap", "문자표", "C:\\SHZ\\SYS64\\CHARMAP.EXE", "", "charmap 특수 문자", false),
     p("taskmgr", "작업 관리자", "C:\\SHZ\\SYS64\\TASKMGR.EXE", "", "taskmgr task process 프로세스", true),
     p("sysinfo", "시스템 정보", "C:\\SHZ\\SYS64\\SYSINFO.EXE", "", "sysinfo system memory 메모리 정보", false),
+    p("popion", "Popion", "C:\\SHZ\\SYS64\\POPION.EXE", "", "popion game arcade 팝이온 게임 오락", false),
     p("mines", "지뢰 찾기", "C:\\SHZ\\SYS64\\GAMES.EXE", "", "games mines 게임", false),
     p("snake", "뱀 게임", "C:\\SHZ\\SYS64\\SNAKE.EXE", "", "snake game 게임", false),
     p("reversi", "리버시", "C:\\SHZ\\SYS64\\REVERSI.EXE", "", "reversi othello 오셀로 게임", false),
