@@ -13,7 +13,7 @@ Windows98 retains its VMM/USER/GDI/Explorer environment.
 | HID over I2C | Descriptor read, SET_POWER/RESET, new reset acknowledgement, report descriptor, input, stop/suspend/resume | Verified I2C/GPIO resources,7-bit controller transport, drain and interrupt provider |
 | Intel LPSS I2C | PCI ID list, LPSS reset, DesignWare polled write/repeated-START/read with timeouts and abort recovery | Standalone Kernel64 binding (`i2c_touchpad_native.c`); host model only |
 | HID-I2C touchpad | Probe without ACPI, polled mouse-mode reports, clicks, wheel | Same binding; see limits below |
-| Mouse/touchpad | Descriptor-derived bit fields, signed relative motion, buttons, up to5 complete-frame contacts | Native Windows98 input bridge and device tests |
+| Mouse/touchpad | Descriptor-derived bit fields, signed relative motion, buttons, up to 10 complete-frame contacts | Native Windows98 input bridge and device tests |
 | Keyboard/sensors | Exact contiguous keyboard array selectors; arbitrary variable HID usage/value decode | Class consumers, sensor usage/unit interpretation and firmware policy |
 | Battery/thermal/lid/AC | Typed `_STA`/`_BIF`/`_BST`, `_RTV`/`_TMP`/`_LID`/`_PSR` evaluation and checked decoding | Real AML evaluator or equally verified firmware provider |
 | EC sensor | Checked per-device offset/scale/range, no guessed default EC offsets | Verified OEM binding |
@@ -160,3 +160,14 @@ Protocol references used for this independently authored implementation:
 - [Microsoft HID-over-I2C enumeration and power](https://learn.microsoft.com/en-us/windows-hardware/drivers/hid/plug-and-play-support-and-power-management)
 - [Microsoft required HID descriptors](https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/required-hid-descriptors)
 - [USB HID1.11 report descriptor specification](https://www.usb.org/document-library/device-class-definition-hid-111)
+
+## USB touch screens in standalone Kernel64
+
+`touch.c` follows the first finger of a HID digitizer touch screen (application usage 0D/04). `kernel64/hid_input.c`
+turns it into an absolute pointer: the cursor goes where the finger is and the left button is held while it stays
+down. Other fingers are ignored until the glass is clear, so a resting second finger never clicks. The screen's
+compatibility mouse collection is not used.
+
+Tests: `test_touch.c` (host, run by `test.py`) and `shizukudos/tests/run_k64_touch.py` (QEMU with an emulated
+two-finger screen over usb-redir). No real screen has run it. Not done: gestures, multitouch delivery to programs
+(`WM_TOUCH`), mapping the screen to one of several monitors, I2C HID touch screens.
