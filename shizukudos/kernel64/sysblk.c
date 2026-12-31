@@ -13,6 +13,7 @@
  */
 #include "proc_internal.h"
 #include "blk.h"
+#include "usb_storage.h"
 
 #define SYSBLK_WINDOWS 4u
 #define SYSBLK_WINDOW_BYTES (1024u * 1024u)
@@ -249,7 +250,9 @@ static int32_t op_control(process_t *p, uint64_t index, uint64_t op, uint64_t ar
     uint64_t out[4] = { 0, 0, 0, 0 };
     int rc;
     if (!d) return STATUS_NO_SUCH_DEVICE;
-    rc = blk_control(d, (unsigned)op, arg, out);
+    /* Not through blk_control: the usbdisk thread needs the block layer while this call waits for it. */
+    if (op == BLK_CTL_EJECT || op == BLK_CTL_MOUNT) rc = k64_ums_control(blk_whole(d), (unsigned)op);
+    else rc = blk_control(d, (unsigned)op, arg, out);
     if (uout && copy_to_user(p, uout, out, sizeof out)) return STATUS_ACCESS_VIOLATION;
     return rc == 0 ? STATUS_SUCCESS : rc == -2 ? STATUS_NOT_SUPPORTED : STATUS_IO_DEVICE_ERROR;
 }

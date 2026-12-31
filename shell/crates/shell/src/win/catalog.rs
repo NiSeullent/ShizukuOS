@@ -44,6 +44,7 @@ pub const ALL: &[Program] = &[
     p("taskmgr", "작업 관리자", "C:\\SHZ\\SYS64\\TASKMGR.EXE", "", "taskmgr task process 프로세스", true),
     p("sysinfo", "시스템 정보", "C:\\SHZ\\SYS64\\SYSINFO.EXE", "", "sysinfo system memory 메모리 정보", false),
     p("drive", "복구와 백업", "C:\\SHZ\\SYS64\\SHZRECOVERY.EXE", "", "backup restore recovery update 백업 복원 복구 업데이트", false),
+    p("computer", "디스크", "C:\\SHZ\\SYS64\\SHZDISKS.EXE", "", "disk drive usb format eject exfat ntfs 디스크 드라이브 포맷 제거 검사", false),
     p("popion", "Popion", "C:\\SHZ\\SYS64\\POPION.EXE", "", "popion game arcade 팝이온 게임 오락", false),
     p("mines", "지뢰 찾기", "C:\\SHZ\\SYS64\\GAMES.EXE", "", "games mines 게임", false),
     p("snake", "뱀 게임", "C:\\SHZ\\SYS64\\SNAKE.EXE", "", "snake game 게임", false),
