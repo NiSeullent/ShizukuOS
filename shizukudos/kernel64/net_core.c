@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * Kernel64 network stack core: the net lock and sleep/wake primitive, paged socket buffers, ARP (RFC 826), IPv4 (RFC 791,
  * 1122: header checksum, fragment reassembly, fragmentation), ICMP echo/unreachable (RFC 792), the loopback interface,
- * the "net" kernel thread and the lazy start-up. See net.h for scope and limits.
+ * the family-independent transmit helpers used by UDP and TCP, the "net" kernel thread and the lazy start-up.
+ * IPv6 lives in net_ip6.c / net_ip6_nd.c. See net.h for scope and limits.
  *
  * Concurrency: one mutex (net_mtx) protects every stack structure. Sleepers (blocking socket calls) park on a private
  * semaphore registered in `waiters`; anything that changes a socket calls net_wake_all() and the sleepers re-check their
@@ -13,7 +14,7 @@
 
 net_cfg_t g_net;
 uint32_t g_nstat[NS_COUNT];
-uint8_t g_l4[NET_L4_MAX + 128];                     /* transport-header + payload composition buffer (under the lock) */
+uint8_t *g_l4;                                      /* transport-header + payload composition buffer (under the lock); heap, not bss: the image must end below 4 MiB */
 
 static kmutex_t net_mtx, init_mtx;
 
@@ -275,10 +276,54 @@ int32_t ip_route_src(ip4_t dst, ip4_t *src, uint32_t *mtu)
     return 0;
 }
 
-ip4_t net_nexthop(ip4_t dst)
+/* ---------------------------------------------------------------- family independent helpers */
+ip6_t net_nexthop(const ip6_t *dst)
 {
-    route_t rt;
-    return route_lookup(dst, &rt) ? 0 : rt.nexthop;
+    ip6_t hop;
+    memset(&hop, 0, sizeof hop);
+    if (ip6_is_v4(dst)) {
+        route_t rt;
+        if (!route_lookup(ip6_to4(dst), &rt))
+            hop = ip6_mapped(rt.nexthop);
+    } else if (net_is_local(dst) || ip6_is_linklocal(dst) || ip6_is_multicast(dst)) {
+        hop = *dst;
+    } else if (nd6_nexthop(dst, &hop)) {
+        memset(&hop, 0, sizeof hop);
+    }
+    return hop;
+}
+
+int net_is_local(const ip6_t *a)
+{
+    if (ip6_is_v4(a))
+        return ip_is_local(ip6_to4(a));
+    return ip6_is_loopback(a) || nd6_is_local(a);
+}
+
+int32_t net_route_src(const ip6_t *dst, ip6_t *src, uint32_t *mtu)
+{
+    if (ip6_is_v4(dst)) {
+        ip4_t s = 0;
+        const int32_t st = ip_route_src(ip6_to4(dst), &s, mtu);
+        if (!st && src)
+            *src = ip6_from4(s);
+        return st;
+    }
+    return ip6_route_src(dst, src, mtu);
+}
+
+int32_t net_output(uint8_t proto, const ip6_t *src, const ip6_t *dst, const uint8_t *payload, uint32_t len)
+{
+    if (ip6_is_v4(dst))
+        return ip_output(proto, src ? ip6_to4(src) : 0, ip6_to4(dst), payload, len, 0);
+    return ip6_output(proto, src, dst, payload, len, 0, 0);
+}
+
+uint32_t net_csum_pseudo(const ip6_t *src, const ip6_t *dst, uint8_t proto, uint32_t len)
+{
+    if (ip6_is_v4(dst))
+        return csum_pseudo(ip6_to4(src), ip6_to4(dst), proto, len);
+    return csum_add(csum_add(0, src->b, 16), dst->b, 16) + proto + (len >> 16) + (len & 0xffff);
 }
 
 /* ---------------------------------------------------------------- loopback */
@@ -287,7 +332,7 @@ static lo_pkt_t *lo_head, *lo_tail;
 static int lo_busy;
 static void ip_input(const uint8_t *p, uint32_t len, const uint8_t *smac);
 
-static void lo_push(const uint8_t *pkt, uint32_t len)
+void net_lo_push(const uint8_t *pkt, uint32_t len)
 {
     lo_pkt_t *q = kmalloc(sizeof *q + len);
     if (!q)
@@ -309,7 +354,10 @@ static void lo_drain(void)
         lo_pkt_t *q = lo_head;
         lo_head = q->next;
         if (!lo_head) lo_tail = 0;
-        ip_input(q->data, q->len, 0);
+        if (q->len && (q->data[0] >> 4) == 6)
+            ip6_input(q->data, q->len, 0);
+        else
+            ip_input(q->data, q->len, 0);
         kfree(q);
     }
     lo_busy = 0;
@@ -361,6 +409,14 @@ static arp_ent_t *arp_alloc(ip4_t ip)
     memset(best, 0, sizeof *best);
     best->ip = ip;
     return best;
+}
+
+int net_eth_tx(const uint8_t *frame, uint32_t len)
+{
+    if (nic_send(frame, len))
+        return -1;
+    NSTAT(NS_ETH_TX);
+    return 0;
 }
 
 static void eth_send_raw(const uint8_t *dst_mac, uint16_t type, const uint8_t *payload, uint32_t len)
@@ -472,10 +528,10 @@ static void arp_timer(uint64_t now)
             e->state = A_FREE;
         } else if (e->state == A_INCOMPLETE && now >= e->next_tx) {
             if (e->tries >= ARP_TRIES) {
-                const ip4_t ip = e->ip;
+                const ip6_t ip = ip6_mapped(e->ip);
                 arp_free_pending(e);
                 e->state = A_FREE;
-                tcp_host_unreachable(ip);
+                tcp_host_unreachable(&ip);
             } else {
                 arp_request(e->ip);
                 ++e->tries;
@@ -491,7 +547,7 @@ static int32_t send_ip_packet(const route_t *rt, uint8_t *pkt, uint32_t len)
     arp_ent_t *e;
     NSTAT(NS_IP_TX);
     if (rt->lo) {
-        lo_push(pkt, len);
+        net_lo_push(pkt, len);
         return 0;
     }
     if (rt->bcast) {
@@ -605,7 +661,7 @@ int32_t ip_output_broadcast(uint8_t proto, ip4_t src, const uint8_t *payload, ui
 }
 
 /* ---------------------------------------------------------------- ICMP */
-typedef struct { int used, done; ip4_t dst; uint16_t id, seq; uint64_t sent; uint32_t rtt; int32_t err; } ping_t;
+typedef struct { int used, done; ip6_t dst; uint16_t id, seq; uint64_t sent; uint32_t rtt; int32_t err; } ping_t;
 static ping_t pings[4];
 static uint64_t unreach_window;
 static unsigned unreach_count;
@@ -633,9 +689,47 @@ void icmp_send_unreach(ip4_t to, uint8_t code, const uint8_t *orig, uint32_t ori
     NSTAT(NS_ICMP_UNREACH_TX);
 }
 
-static void icmp_input(ip4_t src, ip4_t dst, const uint8_t *p, uint32_t len, const uint8_t *ip_pkt, uint32_t ip_len)
+void net_ping_reply(const ip6_t *src, uint16_t id, uint16_t seq)
 {
     unsigned i;
+    for (i = 0; i < 4; ++i)
+        if (pings[i].used && !pings[i].done && ip6_eq(&pings[i].dst, src) && pings[i].id == id && pings[i].seq == seq) {
+            pings[i].rtt = (uint32_t)(net_now() - pings[i].sent);
+            pings[i].done = 1;
+            net_wake_all();
+        }
+}
+
+int net_ping_pending(uint16_t id, uint16_t seq)
+{
+    unsigned i;
+    for (i = 0; i < 4; ++i)
+        if (pings[i].used && !pings[i].done && pings[i].id == id && pings[i].seq == seq)
+            return 1;
+    return 0;
+}
+
+void net_ping_error(uint16_t id, uint16_t seq, int32_t err)
+{
+    unsigned i;
+    for (i = 0; i < 4; ++i)
+        if (pings[i].used && !pings[i].done && pings[i].id == id && pings[i].seq == seq) {
+            pings[i].err = err;
+            pings[i].done = 1;
+            net_wake_all();
+        }
+}
+
+void net_send_port_unreach(const ip6_t *to, const uint8_t *orig, uint32_t orig_len)
+{
+    if (ip6_is_v4(to))
+        icmp_send_unreach(ip6_to4(to), 3, orig, orig_len);
+    else
+        ip6_send_port_unreach(to, orig, orig_len);
+}
+
+static void icmp_input(ip4_t src, ip4_t dst, const uint8_t *p, uint32_t len, const uint8_t *ip_pkt, uint32_t ip_len)
+{
     (void)ip_pkt; (void)ip_len;
     if (len < 8 || csum_fold(csum_add(0, p, len)) != 0)
         return;
@@ -650,33 +744,39 @@ static void icmp_input(ip4_t src, ip4_t dst, const uint8_t *p, uint32_t len, con
         ip_output(IPPROTO_ICMP_, dst, src, g_l4, len, 0);
         NSTAT(NS_ICMP_ECHO_TX);
     } else if (p[0] == 0 && p[1] == 0) {                    /* echo reply */
+        const ip6_t from = ip6_mapped(src);
         NSTAT(NS_ICMP_REPLY_RX);
-        for (i = 0; i < 4; ++i)
-            if (pings[i].used && !pings[i].done && pings[i].dst == src && pings[i].id == rd16(p + 4) && pings[i].seq == rd16(p + 6)) {
-                pings[i].rtt = (uint32_t)(net_now() - pings[i].sent);
-                pings[i].done = 1;
-                net_wake_all();
-            }
+        net_ping_reply(&from, rd16(p + 4), rd16(p + 6));
     } else if (p[0] == 3 && len >= 8 + IP_HLEN) {           /* destination unreachable: the quoted datagram names the flow */
         const uint8_t *o = p + 8;
-        const uint32_t ol = len - 8;
-        if ((o[0] >> 4) != 4)
+        const uint32_t ol = len - 8, ohl = (uint32_t)(o[0] & 15) * 4;
+        if ((o[0] >> 4) != 4 || ohl < IP_HLEN || ol < ohl + 8)
             return;
         if (o[9] == IPPROTO_UDP_) {                         /* port unreachable surfaces as WSAECONNRESET, as on Windows */
-            udp_icmp_error(o, ol, p[1] == 3 ? NET_ERR(WSAECONNRESET) : p[1] == 0 ? NET_ERR(WSAENETUNREACH) : NET_ERR(WSAEHOSTUNREACH));
-        } else if (o[9] == IPPROTO_ICMP_ && ol >= IP_HLEN + 8 && o[IP_HLEN] == 8) {
-            const uint8_t *e = o + (o[0] & 15) * 4;
-            for (i = 0; i < 4; ++i)
-                if (pings[i].used && !pings[i].done && pings[i].id == rd16(e + 4) && pings[i].seq == rd16(e + 6)) {
-                    pings[i].err = p[1] == 0 ? NET_ERR(WSAENETUNREACH) : NET_ERR(WSAEHOSTUNREACH);
-                    pings[i].done = 1;
-                    net_wake_all();
-                }
+            const ip6_t od = ip6_mapped(rd32(o + 16));
+            udp_icmp_error(rd16(o + ohl), &od, rd16(o + ohl + 2),
+                           p[1] == 3 ? NET_ERR(WSAECONNRESET) : p[1] == 0 ? NET_ERR(WSAENETUNREACH) : NET_ERR(WSAEHOSTUNREACH));
+        } else if (o[9] == IPPROTO_ICMP_ && o[ohl] == 8) {
+            net_ping_error(rd16(o + ohl + 4), rd16(o + ohl + 6), p[1] == 0 ? NET_ERR(WSAENETUNREACH) : NET_ERR(WSAEHOSTUNREACH));
         }
     }
 }
 
-int32_t net_ping(ip4_t dst, uint16_t id, uint16_t seq, uint32_t payload_len, uint32_t timeout_ms, uint32_t *rtt_ms)
+static int32_t icmp4_send_echo(ip4_t dst, uint16_t id, uint16_t seq, uint32_t payload_len)
+{
+    uint32_t i;
+    int32_t st;
+    g_l4[0] = 8; g_l4[1] = 0; wr16(g_l4 + 2, 0); wr16(g_l4 + 4, id); wr16(g_l4 + 6, seq);
+    for (i = 0; i < payload_len; ++i)
+        g_l4[8 + i] = (uint8_t)('a' + i % 23);
+    wr16(g_l4 + 2, csum_fold(csum_add(0, g_l4, 8 + payload_len)));
+    st = ip_output(IPPROTO_ICMP_, 0, dst, g_l4, 8 + payload_len, 0);
+    if (!st)
+        NSTAT(NS_ICMP_ECHO_TX);
+    return st;
+}
+
+int32_t net_ping(const ip6_t *dst, uint16_t id, uint16_t seq, uint32_t payload_len, uint32_t timeout_ms, uint32_t *rtt_ms)
 {
     ping_t *pg = 0;
     uint64_t deadline;
@@ -690,14 +790,9 @@ int32_t net_ping(ip4_t dst, uint16_t id, uint16_t seq, uint32_t payload_len, uin
     if (!pg)
         return NET_ERR(WSAENOBUFS);
     memset(pg, 0, sizeof *pg);
-    pg->used = 1; pg->dst = dst; pg->id = id; pg->seq = seq; pg->sent = net_now();
-    g_l4[0] = 8; g_l4[1] = 0; wr16(g_l4 + 2, 0); wr16(g_l4 + 4, id); wr16(g_l4 + 6, seq);
-    for (i = 0; i < payload_len; ++i)
-        g_l4[8 + i] = (uint8_t)('a' + i % 23);
-    wr16(g_l4 + 2, csum_fold(csum_add(0, g_l4, 8 + payload_len)));
-    st = ip_output(IPPROTO_ICMP_, 0, dst, g_l4, 8 + payload_len, 0);
+    pg->used = 1; pg->dst = *dst; pg->id = id; pg->seq = seq; pg->sent = net_now();
+    st = ip6_is_v4(dst) ? icmp4_send_echo(ip6_to4(dst), id, seq, payload_len) : ip6_send_echo(dst, id, seq, payload_len);
     if (st) { pg->used = 0; return st; }
-    NSTAT(NS_ICMP_ECHO_TX);
     deadline = net_now() + timeout_ms;
     while (!pg->done) {
         const uint64_t now = net_now();
@@ -736,8 +831,16 @@ static void ip_deliver(uint8_t proto, ip4_t src, ip4_t dst, const uint8_t *pl, u
 {
     switch (proto) {
     case IPPROTO_ICMP_: icmp_input(src, dst, pl, len, ip_pkt, ip_len); break;
-    case IPPROTO_UDP_: udp_input(src, dst, pl, len, ip_pkt, ip_len); break;
-    case IPPROTO_TCP_: tcp_input(src, dst, pl, len); break;
+    case IPPROTO_UDP_: {
+        const ip6_t s = ip6_mapped(src), d = ip6_mapped(dst);
+        udp_input(&s, &d, pl, len, ip_pkt, ip_len);
+        break;
+    }
+    case IPPROTO_TCP_: {
+        const ip6_t s = ip6_mapped(src), d = ip6_mapped(dst);
+        tcp_input(&s, &d, pl, len);
+        break;
+    }
     default:
         if (ip_pkt && !ip_is_broadcast(dst))
             icmp_send_unreach(src, 2, ip_pkt, ip_len);      /* protocol unreachable */
@@ -853,11 +956,17 @@ static void net_rx_frame(const uint8_t *f, uint32_t len)
     uint16_t type;
     NSTAT(NS_ETH_RX);
     if (len < ETH_HLEN) { NSTAT(NS_ETH_RX_DROP); return; }
-    if (memcmp(f, g_net.mac, 6) && memcmp(f, bc, 6)) { NSTAT(NS_ETH_RX_DROP); return; }
     type = rd16(f + 12);
+    /* Unicast to us, broadcast, or (IPv6 only) a 33:33:xx:xx:xx:xx multicast; ip6_input filters the groups. */
+    if (memcmp(f, g_net.mac, 6) && memcmp(f, bc, 6) && !(type == 0x86dd && f[0] == 0x33 && f[1] == 0x33)) {
+        NSTAT(NS_ETH_RX_DROP);
+        return;
+    }
+    if (!memcmp(f + 6, g_net.mac, 6)) { NSTAT(NS_ETH_RX_DROP); return; }          /* our own frame looped back */
     if (type == 0x0806) arp_rx(f + ETH_HLEN, len - ETH_HLEN);
     else if (type == 0x0800) ip_input(f + ETH_HLEN, len - ETH_HLEN, f + 6);
-    else NSTAT(NS_ETH_RX_DROP);                             /* IPv6 and everything else: not implemented */
+    else if (type == 0x86dd) ip6_input(f + ETH_HLEN, len - ETH_HLEN, f + 6);
+    else NSTAT(NS_ETH_RX_DROP);
 }
 
 void net_timers(uint64_t now)
@@ -868,16 +977,33 @@ void net_timers(uint64_t now)
         if (reasm[i].used && now >= reasm[i].deadline)
             reasm_free(&reasm[i]);
     dhcp_timer(now);
+    ip6_timers(now);
     tcp_timers(now);
 }
 
-/* Autonegotiation takes seconds on a real link and frames sent meanwhile are lost: discovery starts over when the link
- * comes up, instead of waiting out the retransmission backoff. */
+/* A link that comes (back) up may be a different network, and the interface itself can change (wired <-> Wi-Fi): read
+ * the MAC again, forget the lease, addresses, routers and neighbours, and start DHCP and router solicitation over. This
+ * also restarts discovery after autonegotiation instead of waiting out the retransmission backoff. */
+static int link_watch;   /* set by net_ensure_init once it has started discovery: the net thread must not start it twice */
+
 static void net_link_update(void)
 {
-    const int up = nic_link_up();
-    if (up && !g_net.link_up && (g_net.dhcp_state == DHCP_SELECTING || g_net.dhcp_state == DHCP_REQUESTING))
+    int up;
+    uint8_t mac[6];
+    if (!link_watch)
+        return;
+    up = nic_link_up();
+    memcpy(mac, g_net.mac, 6);
+    if (up)
+        nic_get_mac(mac);
+    if (up && (!g_net.link_up || memcmp(mac, g_net.mac, 6))) {
+        g_net.link_up = 1;
+        memcpy(g_net.mac, mac, 6);
+        net_deconfigure();
+        dns_flush_cache();
+        nd6_reset();
         dhcp_start();
+    }
     g_net.link_up = up;
 }
 
@@ -938,6 +1064,10 @@ int net_ensure_init(void)
         return 0;
     mutex_lock(&init_mtx);
     if (!g_net.stack_up) {
+        if (!g_l4 && !(g_l4 = kmalloc_large(NET_L4_MAX + 128))) {
+            mutex_unlock(&init_mtx);
+            return -1;
+        }
         sem_init(&g_nic_kick, 0);
         if (nic_probe_init(g_net.mac) == 0) {
             g_net.nic_present = 1;
@@ -961,7 +1091,10 @@ int net_ensure_init(void)
             start = net_now();
             net_lock();
             g_net.link_up = nic_link_up();
+            nic_get_mac(g_net.mac);
+            nd6_start();
             dhcp_start();
+            link_watch = 1;
             while (g_net.dhcp_state != DHCP_BOUND && nic_link_up() && net_now() - start < 8000)
                 net_sleep(20);
             if (g_net.dhcp_state != DHCP_BOUND)

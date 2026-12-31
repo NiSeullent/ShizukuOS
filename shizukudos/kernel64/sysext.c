@@ -13,6 +13,7 @@ EXT_WEAK(sys_ext_registry)
 EXT_WEAK(sys_ext_graphics)
 EXT_WEAK(sys_ext_net)
 EXT_WEAK(sys_ext_k32)
+EXT_WEAK(sys_ext_wlan)                /* Wi-Fi control 0x95 (kernel64/wlan_core.c) */
 EXT_WEAK(sys_ext_misc)
 EXT_WEAK(sys_ext_gpu)
 EXT_WEAK(sys_ext_setup)
@@ -31,10 +32,11 @@ int32_t sysext_dispatch(process_t *cur, struct regs *r, uint32_t num, uint64_t a
     if (num >= 0x50 && num < 0x60) return sys_ext_registry(cur, r, num, a1, a2, a3, a4);
     if (num >= 0x60 && num < 0x80) return sys_ext_graphics(cur, r, num, a1, a2, a3, a4);
     if (num >= 0x80 && num < 0x90) return sys_ext_net(cur, r, num, a1, a2, a3, a4);
+    if (num == SYS_NtShzWlan) return sys_ext_wlan(cur, r, num, a1, a2, a3, a4);   /* inside the kernel32 range */
     if (num >= 0x90 && num < 0xa0) return sys_ext_k32(cur, r, num, a1, a2, a3, a4);
     if (num >= 0xa0 && num < 0xb0) return sys_ext_misc(cur, r, num, a1, a2, a3, a4);
     if (num >= 0xda && num < 0xe0) return sys_ext_audio(cur, r, num, a1, a2, a3, a4);   /* before the gpu range 0xd0-0xdf */
-    if (num >= 0xd0 && num < 0xe0) return sys_ext_gpu(cur, r, num, a1, a2, a3, a4);
+    if ((num >= 0xd0 && num < 0xe0) || (num >= 0x110 && num < 0x120)) return sys_ext_gpu(cur, r, num, a1, a2, a3, a4);
     if (num >= 0xb0 && num < 0xc0) return sys_ext_setup(cur, r, num, a1, a2, a3, a4);
     if (num >= 0xe0 && num < 0xf0) return sys_ext_ntdrv(cur, r, num, a1, a2, a3, a4);   /* NT driver host */
     if (num >= 0xf0 && num < 0x100) return sys_ext_blk(cur, r, num, a1, a2, a3, a4);

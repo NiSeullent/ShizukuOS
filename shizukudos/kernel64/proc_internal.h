@@ -167,6 +167,8 @@ int32_t vad_insert_image(process_t *p, uint64_t start, uint64_t size, uint32_t p
 /* The loader's only access path to process memory (vad.c): pages are produced like a fault (lazy image pages read and
  * relocated, others demand-zero) and accessed whatever their protection. */
 uint8_t *image_kpage(process_t *p, uint64_t va);                              /* kernel address of the page, or NULL */
+void vad_share_page(process_t *p, uint64_t va);                                /* vad_lock held */
+void vad_share_images(process_t *p);                                           /* copy-on-write sharing of image pages */
 int image_poke(process_t *p, uint64_t va, const void *src, uint64_t n);       /* write; 0 = ok */
 int image_peek(process_t *p, uint64_t va, void *dst, uint64_t n);             /* read; 0 = ok */
 int vad_range_is_free(process_t *p, uint64_t start, uint64_t size);

@@ -1,13 +1,9 @@
 //! The Settings process: `--settings [page]`. One per session; a second launch
-//! brings the first forward. Changes go to settings.txt, which the shell reads;
-//! the sound level is also set on the device.
+//! brings the first forward. The pages apply each change; this host stores it
+//! in settings.txt, which the shell reads.
 
-use std::rc::Rc;
-use std::sync::mpsc::{Receiver, channel};
-
-use macrust_ui::gfx::Image;
 use macrust_ui::settings::{
-    Command, Event, Hit, Live, MIN_H, MIN_W, PAGES, Page, SettingsWindow, TITLE, Values, WINDOW_H, WINDOW_W, Wallpaper,
+    Event, Hit, MIN_H, MIN_W, SettingsWindow, TITLE, Values, WINDOW_H, WINDOW_W,
 };
 use macrust_ui::strings::Strings;
 use macrust_ui::theme::Theme;
@@ -15,170 +11,65 @@ use macrust_ui::tiny_skia::Pixmap;
 use macrust_ui::{Ctx, Key};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB,
+    VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetSystemMetrics, IsIconic, PostMessageW, SM_CXSCREEN, SM_CYSCREEN, SW_RESTORE, SetForegroundWindow,
-    SetTimer, ShowWindow, WM_APP,
+    FindWindowW, IsIconic, PostMessageW, SW_RESTORE, SetForegroundWindow, SetTimer, ShowWindow, WM_APP,
 };
 
-use super::{App, Chrome, GLASS_DARK, GLASS_LIGHT, GLASS_NO_RIM, GLASS_REGULAR, Glass, Input, Spec, sys, wide};
+use super::{App, Chrome, GLASS_DARK, GLASS_LIGHT, GLASS_NO_RIM, GLASS_REGULAR, Glass, Input, Spec, shell, sys, wide};
+use crate::{clock, pages};
 
 const CLASS: &str = "ShzSettingsWindow";
 const WM_SHOW_PAGE: u32 = WM_APP + 1;
-const WM_THUMBNAIL: u32 = WM_APP + 2;
 const TIMER_LIVE: usize = 2;
-const WALLPAPERS: &str = r"C:\SHZ\WALL";
 
 struct Host {
     hwnd: HWND,
     win: SettingsWindow,
     ctx: Ctx,
     chrome: Vec<Chrome>,
-    thumbnails: Receiver<(String, Pixmap)>,
-}
-
-fn label(name: &str) -> String {
-    match name {
-        "drop" => "물방울".to_string(),
-        "aurora" => "오로라".to_string(),
-        "ember" => "노을".to_string(),
-        _ => name.to_string(),
-    }
-}
-
-/// The wallpapers the image installs, as `(value, path of the light picture)`.
-fn wallpaper_files() -> Vec<(String, std::path::PathBuf)> {
-    let mut found: Vec<_> = std::fs::read_dir(WALLPAPERS)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter_map(|e| {
-            let file = e.file_name().to_string_lossy().to_ascii_lowercase();
-            let name = file.strip_suffix("-light.jpg")?.to_string();
-            Some((name, e.path()))
-        })
-        .collect();
-    found.sort_by_key(|(name, _)| (name != "drop", name.clone()));
-    found
-}
-
-fn display() -> Vec<(String, String)> {
-    // SAFETY: no arguments that can fail.
-    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-    vec![
-        ("해상도".to_string(), format!("{w} × {h}")),
-        ("배율".to_string(), "100% (96 DPI)".to_string()),
-    ]
-}
-
-/// Everything that can change while the window is open.
-fn refresh(live: &mut Live) {
-    live.drives = sys::volumes()
-        .into_iter()
-        .map(|v| {
-            let mut detail = v.file_system.clone();
-            if v.ram {
-                detail = "RAM 디스크, 전원을 끄면 사라집니다".to_string();
-            }
-            macrust_ui::settings::Drive { name: v.title(), detail, total: v.total, free: v.free }
-        })
-        .collect();
-    live.adapters = sys::adapters();
-    live.audio = sys::volume().is_some();
-    live.display = display();
+    /// Where the pointer was last, to tell which side the wheel turns.
+    pointer: f32,
 }
 
 fn read_values() -> Values {
-    let text = std::fs::read_to_string(sys::settings_path()).unwrap_or_default();
-    let mut values = Values::parse(&text);
-    macrust_ui::settings::defaults(&mut values);
-    // The device is the truth about the level it plays at.
-    if let Some((level, muted)) = sys::volume() {
-        values.set("volume", level.to_string());
-        values.set("muted", muted.to_string());
-    }
-    values
+    Values::parse(&std::fs::read_to_string(sys::settings_path()).unwrap_or_default())
+}
+
+fn dark(values: &Values) -> bool {
+    clock::is_dark(values.get("appearance"), clock::now().hour)
 }
 
 impl Host {
-    fn new(hwnd: HWND, page: Page) -> Self {
-        let values = read_values();
-        let dark = values.get("appearance") == "dark";
-        let mut live = Live { account: sys::account(), about: sys::about(), ..Live::default() };
-        refresh(&mut live);
-        let files = wallpaper_files();
-        live.wallpapers =
-            files.iter().map(|(name, _)| Wallpaper { value: name.clone(), label: label(name), thumb: None }).collect();
-
-        // Decoding large JPEGs takes a while; the window opens without them.
-        let (tx, thumbnails) = channel();
-        let target = hwnd as isize;
-        std::thread::spawn(move || {
-            for (name, path) in files {
-                let Some(pm) = std::fs::read(path).ok().and_then(|b| crate::images::decode(&b, 256)) else { continue };
-                if tx.send((name, pm)).is_err() {
-                    return;
-                }
-                // SAFETY: a message without pointers; a closed window ignores it.
-                unsafe { PostMessageW(target as HWND, WM_THUMBNAIL, 0, 0) };
-            }
-        });
-
-        let mut win = SettingsWindow::new(values, live);
-        win.show_page(page);
-        // SAFETY: our own window.
-        unsafe { SetTimer(hwnd, TIMER_LIVE, 3000, None) };
-        Self {
-            hwnd,
-            win,
-            ctx: Ctx::new(super::fonts(), Theme { dark }, &Strings::EN),
-            chrome: Vec::new(),
-            thumbnails,
+    fn new(hwnd: HWND, page: Option<&str>) -> Self {
+        let mut win = SettingsWindow::new(pages::all(), read_values());
+        if let Some(page) = page {
+            win.show_page(page);
         }
+        let ctx = Ctx::new(super::fonts(), Theme { dark: dark(&win.values) }, &Strings::EN);
+        // SAFETY: our own window.
+        unsafe { SetTimer(hwnd, TIMER_LIVE, 1000, None) };
+        Self { hwnd, win, ctx, chrome: Vec::new(), pointer: WINDOW_W }
     }
 
     fn sync_theme(&mut self) {
-        let dark = self.win.values.get("appearance") == "dark";
+        let dark = dark(&self.win.values);
         if dark != self.ctx.theme.dark {
             self.ctx.theme.dark = dark;
             self.win.dirty = true;
         }
     }
 
-    fn change(&mut self, key: &str, value: &str) {
-        if key == "volume" || key == "muted" {
-            let level = self.win.values.get("volume").parse().unwrap_or(100);
-            if !sys::set_volume(level, self.win.values.on("muted")) {
-                self.notice(Page::Sound, "음량을 바꾸지 못했습니다.".to_string());
-                return;
-            }
-        }
-        if let Err(e) = sys::write_setting(key, value) {
-            let page = self.win.page;
-            self.notice(page, format!("설정을 저장하지 못했습니다. ({e})"));
-        }
-    }
-
-    fn notice(&mut self, page: Page, text: String) {
-        self.win.live.notice = Some((page, text));
-        self.win.dirty = true;
-    }
-
     fn events(&mut self) {
         while !self.win.events.is_empty() {
             for event in std::mem::take(&mut self.win.events) {
                 match event {
-                    Event::Change { key, value } => self.change(key, &value),
-                    Event::Run(Command::RenewAddress(index)) => {
-                        let text = match sys::renew(index) {
-                            Ok(()) => "주소를 새로 요청했습니다.".to_string(),
-                            Err(code) => format!("주소를 새로 받지 못했습니다. (오류 {code})"),
-                        };
-                        let mut live = self.win.live.clone();
-                        refresh(&mut live);
-                        live.notice = Some((Page::Network, text));
-                        self.win.set_live(live);
+                    Event::Change { key, value } => {
+                        if let Err(e) = sys::write_setting(&key, &value) {
+                            self.win.notify(format!("설정을 저장하지 못했습니다. ({e})"), true);
+                        }
                     }
                     Event::Close => self.chrome.push(Chrome::Close),
                     Event::Minimize => self.chrome.push(Chrome::Minimize),
@@ -189,20 +80,38 @@ impl Host {
         self.sync_theme();
     }
 
-    /// Re-reads what may have changed, without disturbing an open menu.
-    fn poll(&mut self) {
-        if self.win.menu_open() || self.win.dragging() {
-            return;
+    fn key(&mut self, vk: u16, mods: macrust_ui::Mods) {
+        if mods.ctrl {
+            match u8::try_from(vk) {
+                Ok(b'W') => self.chrome.push(Chrome::Close),
+                Ok(b'F') => self.win.find(),
+                Ok(b'A') => self.win.key(Key::SelectAll, mods, &self.ctx),
+                Ok(b'V') => {
+                    if let Some(text) = shell::clipboard_text(self.hwnd) {
+                        self.win.paste(&text);
+                    }
+                }
+                _ => {}
+            }
         }
-        let mut live = self.win.live.clone();
-        refresh(&mut live);
-        let changed = live.drives != self.win.live.drives
-            || live.adapters != self.win.live.adapters
-            || live.audio != self.win.live.audio
-            || live.display != self.win.live.display;
-        if changed {
-            self.win.set_live(live);
-        }
+        let key = match vk {
+            VK_UP => Key::Up,
+            VK_DOWN => Key::Down,
+            VK_LEFT => Key::Left,
+            VK_RIGHT => Key::Right,
+            VK_HOME => Key::Home,
+            VK_END => Key::End,
+            VK_PRIOR => Key::PageUp,
+            VK_NEXT => Key::PageDown,
+            VK_DELETE => Key::Delete,
+            VK_RETURN => Key::Enter,
+            // While typing, Space arrives as a character.
+            VK_SPACE if !self.win.typing() => Key::Enter,
+            VK_ESCAPE => Key::Escape,
+            VK_TAB => Key::Tab,
+            _ => return,
+        };
+        self.win.key(key, mods, &self.ctx);
     }
 }
 
@@ -239,43 +148,23 @@ impl App for Host {
 
     fn input(&mut self, input: Input) {
         match input {
-            Input::Move { x, y, .. } => self.win.mouse_move(x, y, &self.ctx.text),
+            Input::Move { x, y, .. } => {
+                self.pointer = x;
+                self.win.mouse_move(x, y, &self.ctx.text);
+            }
             Input::Down { x, y, .. } => self.win.mouse_down(x, y, &self.ctx),
             Input::Up { x, y, .. } => self.win.mouse_up(x, y, &self.ctx),
             Input::Leave => self.win.mouse_leave(),
             Input::Cancel => self.win.cancel(),
-            Input::Wheel { delta, horizontal: false, .. } => self.win.wheel(delta, &self.ctx.text),
-            Input::Key { vk, mods } => {
-                let key = match vk {
-                    VK_UP => Some(Key::Up),
-                    VK_DOWN => Some(Key::Down),
-                    VK_LEFT => Some(Key::Left),
-                    VK_RIGHT => Some(Key::Right),
-                    VK_HOME => Some(Key::Home),
-                    VK_END => Some(Key::End),
-                    VK_PRIOR => Some(Key::PageUp),
-                    VK_NEXT => Some(Key::PageDown),
-                    VK_RETURN | VK_SPACE => Some(Key::Enter),
-                    VK_ESCAPE => Some(Key::Escape),
-                    VK_TAB => Some(Key::Tab),
-                    _ => None,
-                };
-                if mods.ctrl && vk == u16::from(b'W') {
-                    self.chrome.push(Chrome::Close);
-                } else if let Some(key) = key {
-                    self.win.key(key, mods, &self.ctx);
-                }
-            }
+            Input::Wheel { delta, horizontal: false, .. } => self.win.wheel(self.pointer, delta, &self.ctx.text),
+            Input::Key { vk, mods } => self.key(vk, mods),
+            Input::Char(c) => self.win.char(c),
             Input::Active(on) => {
                 self.win.active = on;
                 self.win.dirty = true;
             }
-            Input::Timer(TIMER_LIVE) => {
-                // SAFETY: our own window.
-                if unsafe { IsIconic(self.hwnd) } == 0 {
-                    self.poll();
-                }
-            }
+            // SAFETY: our own window.
+            Input::Timer(TIMER_LIVE) if unsafe { IsIconic(self.hwnd) } == 0 => self.win.refresh(),
             _ => {}
         }
         self.events();
@@ -304,31 +193,26 @@ impl App for Host {
 
     fn message(&mut self, msg: u32, wp: WPARAM, _lp: LPARAM) {
         if msg == WM_SHOW_PAGE {
-            if let Some(&page) = PAGES.get(wp) {
-                self.win.show_page(page);
-            }
-        } else if msg == WM_THUMBNAIL {
-            for (name, pm) in self.thumbnails.try_iter() {
-                if let Some(w) = self.win.live.wallpapers.iter_mut().find(|w| w.value == name) {
-                    w.thumb = Some(Rc::new(Image::new(pm)));
-                    self.win.dirty = true;
-                }
+            let id = self.win.page_ids().nth(wp);
+            if let Some(id) = id {
+                self.win.show_page(id);
             }
         } else if msg == sys::changed_message() {
             self.win.set_values(read_values());
-            self.sync_theme();
         }
+        self.sync_theme();
     }
 }
 
 pub fn run(args: &[String]) {
-    let page = args.first().and_then(|a| Page::from_name(a));
+    let page = args.first().cloned();
     let class = wide(CLASS);
     // SAFETY: the class name is NUL-terminated; the message has no pointers.
     unsafe {
         let other = FindWindowW(class.as_ptr(), std::ptr::null());
         if !other.is_null() {
-            if let Some(i) = page.and_then(|p| PAGES.iter().position(|&q| q == p)) {
+            let index = page.as_deref().and_then(|p| pages::all().iter().position(|q| q.info().id.eq_ignore_ascii_case(p)));
+            if let Some(i) = index {
                 PostMessageW(other, WM_SHOW_PAGE, i, 0);
             }
             if IsIconic(other) != 0 {
@@ -340,6 +224,6 @@ pub fn run(args: &[String]) {
     }
     super::run(
         Spec { class: CLASS, title: TITLE, size: (WINDOW_W as i32, WINDOW_H as i32), min: (MIN_W as i32, MIN_H as i32) },
-        move |hwnd| Box::new(Host::new(hwnd, page.unwrap_or(Page::Appearance))),
+        move |hwnd| Box::new(Host::new(hwnd, page.as_deref())),
     );
 }

@@ -110,7 +110,22 @@ K32API VOID WINAPI GetLocalTime(LPSYSTEMTIME st)                            /* t
     GetSystemTime(&utc);
     if (!SystemTimeToTzSpecificLocalTime(0, &utc, st)) *st = utc;
 }
-K32API BOOL WINAPI SetSystemTime(const SYSTEMTIME *st) { (void)st; shz_set_last_error(ERROR_ACCESS_DENIED); return FALSE; }
+__declspec(dllimport) LONG NTAPI NtSetSystemTime(PLARGE_INTEGER time, PLARGE_INTEGER previous);
+K32API BOOL WINAPI SetSystemTime(const SYSTEMTIME *st)
+{
+    FILETIME ft;
+    LARGE_INTEGER t;
+    LONG status;
+    if (!SystemTimeToFileTime(st, &ft)) { shz_set_last_error(ERROR_INVALID_PARAMETER); return FALSE; }
+    t.LowPart = ft.dwLowDateTime;
+    t.HighPart = (LONG)ft.dwHighDateTime;
+    status = NtSetSystemTime(&t, 0);
+    if (status) {
+        shz_set_last_error(status == (LONG)0xC0000022 ? ERROR_PRIVILEGE_NOT_HELD : ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return TRUE;
+}
 
 /* ---------------------------------------------------------------- code pages */
 K32API UINT WINAPI GetACP(void) { return 65001; }

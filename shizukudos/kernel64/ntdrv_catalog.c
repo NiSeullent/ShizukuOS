@@ -8,6 +8,9 @@
 #define NIC_E1000_HWID(id, fam) "PCI\\VEN_8086&DEV_" #id,
 #define NIC_E1000_ONE(id, fam) +1
 _Static_assert(0 NIC_E1000_ID_LIST(NIC_E1000_ONE) < SHZ_DRVCAT_MAX_ENTRY_IDS, "Intel ids must fit one catalogue entry");
+#define NIC_IGC_HWID(id, fam) "PCI\\VEN_8086&DEV_" #id,
+_Static_assert(0 NIC_IGC_ID_LIST(NIC_E1000_ONE) < SHZ_DRVCAT_MAX_ENTRY_IDS, "igb/igc ids must fit one catalogue entry");
+#define NIC_IWX_HWID(id) "PCI\\VEN_8086&DEV_" #id,
 
 /* One entry per in-kernel backend that really calls pci_claim(); `claim` strings are copied verbatim from those calls
  * (gfx_virtio.c, gfx_fb.c, gfx_gop.c, ahci_blk.c, nvme.c, sdhci.c, nic_core.c). Device classes without an entry
@@ -29,8 +32,14 @@ const shz_drvcat_entry_t shz_k64_catalog[] = {
       { "PCI\\VEN_10EC&DEV_8139", 0 }, { 0 }, 0 },
     { "net_e1000", "Shizuku Intel Gigabit Ethernet adapter", "net_e1000",
       { NIC_E1000_ID_LIST(NIC_E1000_HWID) 0 }, { 0 }, 0 },
+    { "net_igc", "Shizuku Intel 82575-I210 / I225-I226 network adapter", "net_igc",
+      { NIC_IGC_ID_LIST(NIC_IGC_HWID) 0 }, { 0 }, 0 },
     { "net_rtl8168", "Shizuku Realtek RTL8111/8168 network adapter", "net_rtl8168",
       { "PCI\\VEN_10EC&DEV_8168", "PCI\\VEN_10EC&DEV_8161", "PCI\\VEN_10EC&DEV_8136", 0 }, { 0 }, 0 },
+    { "net_rtl8125", "Shizuku Realtek RTL8125/8126 network adapter", "net_rtl8125",
+      { "PCI\\VEN_10EC&DEV_8125", "PCI\\VEN_10EC&DEV_8126", "PCI\\VEN_10EC&DEV_3000", 0 }, { 0 }, 0 },
+    { "net_iwx", "Shizuku Intel Wi-Fi 6/6E adapter (needs firmware on the system volume)", "iwx",
+      { NIC_IWX_ID_LIST(NIC_IWX_HWID) 0 }, { 0 }, 0 },
     { "net_virtio", "Shizuku virtio network adapter", "net_virtio",
       { "PCI\\VEN_1AF4&DEV_1041", "PCI\\VEN_1AF4&DEV_1000", 0 }, { 0 }, 0 },
 };
