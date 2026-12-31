@@ -525,6 +525,8 @@
     "NtShzPortReceive": 522,
     "ZwShzPortReceive": 523,
     "NtShzPortReply": 524,
-    "ZwShzPortReply": 525
+    "ZwShzPortReply": 525,
+    "NtShzCamera": 526,
+    "ZwShzCamera": 527
   }
 }

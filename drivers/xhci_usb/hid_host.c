@@ -117,6 +117,33 @@ static int iso_event(struct xhcih *h,uint32_t device,uint32_t dci,uint64_t point
     }
     return 0;
 }
+#define STREAM_STRIDE 4096u
+#define STREAM_BYTES (PAGE+XHCIH_STREAM_BUFFERS*STREAM_STRIDE)
+static void stream_done(struct xhcih_stream *s,uint32_t buffer,uint32_t length)
+{
+    const uint32_t at=(s->done_head+s->done_count)%XHCIH_STREAM_BUFFERS;
+    if(s->done_count>=XHCIH_STREAM_BUFFERS) return;
+    s->done[at].buffer=(uint8_t)buffer;s->done[at].length=(uint16_t)length;++s->done_count;
+}
+/* A completion on an isochronous IN ring; a transfer the controller skipped completes empty with the next one. */
+static int stream_event(struct xhcih *h,uint32_t device,uint32_t dci,uint64_t pointer,uint32_t code,uint32_t residue)
+{
+    uint32_t k;
+    for(k=0;k<XHCIH_FUNCTIONS;++k) {
+        struct xhcih_function *fn=&h->function[k];struct xhcih_stream *s=&fn->stream;uint32_t at,head,distance,length=0;
+        if(!fn->used || fn->device!=device || !s->open || s->dci!=dci) continue;
+        if(pointer<s->area.bus || pointer-s->area.bus>=(ISO_TRBS-1u)*16u || (pointer&15u)) return 1;
+        at=(uint32_t)((pointer-s->area.bus)/16u);
+        head=(s->index+(ISO_TRBS-1u)-s->outstanding)%(ISO_TRBS-1u);
+        distance=(at+(ISO_TRBS-1u)-head)%(ISO_TRBS-1u);
+        if(distance>=s->outstanding) return 1;
+        while(distance--) { stream_done(s,s->buffer_of[head],0);head=(head+1u)%(ISO_TRBS-1u);--s->outstanding; }
+        if((code==CC_SUCCESS || code==CC_SHORT) && residue<=s->max) length=s->max-residue;
+        stream_done(s,s->buffer_of[at],length);--s->outstanding;
+        return 1;
+    }
+    return 0;
+}
 static void transfer_event(struct xhcih *h,const uint32_t *w)
 {
     uint32_t slot=w[3]>>24,dci=(w[3]>>16)&31u,code=w[2]>>24,residue=w[2]&0xffffffu,i,index;
@@ -151,6 +178,7 @@ static void transfer_event(struct xhcih *h,const uint32_t *w)
         return;
     }
     if(iso_event(h,(uint32_t)h->slot_device[slot]-1u,dci,pointer)) return;
+    if(stream_event(h,(uint32_t)h->slot_device[slot]-1u,dci,pointer,code,residue)) return;
     pipe_event(h,(uint32_t)h->slot_device[slot]-1u,dci,code,residue,pointer);
 }
 
@@ -414,6 +442,7 @@ static void release_function(struct xhcih *h,struct xhcih_function *fn)
     if(fn->dma.cpu) h->x->ops.release(h->x->ops.context,&fn->dma);
     if(fn->bulk.cpu) h->x->ops.release(h->x->ops.context,&fn->bulk);
     if(fn->iso.area.cpu) h->x->ops.release(h->x->ops.context,&fn->iso.area);
+    if(fn->stream.area.cpu) h->x->ops.release(h->x->ops.context,&fn->stream.area);
     xhci_i_zero(fn,sizeof(*fn));
 }
 static void detach(struct xhcih *h,uint32_t index)
@@ -895,6 +924,107 @@ int xhcih_fn_iso_reset(struct xhcih_function *fn)
     if((r=command(h,CMD_SET_DEQUEUE,fn->iso.area.bus|1u,slot_ep(d,fn->iso.dci),0))!=0) return r;
     return XHCI_OK;
 }
+/* Queues the transfer that fills `buffer`. */
+static int stream_queue(struct xhcih *h,struct xhcih_function *fn,uint32_t buffer)
+{
+    struct xhcih_stream *s=&fn->stream;uint8_t *area=s->area.cpu,*t;size_t offset;
+    uint32_t packets=(s->max+s->packet-1u)/s->packet,tbc=0,tlbpc,control;
+    if(s->index>=ISO_TRBS-1u) {
+        offset=(ISO_TRBS-1u)*16u;
+        trb(area+offset,s->area.bus,0,((uint32_t)TRB_LINK<<10)|2u|s->cycle);
+        if(xhci_i_sync(h->x,&s->area,offset,16u,1)) return XHCI_IO;
+        s->index=0;s->cycle^=1u;
+    }
+    /* transfer burst count and last burst packet count (xHCI 4.11.2.3): bursts exist only at SuperSpeed */
+    if(!packets) packets=1;
+    if(s->superspeed) {
+        tbc=(packets+s->burst)/(s->burst+1u)-1u;
+        tlbpc=packets%(s->burst+1u);tlbpc=tlbpc?tlbpc-1u:s->burst;
+    } else tlbpc=packets-1u;
+    offset=(size_t)s->index*16u;t=area+offset;
+    /* Start Isoch ASAP, interrupt on completion and on short packet; the cycle bit is set last */
+    control=0x80000000u|((uint32_t)TRB_ISOCH<<10)|(1u<<5)|(1u<<2)|(tbc<<7)|(tlbpc<<16);
+    trb(t,s->area.bus+PAGE+(uint64_t)buffer*STREAM_STRIDE,s->max,control|(s->cycle^1u));
+    if(xhci_i_sync(h->x,&s->area,offset,16u,1)) return XHCI_IO;
+    xhci_i_put32(t+12,control|s->cycle);
+    if(xhci_i_sync(h->x,&s->area,offset+12u,4u,1)) return XHCI_IO;
+    s->buffer_of[s->index]=(uint8_t)buffer;++s->index;++s->outstanding;
+    return XHCI_OK;
+}
+int xhcih_fn_stream_open(struct xhcih_function *fn,uint8_t alternate,uint8_t endpoint,uint16_t max_packet,
+                         uint8_t burst,uint32_t payload,uint8_t b_interval)
+{
+    struct xhcih *h;struct xhcih_device *d;struct xhcih_stream *s;
+    uint32_t dci,k,i,entries,exponent,b=b_interval;uint8_t *ep;int r;
+    if(!usable(fn) || fn->stream.open || !(endpoint&0x80u) || !(endpoint&15u) || !max_packet || max_packet>1024u ||
+       !payload || payload>XHCIH_STREAM_PAYLOAD_MAX || burst>15u || payload>(uint32_t)max_packet*(burst+1u))
+        return XHCI_INVALID;
+    h=fn->h;d=&h->device[fn->device];s=&fn->stream;dci=(uint32_t)(endpoint&15u)*2u+1u;
+    for(i=0;i<d->interfaces;++i) if(d->iface[i].dci==dci) return XHCI_INVALID;
+    for(k=0;k<XHCIH_FUNCTIONS;++k) {
+        const struct xhcih_function *o=&h->function[k];
+        if(!o->used || o->device!=fn->device) continue;
+        if(o->stream.open && o->stream.dci==dci) return XHCI_INVALID;
+        for(i=0;i<o->pipes;++i) if(o->pipe[i].dci==dci) return XHCI_INVALID;
+    }
+    if(!s->area.cpu && !h->x->ops.allocate(h->x->ops.context,STREAM_BYTES,PAGE,
+                                           (h->x->hccparams1&1u)?UINT64_MAX:UINT32_MAX,&s->area))
+        return XHCI_NO_MEMORY;
+    xhci_i_zero(s->area.cpu,STREAM_BYTES);
+    if(xhci_i_sync(h->x,&s->area,0,STREAM_BYTES,1)) return XHCI_IO;
+    if((r=control(h,d,0x01,11,alternate,fn->number,0,0))!=0) return r;          /* SET_INTERFACE */
+    if((r=input_from_output(h,d,(1u<<dci)|1u))!=0) return r;
+    entries=xhci_i_get32(input(h,d,1))>>27;
+    if(dci>entries) entries=dci;
+    xhci_i_put32(input(h,d,1),(xhci_i_get32(input(h,d,1))&~(31u<<27))|(entries<<27));
+    if(!b) b=1;
+    if(b>16u) b=16u;
+    exponent=d->speed>=3u?b-1u:b+2u;
+    if(exponent>15u) exponent=15u;
+    ep=input(h,d,dci+1u);
+    xhci_i_put32(ep,exponent<<16);
+    xhci_i_put32(ep+4,((uint32_t)max_packet<<16)|((uint32_t)burst<<8)|(5u<<3));  /* isochronous IN, no retries */
+    xhci_i_put64(ep+8,s->area.bus|1u);
+    xhci_i_put32(ep+16,payload|(payload<<16));
+    if((r=input_command(h,d,CMD_CONFIGURE))!=0) return r;
+    s->dci=(uint8_t)dci;s->address=endpoint;s->packet=max_packet;s->burst=burst;s->max=payload;
+    s->superspeed=d->speed>=4u;s->index=0;s->cycle=1u;s->outstanding=0;s->done_head=s->done_count=0;s->open=1;
+    for(i=0;i<XHCIH_STREAM_BUFFERS;++i) if((r=stream_queue(h,fn,i))!=0) return r;
+    return doorbell(h,d->slot,dci);
+}
+void xhcih_fn_stream_close(struct xhcih_function *fn)
+{
+    struct xhcih *h;struct xhcih_device *d;struct xhcih_stream *s;
+    if(!fn || !fn->used || !fn->stream.open) return;
+    h=fn->h;d=&h->device[fn->device];s=&fn->stream;
+    s->open=0;
+    if(!usable(fn)) return;                  /* unplugged: the buffers go with the function */
+    (void)command(h,CMD_STOP_EP,0,slot_ep(d,s->dci),0);
+    (void)control(h,d,0x01,11,0,fn->number,0,0);
+    if(input_from_output(h,d,1u)) return;
+    xhci_i_put32(input(h,d,0),1u<<s->dci);   /* drop the endpoint */
+    if(input_command(h,d,CMD_CONFIGURE)) return;    /* the controller may still use the buffers: keep them */
+    h->x->ops.release(h->x->ops.context,&s->area);
+    xhci_i_zero(&s->area,sizeof(s->area));
+}
+/* Hands finished transfers to the class and queues their buffers again. */
+static void service_stream(struct xhcih *h,struct xhcih_function *fn)
+{
+    struct xhcih_stream *s=&fn->stream;uint32_t n,queued=0;
+    for(n=s->done_count;n && s->open && s->done_count && fn->cls;--n) {
+        const uint32_t buffer=s->done[s->done_head].buffer,length=s->done[s->done_head].length;
+        s->done_head=(uint8_t)((s->done_head+1u)%XHCIH_STREAM_BUFFERS);--s->done_count;
+        if(length) {
+            if(xhci_i_sync(h->x,&s->area,PAGE+(size_t)buffer*STREAM_STRIDE,length,0)) return;
+            if(fn->cls->data)
+                fn->cls->data(fn->cls->context,fn,s->address,
+                              (const uint8_t *)s->area.cpu+PAGE+(size_t)buffer*STREAM_STRIDE,length);
+        }
+        if(!s->open || stream_queue(h,fn,buffer)) break;
+        ++queued;
+    }
+    if(queued && usable(fn)) (void)doorbell(h,h->device[fn->device].slot,s->dci);
+}
 void xhcih_fn_set_user(struct xhcih_function *fn,void *user) { if(fn) fn->user=user; }
 void *xhcih_fn_user(const struct xhcih_function *fn) { return fn?fn->user:0; }
 
@@ -924,6 +1054,7 @@ static void service_functions(struct xhcih *h)
                 if(length && fn->cls->data) fn->cls->data(fn->cls->context,fn,p->address,h->packet,length);
             }
         }
+        if(fn->stream.open && usable(fn)) service_stream(h,fn);
         if(fn->cls && fn->cls->poll && usable(fn)) fn->cls->poll(fn->cls->context,fn);
     }
 }

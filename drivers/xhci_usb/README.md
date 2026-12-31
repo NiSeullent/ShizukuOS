@@ -303,3 +303,11 @@ A USB 3 hub is two hubs: the USB 2 one was already driven, the SuperSpeed one no
 behind it runs at its own speed. Test: `shizukudos/tests/run_k64_usb_hub.py` checks the SuperSpeed hub requests
 against an emulated hub (usb-redir) and a keyboard behind QEMU's USB 2 hub. QEMU cannot place a device behind the
 emulated hub, so enumeration through a SuperSpeed hub has not run anywhere yet.
+
+## Webcams (`usb_video.c`, `shizukudos/kernel64/camera.c`)
+
+USB Video Class cameras with YUY2 or Motion-JPEG modes on an isochronous endpoint. Programs use `NtShzCamera`
+(`shizukudos/abi/shz_camera.h`): list, open one mode, read the newest frame, close. `CAMERA.EXE` shows the picture and
+saves photos to `Pictures\Camera`. Microphones of webcams, H.264 modes, bulk-endpoint cameras and camera controls
+(brightness, focus) are not handled. Tests: `test.py` (descriptor and frame parser) and
+`shizukudos/tests/run_k64_usb_camera.py` (emulated camera in QEMU; no real webcam has been used).
