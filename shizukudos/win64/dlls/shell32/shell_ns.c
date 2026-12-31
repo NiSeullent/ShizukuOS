@@ -848,6 +848,12 @@ static HINSTANCE shell_run(const WCHAR *verb, const WCHAR *file, const WCHAR *pa
     if (!file || !*file) { SetLastError(ERROR_FILE_NOT_FOUND); return (HINSTANCE)SE_ERR_FNF; }
     attr = GetFileAttributesW(file);
     if (attr == INVALID_FILE_ATTRIBUTES) { SetLastError(ERROR_FILE_NOT_FOUND); return (HINSTANCE)SE_ERR_FNF; }
+    {
+        /* programs started for it get the full path: their working folder may differ from ours */
+        WCHAR full[MAX_PATH];
+        const DWORD got = GetFullPathNameW(file, MAX_PATH, full, 0);
+        if (got && got < MAX_PATH && !wieq(full, file)) return shell_run(verb, full, params, dir, show, process);
+    }
     edit = verb && wieq(verb, L"edit");
     if (attr & FILE_ATTRIBUTE_DIRECTORY) {
         if (!(verb_runs(verb) || (verb && wieq(verb, L"explore"))) ||
