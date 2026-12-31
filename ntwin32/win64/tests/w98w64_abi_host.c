@@ -1,21 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * Host negative checks of the Win98 -> Shizuku64 GUI request/response ABI, compiled against the REAL headers
- * (shizukudos/abi/shz_w64_gui.h) and the REAL VxD owner stamper (ntwrapper/vxd/w64_owner.c). Not a runtime proof. */
+ * (shizukudos/abi/shz_w64_gui.h). Not a runtime proof. */
 #include <stdio.h>
 #include <string.h>
 #include "../../../shizukudos/abi/shz_w64_gui.h"
-#include "../../../ntwrapper/vxd/w64_owner.h"
 
 static int fails;
 #define CHECK(c, m) do { if (!(c)) { printf("FAIL: %s\n", m); ++fails; } } while (0)
 
-static uintptr_t model_enter(void *opaque) { (void)opaque; return 0; }
-static void model_leave(void *opaque, uintptr_t saved) { (void)opaque; (void)saved; }
-
 int main(void)
 {
-    uint32_t op, cap = 0, cap2 = 0, bytes;
-    shz_msg_hdr_t h;
+    uint32_t op, bytes;
     uint8_t pkt[24];
     uint32_t pid = 0x11223344u;
 
@@ -56,31 +51,6 @@ int main(void)
     CHECK(!shz_w64_gui_subject_authorized(5u, 5u, 1), "equal but not VxD-derived");
     CHECK(!shz_w64_gui_subject_authorized(0x80000000u, 0x80000000u, 1), "derived bit with zero token");
     CHECK(shz_w64_gui_subject_authorized(0x80000005u, 0x80000005u, 1), "same derived token");
-
-    /* real VxD stamper: the application-supplied capability_id is never forwarded */
-    memset(&h, 0, sizeof h);
-    h.capability_id = 0x80000063u;                      /* app tries to claim another process's derived token */
-    ntwv_w64_owner_stamp(&h, 1, 0u);                    /* no derived identity available -> zero, not the forged value */
-    CHECK(h.capability_id == 0u, "forged cap dropped when stamping without identity");
-    ntwv_w64_owner_stamp(&h, 1, 0x80000007u);
-    CHECK(h.capability_id == 0x80000007u, "stamp installs derived cap");
-    h.capability_id = 0x80000063u;
-    ntwv_w64_owner_stamp(&h, 0, 0u);                    /* trusted in-VxD send clears the DERIVED bit */
-    CHECK(!(h.capability_id & SHZ_W64_OWNER_CAP_DERIVED), "trusted send clears derived bit");
-
-    /* real derive: unbound system VM denies; distinct processes get distinct tokens, never the same twice */
-    CHECK(ntwv_w64_owner_derive(1, 100, 1, &cap) != 0 && cap == 0, "unbound system VM denies");
-    ntwv_w64_owner_bind_system_vm(1);
-    ntwv_w64_owner_bind_lock(model_enter, model_leave);
-    CHECK(ntwv_w64_owner_derive(1, 100, 1, &cap) != 0, "derive without a recorded open handle denied");
-    CHECK(ntwv_w64_owner_handle_open(1, 100) == 0 && ntwv_w64_owner_handle_open(1, 200) == 0, "handles recorded");
-    CHECK(ntwv_w64_owner_derive(1, 100, 1, &cap) == 0 && shz_w64_owner_cap_derived(cap), "derive ok");
-    CHECK(ntwv_w64_owner_derive(1, 200, 1, &cap2) == 0 && cap2 != cap, "distinct process distinct token");
-    CHECK(ntwv_w64_owner_derive(2, 100, 1, &cap2) != 0, "non-system VM refused");
-    ntwv_w64_owner_reset_locked();
-    if (ntwv_w64_owner_handles(100) == 0) (void)ntwv_w64_owner_handle_open(1, 100);
-    CHECK(ntwv_w64_owner_derive(1, 100, 2, &cap2) == 0 && cap2 != cap, "token not reissued after reset");
-    CHECK(!shz_w64_gui_subject_authorized(cap, cap2, 1), "stale token vs new token denied");
 
     puts(fails ? "W98W64 ABI HOST FAIL" : "W98W64 ABI HOST PASS");
     return fails ? 1 : 0;

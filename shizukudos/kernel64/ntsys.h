@@ -111,6 +111,10 @@
 #define SYSCALL_LIST_AUDIO(X) \
     X(NtShzSound, 0xda)
 
+/* Bluetooth 0x110 (kernel64/bthci.c, ABI abi/shz_bt.h): accepted only from the BTHSVC.EXE the kernel started */
+#define SYSCALL_LIST_BT(X) \
+    X(NtShzBluetooth, 0x110)
+
 /* Installer 0xb0-0xbf (kernel64/setup_sys.c): block-device enumeration and raw sector I/O for SHZSETUP.EXE until the
  * storage track's raw-sector syscalls (0xf0-0xff) are merged, plus the post-setup power request. See setup_abi.h. */
 #define SYSCALL_LIST_SETUP(X) \
@@ -160,6 +164,7 @@ enum {
     SYSCALL_LIST_NTDRV(X)
     SYSCALL_LIST_IPC_MISC(X)
     SYSCALL_LIST_IPC(X)
+    SYSCALL_LIST_BT(X)
 #undef X
     SYS_MAX = 0x150                 /* every number below goes to sys_extended(); sysext.c rejects unrouted ranges */
 };

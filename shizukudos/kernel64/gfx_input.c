@@ -120,7 +120,8 @@ static uint32_t g_info;
 
 /* ---------------------------------------------------------------- pointer image cache */
 #define GIN_CURSORS 16
-typedef struct { int used; uint32_t pid; uint64_t cookie; int w, h, hx, hy; uint32_t ver; uint32_t px[32 * 32]; } gcur_t;
+#define GIN_CURSOR_MAX SHZ_CURSOR_PIXELS                    /* a 32x32 system cursor at 200 percent */
+typedef struct { int used; uint32_t pid; uint64_t cookie; int w, h, hx, hy; uint32_t ver; uint32_t px[GIN_CURSOR_MAX * GIN_CURSOR_MAX]; } gcur_t;
 static gcur_t *g_curs;                                      /* [GIN_CURSORS] (gin_tables_init); slot 0: the built-in arrow (cookie 1) */
 static int sh_idx = -1, sh_vis;
 static uint32_t sh_ver;
@@ -208,21 +209,44 @@ static void gin_main(void *arg)
     }
 }
 
-static void arrow_init(void)
+/* The built-in arrow in the theme's style and size; user32 does the same to its system cursors. */
+static void arrow_draw(uint32_t style, uint32_t size, uint32_t accent)
 {
     gcur_t *c = &g_curs[0];
     int x, y;
+    c->w = (int)(SHZ_ARROW_W * size / 100u);
+    c->h = (int)(SHZ_ARROW_H * size / 100u);
+    for (y = 0; y < c->h; ++y)
+        for (x = 0; x < c->w; ++x) {
+            const char ch = shz_arrow_art[y * 100 / (int)size][x * 100 / (int)size];
+            const uint32_t edge = style == SHZ_CURSOR_LIGHT ? 0xff000000u : 0xffffffffu;
+            const uint32_t body = style == SHZ_CURSOR_LIGHT ? 0xffffffffu : style == SHZ_CURSOR_DARK ? 0xff000000u
+                                  : 0xff000000u | accent;
+            c->px[y * c->w + x] = ch == 'X' ? edge : ch == '.' ? body : 0;
+        }
+    ++c->ver;
+}
+
+static void arrow_init(void)
+{
+    gcur_t *c = &g_curs[0];
     memset(c, 0, sizeof *c);
     c->used = 1;
     c->cookie = 1;
-    c->w = SHZ_ARROW_W;
-    c->h = SHZ_ARROW_H;
-    for (y = 0; y < SHZ_ARROW_H; ++y)
-        for (x = 0; x < SHZ_ARROW_W; ++x) {
-            const char ch = shz_arrow_art[y][x];
-            c->px[y * c->w + x] = ch == 'X' ? 0xff000000u : ch == '.' ? 0xffffffffu : 0;
-        }
+    arrow_draw(SHZ_CURSOR_LIGHT, 100, 0);
 }
+
+static void pointer_update(void);
+
+/* gfx_lock: the theme changed. */
+void gin_theme_pointer(uint32_t style, uint32_t size, uint32_t accent)
+{
+    if (!g_curs || !g_curs[0].used) return;                 /* no input device yet: arrow_init draws the default */
+    arrow_draw(style, size, accent);
+    pointer_update();
+}
+#else
+void gin_theme_pointer(uint32_t style, uint32_t size, uint32_t accent) { (void)style; (void)size; (void)accent; }
 #endif
 
 #ifdef SHZ_STANDALONE
@@ -361,7 +385,7 @@ static void state_key(uint8_t *st, uint8_t vk, int down)
 void gin_queue_init(gqueue_t *q)
 {
     unsigned i;
-    int allowed=!g_fg_q || gfx_auth_queue(q->proc,g_fg_q);
+    int allowed=!gfx_lock_hides(q->pid) && (!g_fg_q || gfx_auth_queue(q->proc,g_fg_q));
     for (i = 0; i < 256; ++i) q->keys[i] = allowed?g_async[i]:0;
     q->cursor = 0;
 }
@@ -411,6 +435,7 @@ static int hotkey_fire(uint8_t vk, int repeat)
 {
     unsigned i;
     const uint32_t mods = current_mods();
+    if (g_lock_on) return 0;                        /* the lock screen gets every key */
     for (i = 0; i < GIN_HOTKEYS; ++i) {
         ghotkey_t *h = &g_hot[i];
         gqueue_t *q = 0;
@@ -467,7 +492,7 @@ static void raw_post(uint32_t dev, shz_rawrec_t *rec)
         const int fg = g_fg_q && g_fg_q->pid == r->pid;
         gwin_t *w;
         uint32_t id, slot;
-        if (!r->used || r->dev != dev) continue;
+        if (!r->used || r->dev != dev || gfx_lock_hides(r->pid)) continue;
         if (!fg && !(r->flags & (RIDEV_INPUTSINK_ | RIDEV_EXINPUTSINK_))) continue;
         w = r->target ? wm_lookup(r->target) : 0;
         if (r->target && !w) { r->used = 0; continue; }             /* the target window is gone */
@@ -511,7 +536,7 @@ static void post_key(uint32_t msg, uint64_t wparam, uint32_t lparam, uint32_t ex
         msg = (msg == WM_KEYUP || msg == WM_SYSKEYUP) ? WM_SYSKEYUP : WM_SYSKEYDOWN;
         lparam &= ~(1u << 29);
     }
-    if (!w || !w->q) return;
+    if (!w || !w->q || gfx_lock_hides(w->pid)) return;
     memset(&m, 0, sizeof m);
     m.hwnd = w->handle;
     m.message = msg;
@@ -842,7 +867,7 @@ static void pointer_update(void)
     if (ptr_live && g_fb.ready) fx_pointer(g_ptr_x, g_ptr_y);       /* caption buttons light up under the pointer */
 }
 
-static uint32_t g_under_pointer[32 * 32];                   /* the composed pixels the sprite was last drawn over */
+static uint32_t g_under_pointer[GIN_CURSOR_MAX * GIN_CURSOR_MAX];                   /* the composed pixels the sprite was last drawn over */
 
 void gin_pointer_erase(uint32_t *row, int y, int left, int right)
 {
@@ -851,7 +876,7 @@ void gin_pointer_erase(uint32_t *row, int y, int left, int right)
     from = left > sh_rect.left ? left : sh_rect.left;
     to = right < sh_rect.right ? right : sh_rect.right;
     for (x = from; x < to; ++x)
-        row[x - left] = g_under_pointer[(y - sh_rect.top) * g_curs[sh_idx].w + (x - sh_rect.left)];
+        row[x - left] = g_under_pointer[(y - sh_rect.top) * GIN_CURSOR_MAX + (x - sh_rect.left)];
 }
 
 void gin_draw_pointer(const shz_rect_t *clip)
@@ -866,7 +891,7 @@ void gin_draw_pointer(const shz_rect_t *clip)
         const uint32_t *s = c->px + (y - sh_rect.top) * c->w + (o.left - sh_rect.left);
         for (x = o.left; x < o.right; ++x, ++d, ++s) {
             const uint32_t a = *s >> 24;
-            g_under_pointer[s - c->px] = *d;
+            g_under_pointer[(y - sh_rect.top) * GIN_CURSOR_MAX + (x - sh_rect.left)] = *d;
             if (a == 255) *d = *s & 0x00ffffffu;
             else if (a) {
                 const uint32_t p = *d;
@@ -1024,7 +1049,7 @@ int32_t gfx_syscall_input(process_t *cur, uint64_t arg)
     int32_t st = STATUS_SUCCESS;
     static uint8_t tmp[256];
     static shz_inrec_t recs[64];
-    static uint32_t pix[32 * 32];
+    static uint32_t pix[GIN_CURSOR_MAX * GIN_CURSOR_MAX];
     if (copy_from_user(cur, &in, arg, sizeof in)) return STATUS_ACCESS_VIOLATION;
     if (in.op == SHZ_IN_SENDINPUT && (in.a < 0 || in.a > 64)) return STATUS_INVALID_PARAMETER;
     mutex_lock(&gfx_lock);
@@ -1053,6 +1078,7 @@ int32_t gfx_syscall_input(process_t *cur, uint64_t arg)
         break;
     case SHZ_IN_GETASYNCKEYSTATE: {
         const unsigned vk = (unsigned)(in.a & 0xff);
+        if (gfx_lock_hides((uint32_t)cur->pid)) { in.out0 = 0; break; }   /* no reading the password as it is typed */
         in.out0 = (is_down((int)vk) ? 0x8000u : 0) | (g_pressed[vk] ? 1u : 0);
         g_pressed[vk] = 0;
         break;
@@ -1061,6 +1087,7 @@ int32_t gfx_syscall_input(process_t *cur, uint64_t arg)
     case SHZ_IN_SETCURSORPOS: move_pointer_to((int32_t)in.a, (int32_t)in.b, 0); break;
     case SHZ_IN_SENDINPUT: {
         int i;
+        if (gfx_lock_hides((uint32_t)cur->pid)) { st = STATUS_ACCESS_DENIED; break; }
         if (in.a && copy_from_user(cur, recs, in.buf, (uint64_t)in.a * sizeof recs[0])) { st = STATUS_ACCESS_VIOLATION; break; }
         for (i = 0; i < in.a; ++i) inject(&recs[i]);
         in.out0 = (uint64_t)in.a;
@@ -1113,7 +1140,7 @@ int32_t gfx_syscall_input(process_t *cur, uint64_t arg)
         const int w = (int)(in.b & 0xffff), h = (int)((in.b >> 16) & 0xffff);
         int slot = -1;
         if (in.a) {
-            if (w <= 0 || h <= 0 || w > 32 || h > 32 || !in.buf) { st = STATUS_INVALID_PARAMETER; break; }
+            if (w <= 0 || h <= 0 || w > GIN_CURSOR_MAX || h > GIN_CURSOR_MAX || !in.buf) { st = STATUS_INVALID_PARAMETER; break; }
             if (copy_from_user(cur, pix, in.buf, (uint64_t)w * (uint64_t)h * 4)) { st = STATUS_ACCESS_VIOLATION; break; }
             slot = cursor_slot((uint32_t)cur->pid, (uint64_t)in.a);
             if (slot < 0) { st = STATUS_NO_MEMORY; break; }
@@ -1220,6 +1247,18 @@ void gin_queue_gone(gqueue_t *q)
     for (i = 0; i < GIN_HOTKEYS; ++i)
         if (g_hot[i].used && g_hot[i].thread_id == q->thread_id) g_hot[i].used = 0;
     for(i=0;i<GIN_RAWRING;i++)if(g_raw_owner[i]==q){g_raw_ids[i]=0;g_raw_owner[i]=0;g_raw_thread[i]=0;}
+}
+
+/* Locking or unlocking: nothing keeps the mouse, and the keyboard state other programs read is cleared. */
+void gin_lockscreen_changed(void)
+{
+    unsigned i;
+    for (i = 0; i < GFX_MAX_QUEUES; ++i)
+        if (g_queues[i].used) {
+            g_queues[i].capture = 0;
+            memset(g_queues[i].keys, 0, sizeof g_queues[i].keys);
+        }
+    memset(g_pressed, 0, sizeof g_pressed);
 }
 
 void gin_auth_transition(void)

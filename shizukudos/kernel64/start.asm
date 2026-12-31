@@ -8,11 +8,20 @@ default rel
 section .text.entry
 global _start
 extern kmain
+extern k64_kaslr_early
 _start:
     cli
     cld
     lea rsp, [rel kstack_top]
     xor ebp, ebp
+    mov r12, rdi                        ; bootinfo
+    call k64_kaslr_early                ; kaslr.c: how far the image now runs from its link address
+    add rsp, rax
+    lea rdx, [rel .moved]
+    add rdx, rax
+    jmp rdx
+.moved:
+    mov rdi, r12
     call kmain
 .halt:
     cli

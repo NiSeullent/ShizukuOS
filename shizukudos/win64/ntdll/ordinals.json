@@ -526,9 +526,11 @@
     "ZwShzPortReceive": 523,
     "NtShzPortReply": 524,
     "ZwShzPortReply": 525,
-    "NtShzWlan": 526,
-    "ZwShzWlan": 527,
-    "NtSetSystemTime": 528,
-    "ZwSetSystemTime": 529
+    "NtShzBluetooth": 526,
+    "ZwShzBluetooth": 527,
+    "NtShzWlan": 528,
+    "ZwShzWlan": 529,
+    "NtSetSystemTime": 530,
+    "ZwSetSystemTime": 531
   }
 }
