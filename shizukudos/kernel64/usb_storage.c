@@ -327,7 +327,7 @@ static void detach(void *context, struct xhcih_function *fn)
     withdraw(u, U_GONE);            /* usbdisk makes the unit free again */
 }
 
-const struct xhcih_class k64_ums_class = { "usb-storage", claim, attach, 0, detach, 0, 0 };
+const struct xhcih_class k64_ums_class = { "usb-storage", claim, attach, 0, detach, 0, 0, 0 };
 #else
 typedef int k64_usb_storage_is_standalone_only;
 #endif

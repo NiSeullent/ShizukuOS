@@ -496,7 +496,7 @@ static void paint(void)
     int tx = GUTTER + PAD - left_px, clip_r = cv.w - 10;
     WCHAR t[96];
     const WCHAR *name = path, *p;
-    ak_clear(&cv, ak_dark ? SHZ_DARK_WINDOW : 0xFFFFFF);
+    ak_clear(&cv, AK_PAL->window);
     for (l = top_line, y = TOP + PAD / 2; l < nlines && l < top_line + rows; ++l, y += LINE_H) {
         int s = lines[l], e = line_end(l);
         if (l == cl && lo == hi) ak_rect(&cv, GUTTER, y, cv.w - GUTTER, LINE_H, 0, ak_dark ? 0x2A2A30u : 0xF4F6FBu);
@@ -504,7 +504,7 @@ static void paint(void)
             int a = lo > s ? lo : s, b = hi < e ? hi : e;
             int x0 = tx + width_px(s, a), x1 = tx + width_px(s, b) + (hi > e ? 7 : 0);
             if (x0 < GUTTER) x0 = GUTTER;
-            if (x1 > x0) ak_rect(&cv, x0, y, x1 - x0, LINE_H, 0, ak_dark ? 0x1F4A86u : 0xBFD9FFu);
+            if (x1 > x0) ak_rect(&cv, x0, y, x1 - x0, LINE_H, 0, AK_HOVER);
         }
         akt_draw(cv.px, cv.w, cv.h, tx * 64, y + LINE_H / 2 + 5, text + s, e - s, AK_REGULAR, FONT_PX, AK_TEXT, GUTTER, TOP,
                  clip_r, cv.h - STATUS);
@@ -536,7 +536,7 @@ static void paint(void)
     ak_text(&cv, 272, 27, cv.w - 288, 16, readonly ? L"읽기 전용" : dirty ? L"저장되지 않음" : path[0] ? path : L"새 문서", 11,
             AK_REGULAR, dirty ? AK_WARN : AK_MUTED, DT_RIGHT | DT_PATH_ELLIPSIS);
 
-    ak_rect(&cv, 0, cv.h - STATUS, cv.w, STATUS, 0, ak_dark ? SHZ_DARK_SURFACE : 0xF4F5F9u);
+    ak_rect(&cv, 0, cv.h - STATUS, cv.w, STATUS, 0, AK_PAL->surface);
     ak_rect(&cv, 0, cv.h - STATUS, cv.w, 1, 0, AK_LINE);
     t[0] = 0;
     ak_cat_u(t, 96, (unsigned)cl + 1, 1);

@@ -7,39 +7,44 @@
 #include <windows.h>
 #include <plutovg.h>
 #include <stdint.h>
-#include "shzdesign.h"
+#include "shztheme.h"
 #include "appkit_text.h"
 #include "appkit_symbols.h"
 
-/* The palette follows the desktop's appearance. ak_dark is refreshed on every paint (ak_canvas_size) from
- * ShizukuOS user32; on another Windows the export is absent and the light palette stays. Values: shzdesign.h. */
+/* The palette follows the desktop's theme and appearance (shztheme.h). Both are read on every paint (ak_canvas_size)
+ * from ShizukuOS user32; on another Windows the exports are absent and the built-in light palette stays. The AK_* colours
+ * change at run time, so they must not be used in static initialisers. */
 static int ak_dark;
+static shz_theme_t ak_theme = SHZ_THEME_INIT;
 static inline void ak_look(void)
 {
     typedef DWORD (WINAPI *get_look)(void);
+    typedef BOOL (WINAPI *get_theme)(shz_theme_t *);
     HMODULE u = GetModuleHandleW(L"user32.dll");
     get_look get = u ? (get_look)(void *)GetProcAddress(u, "ShzGetDesktopAppearance") : NULL;
+    get_theme theme = u ? (get_theme)(void *)GetProcAddress(u, "ShzGetDesktopTheme") : NULL;
     ak_dark = get && (get() & SHZ_LOOK_DARK);
+    if (theme) theme(&ak_theme);
 }
 
-#define AK_PICK_TOKEN(n) (ak_dark ? SHZ_DARK_##n : SHZ_##n)
-#define AK_BG        (ak_dark ? SHZ_DARK_WINDOW : SHZ_SURFACE)    /* window background */
-#define AK_SURFACE   AK_PICK_TOKEN(CARD)                          /* cards, lists, fields */
-#define AK_SIDEBAR   AK_PICK_TOKEN(SIDEBAR)
-#define AK_CONTROL   AK_PICK_TOKEN(CONTROL)
-#define AK_TEXT      AK_PICK_TOKEN(TEXT)
-#define AK_MUTED     AK_PICK_TOKEN(TEXT_DIM)
-#define AK_FAINT     AK_PICK_TOKEN(TEXT_OFF)
-#define AK_LINE      AK_PICK_TOKEN(LINE)
-#define AK_BORDER    AK_PICK_TOKEN(BORDER)
-#define AK_ACCENT    AK_PICK_TOKEN(ACCENT)
-#define AK_ACCENT_D  (ak_dark ? SHZ_DARK_ACCENT_HOVER : SHZ_ACCENT_DOWN)   /* accent-coloured text */
-#define AK_HOVER     AK_PICK_TOKEN(SELECT)                        /* soft selection of rows and cells */
-#define AK_HOVERBG   AK_PICK_TOKEN(CONTROL_HOVER)
-#define AK_DANGER    AK_PICK_TOKEN(DANGER)
-#define AK_OK        AK_PICK_TOKEN(SUCCESS)
-#define AK_WARN      AK_PICK_TOKEN(WARNING)
-#define AK_ON_ACCENT 0xFFFFFFu                /* ink on accent and danger faces */
+#define AK_PAL       (ak_dark ? &ak_theme.dark : &ak_theme.light)
+#define AK_BG        (ak_dark ? ak_theme.dark.window : ak_theme.light.surface)     /* window background */
+#define AK_SURFACE   (AK_PAL->card)                                /* cards, lists, fields */
+#define AK_SIDEBAR   (AK_PAL->sidebar)
+#define AK_CONTROL   (AK_PAL->control)
+#define AK_TEXT      (AK_PAL->text)
+#define AK_MUTED     (AK_PAL->text_dim)
+#define AK_FAINT     (AK_PAL->text_off)
+#define AK_LINE      (AK_PAL->line)
+#define AK_BORDER    (AK_PAL->border)
+#define AK_ACCENT    (AK_PAL->accent)
+#define AK_ACCENT_D  (ak_dark ? ak_theme.dark.accent_hover : ak_theme.light.accent_down)   /* accent-coloured text */
+#define AK_HOVER     (AK_PAL->select)                              /* soft selection of rows and cells */
+#define AK_HOVERBG   (AK_PAL->control_hover)
+#define AK_DANGER    (AK_PAL->danger)
+#define AK_OK        (AK_PAL->success)
+#define AK_WARN      (AK_PAL->warning)
+#define AK_ON_ACCENT (AK_PAL->on_accent)                           /* ink on accent and danger faces */
 
 /* ---------------------------------------------------------------- text */
 
@@ -313,8 +318,8 @@ static inline void ak_card(ak_canvas *c, int x, int y, int w, int h, int radius)
 /* The bar at the top of a window, with its hairline. */
 static inline void ak_toolbar(ak_canvas *c, int h)
 {
-    ak_gradient(c, 0, 0, c->w, h, 0, ak_dark ? 0x313136u : 0xFCFCFEu, ak_dark ? SHZ_DARK_SURFACE : 0xF1F2F6u);
-    ak_rect(c, 0, h - 1, c->w, 1, 0, ak_dark ? 0x141416u : 0xD9DBE3u);
+    ak_gradient(c, 0, 0, c->w, h, 0, ak_dark ? AK_PAL->control : AK_PAL->window, AK_PAL->surface);
+    ak_rect(c, 0, h - 1, c->w, 1, 0, ak_dark ? 0x141416u : AK_PAL->border);
 }
 
 /* A thin overlay scroll thumb at x, for total rows of which visible are shown from top. */
@@ -474,21 +479,21 @@ static inline uint32_t ak_face(ak_canvas *c, ak_buttons *bs, int x, int y, int w
     switch (style) {
     case AK_PRIMARY:
     case AK_DESTRUCTIVE: {
-        uint32_t top = style == AK_PRIMARY ? (ak_dark ? 0x52A2FFu : 0x3389FAu) : 0xF26468u;
+        uint32_t top = style == AK_PRIMARY ? AK_PAL->accent_hover : 0xF26468u;
         uint32_t bot = style == AK_PRIMARY ? AK_ACCENT : AK_DANGER;
-        if (down) top = bot = style == AK_PRIMARY ? SHZ_ACCENT_DOWN : 0xC9363Bu;
-        else if (hot) bot = style == AK_PRIMARY ? (ak_dark ? SHZ_DARK_ACCENT_HOVER : SHZ_ACCENT_HOVER) : 0xEE575Bu;
+        if (down) top = bot = style == AK_PRIMARY ? AK_PAL->accent_down : 0xC9363Bu;
+        else if (hot) bot = style == AK_PRIMARY ? AK_PAL->accent_hover : 0xEE575Bu;
         ak_shadow(c, x, y, w, h, radius, 6, 2, 56);
         ak_gradient(c, x, y, w, h, radius, top, bot);
         ink = AK_ON_ACCENT;
         break;
     }
     case AK_FLAT:
-        if (down || hot) ak_rect(c, x, y, w, h, radius, down ? AK_PICK_TOKEN(CONTROL_DOWN) : (ak_dark ? 0x3A3A40u : 0xE6E8EFu));
+        if (down || hot) ak_rect(c, x, y, w, h, radius, down ? AK_PAL->control_down : AK_PAL->control_hover);
         break;
     case AK_SELECTED:
         ak_shadow(c, x, y, w, h, radius, 5, 2, ak_dark ? 90 : 44);
-        ak_rect(c, x, y, w, h, radius, ak_dark ? 0x55555Cu : 0xFFFFFFu);
+        ak_rect(c, x, y, w, h, radius, ak_dark ? AK_PAL->control_down : AK_PAL->control);
         break;
     case AK_NAV_SELECTED:
         ak_rect(c, x, y, w, h, radius, AK_HOVER);
@@ -496,7 +501,7 @@ static inline uint32_t ak_face(ak_canvas *c, ak_buttons *bs, int x, int y, int w
         break;
     default:
         ak_shadow(c, x, y, w, h, radius, 4, 1, ak_dark ? 80 : 36);
-        ak_rect(c, x, y, w, h, radius, down ? AK_PICK_TOKEN(CONTROL_DOWN) : hot ? AK_HOVERBG : AK_CONTROL);
+        ak_rect(c, x, y, w, h, radius, down ? AK_PAL->control_down : hot ? AK_HOVERBG : AK_CONTROL);
         ak_color(c, ak_dark ? 0xFFFFFF : 0x0A1030, ak_dark ? 0.10f : 0.11f);
         plutovg_canvas_set_line_width(c->vg, 1.0f);
         plutovg_canvas_round_rect(c->vg, x + 0.5f, y + 0.5f, w - 1.0f, h - 1.0f, (float)radius, (float)radius);
@@ -542,7 +547,7 @@ static inline void ak_segmented(ak_canvas *c, ak_buttons *bs, int x, int y, int 
                                 const WCHAR *const *labels, int chosen_id)
 {
     int i, seg = (w - 6) / (n > 0 ? n : 1);
-    ak_rect(c, x, y, seg * n + 6, h, h / 2, ak_dark ? 0x3A3A40u : 0xE4E6EDu);
+    ak_rect(c, x, y, seg * n + 6, h, h / 2, ak_dark ? AK_PAL->control : AK_PAL->control_down);
     for (i = 0; i < n; ++i) {
         uint32_t ink;
         if (bs->n >= AK_MAX_BUTTONS) return;

@@ -12,6 +12,8 @@
 #ifndef SHZ_GFX_ABI_H
 #define SHZ_GFX_ABI_H
 #include <stdint.h>
+#include "shztheme.h"
+#define SHZ_CURSOR_PIXELS 64            /* the largest cursor the window manager shows, pixels a side */
 
 /* ---- display ---- */
 typedef struct {
@@ -64,7 +66,8 @@ typedef struct {
 #define SHZ_WS_SYSMENU 0x00080000u
 #define SHZ_WS_MINIMIZEBOX 0x00020000u
 #define SHZ_WS_MAXIMIZEBOX 0x00010000u
-/* caption buttons: 12 px dots, centres 20 px apart, the first 14 px right of the frame */
+/* caption buttons: by default 12 px dots, centres 20 px apart, the first 14 px right of the frame. A theme (shztheme.h)
+ * can put them on the right and make them wider (shz_capbtn_geom). */
 #define SHZ_CAPBTN_D 12
 #define SHZ_CAPBTN_FIRST 14
 #define SHZ_CAPBTN_STEP 20
@@ -98,15 +101,38 @@ static inline int shz_capbtn_enabled(uint32_t style, uint32_t exstyle, int n)
     if (n == SHZ_CAPBTN_MINIMIZE) return (style & SHZ_WS_MINIMIZEBOX) != 0;
     return n == SHZ_CAPBTN_ZOOM && (style & SHZ_WS_MAXIMIZEBOX) != 0;
 }
-/* Which enabled button is at (x, y), measured from the window's top left corner; 0 = none. */
-static inline int shz_capbtn_at(uint32_t style, uint32_t exstyle, int32_t x, int32_t y)
+/* Sizes of one button style: drawn diameter (width of a flat button), centre distance, first centre from the edge. */
+typedef struct { int32_t d, step, first; } shz_capgeom_t;
+
+static inline shz_capgeom_t shz_capbtn_geom(uint32_t button_style)
 {
+    const shz_capgeom_t dots = { SHZ_CAPBTN_D, SHZ_CAPBTN_STEP, SHZ_CAPBTN_FIRST };
+    const shz_capgeom_t flat = { 34, 36, 20 }, round = { 20, 28, 18 };
+    return button_style == SHZ_BTN_FLAT ? flat : button_style == SHZ_BTN_ROUND ? round : dots;
+}
+
+/* Centre of button n, from the window's left edge. On the left the order is close, minimize, zoom; on the right it is
+ * minimize, zoom, close. */
+static inline int32_t shz_capbtn_cx(int n, uint32_t style, uint32_t exstyle, int32_t win_w, uint32_t side,
+                                    uint32_t button_style)
+{
+    const shz_capgeom_t g = shz_capbtn_geom(button_style);
+    const int32_t f = shz_frame_w(style, exstyle);
+    const int slot = n == SHZ_CAPBTN_CLOSE ? 0 : n == SHZ_CAPBTN_ZOOM ? 1 : 2;
+    return side == SHZ_BTN_RIGHT ? win_w - f - g.first - slot * g.step : f + g.first + (n - 1) * g.step;
+}
+
+/* Which enabled button is at (x, y), measured from the window's top left corner; 0 = none. */
+static inline int shz_capbtn_at(uint32_t style, uint32_t exstyle, int32_t x, int32_t y, int32_t win_w, uint32_t side,
+                                uint32_t button_style)
+{
+    const shz_capgeom_t g = shz_capbtn_geom(button_style);
     const int32_t f = shz_frame_w(style, exstyle), cy = f + SHZ_CAPTION_H / 2;
+    const int32_t half = g.step < SHZ_CAPTION_H ? g.step / 2 : SHZ_CAPTION_H / 2;
     int n;
     for (n = SHZ_CAPBTN_CLOSE; n <= SHZ_CAPBTN_ZOOM; ++n) {
-        const int32_t cx = f + SHZ_CAPBTN_FIRST + (n - 1) * SHZ_CAPBTN_STEP;
-        if (x >= cx - SHZ_CAPBTN_STEP / 2 && x < cx + SHZ_CAPBTN_STEP / 2 && y >= cy - SHZ_CAPBTN_STEP / 2 &&
-            y < cy + SHZ_CAPBTN_STEP / 2)
+        const int32_t cx = shz_capbtn_cx(n, style, exstyle, win_w, side, button_style);
+        if (x >= cx - g.step / 2 && x < cx + g.step / 2 && y >= cy - half && y < cy + half)
             return shz_capbtn_enabled(style, exstyle, n) ? n : 0;
     }
     return 0;
@@ -360,7 +386,7 @@ enum {
     SHZ_IN_INFO,                        /* out0 = SHZ_INFO_* flags, out1 = last input time (ms, GetTickCount clock) */
     SHZ_IN_TRACKMOUSE,                  /* a = hwnd, b = TME_* flags, c = hover ms; TME_QUERY returns them in out0/out1 */
     SHZ_IN_SETCURSOR,                   /* a = cookie (0: no cursor), b = w | h << 16, c = hot x | hot y << 16, buf = w*h ARGB
-                                           (w, h <= 32), d = 1 if the thread's ShowCursor count is below zero */
+                                           (w, h <= SHZ_CURSOR_PIXELS), d = 1 if the thread's ShowCursor count is below zero */
     SHZ_IN_CURSORINFO,                  /* out0 = cookie of the cursor now shown (0 = none), out1 = 1 if showing */
     SHZ_IN_HOTKEY,                      /* a = hwnd, b = id, c = MOD_* | vk << 16, d = 1 register / 0 unregister */
     SHZ_IN_RAWREGISTER,                 /* a = SHZ_RAW_KEYBOARD|MOUSE, b = RIDEV_* flags (RIDEV_REMOVE unregisters), c = target hwnd */
@@ -453,6 +479,10 @@ enum {
     SHZ_WOP_CAPTURE,                    /* the composed screen: x, y, w, h (screen) into bits (0x00RRGGBB rows of stride);
                                            no window. -> alpha = a number that changes with the screen. Used by gdi32 for
                                            reads of the screen DC (kernel64/gfx_capture.c) */
+    SHZ_WOP_SET_THEME,                  /* count = sizeof(shz_theme_t) (shztheme.h) at bits; no window. Only the shell's
+                                           process, once a shell window exists. Repaints and recomposes the whole desktop */
+    SHZ_WOP_GET_THEME,                  /* count = capacity in bytes -> the theme at bits, count = its size, flags = 1 if the
+                                           shell set one (0: the built-in default); no window */
 };
 #define SHZ_WDA_SECURE 0x5345u          /* SetWindowDisplayAffinity: while such a window covers the screen (a lock screen),
                                            nothing can be captured */

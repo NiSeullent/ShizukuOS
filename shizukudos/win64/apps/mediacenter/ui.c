@@ -7,7 +7,7 @@
 #define WHITE 0xFFFFFFu
 #define MUTED 0xB6BBCCu
 #define FAINT 0x838BA3u
-#define ACCENT SHZ_DARK_ACCENT
+#define ACCENT (ak_theme.dark.accent)     /* the theme's accent; the Media Center stays dark */
 
 static const WCHAR *const tab_name[TAB_COUNT] = {L"홈", L"음악", L"사진", L"동영상", L"게임", L"앱"};
 
