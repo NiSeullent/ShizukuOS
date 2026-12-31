@@ -38,6 +38,8 @@ struct shzm_player {
     unsigned serial;
     int seek_pending;
     int64_t seek_to, target_ms;
+    int seeking;                     /* the reader is moving to seek_going: the clock still shows the old place */
+    int64_t seek_going;
 
     /* clock: at counter value clock_qpc the position was clock_ms */
     int64_t clock_ms;
@@ -155,11 +157,14 @@ static void do_seek(shzm_player *p)                              /* lock held, r
 {
     int64_t to = p->seek_to, stamp = (to + p->origin_ms) * 1000;
     p->seek_pending = 0;
+    p->seeking = 1;
+    p->seek_going = to;
     LeaveCriticalSection(&p->lock);
     /* land on or before the target so it can be reached exactly by decoding forward */
     if (avformat_seek_file(p->in.fmt, -1, INT64_MIN, stamp, stamp, 0) < 0)
         av_seek_frame(p->in.fmt, -1, stamp, AVSEEK_FLAG_ANY);
     EnterCriticalSection(&p->lock);
+    p->seeking = 0;
     if (p->seek_pending) return;                 /* a newer one arrived meanwhile */
     flush(&p->vq);
     flush(&p->aq);
@@ -769,7 +774,7 @@ SHZM_API int64_t shzm_position(shzm_player *p)
     int64_t ms;
     if (!p) return 0;
     EnterCriticalSection(&p->lock);
-    ms = p->seek_pending ? p->seek_to : clock_get(p);
+    ms = p->seek_pending ? p->seek_to : p->seeking ? p->seek_going : clock_get(p);
     if (ms < 0) ms = 0;
     if (p->info.duration_ms && ms > p->info.duration_ms) ms = p->info.duration_ms;
     LeaveCriticalSection(&p->lock);

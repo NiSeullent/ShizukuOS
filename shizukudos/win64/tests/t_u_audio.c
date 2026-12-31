@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * Native guest check of the real WinMM audio path: winmm.dll -> NtShzSound (ShizukuOS Core audio service) -> AC97 DMA.
+ * Native guest check of the real WinMM audio path: winmm.dll -> SHZAUDIO.EXE (mixer) -> NtShzSound -> AC97 DMA.
  * It must run inside a ShizukuOS guest that exposes an AC97 function. With no audio hardware every "device present" check
  * FAILs (by design: no fake success). Completion is checked against the audio duration: a header that completes much
  * faster than its playing time would mean the data was not consumed by hardware.
- * Not run by the author: no guest was started in the authoring session.
+ * What the card actually plays is measured by T_U_MIX.EXE with tests/run_k64_audio.py.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -62,14 +62,16 @@ int main(void)
     memset(&caps, 0, sizeof caps);
     U_CHECK("waveOutGetDevCapsW(0)", waveOutGetDevCapsW(0, &caps, sizeof caps) == MMSYSERR_NOERROR && caps.wChannels == 2 && (caps.dwFormats & WAVE_FORMAT_4S16));
     U_CHECK("QUERY 44.1k/16/stereo is NOERROR", waveOutOpen(0, WAVE_MAPPER, &fmt, 0, 0, WAVE_FORMAT_QUERY) == MMSYSERR_NOERROR);
-    U_CHECK("QUERY 6 channels is WAVERR_BADFORMAT", waveOutOpen(0, WAVE_MAPPER, &bad6, 0, 0, WAVE_FORMAT_QUERY) == WAVERR_BADFORMAT);
+    U_CHECK("QUERY 5.1 is accepted (mixed down)", waveOutOpen(0, WAVE_MAPPER, &bad6, 0, 0, WAVE_FORMAT_QUERY) == MMSYSERR_NOERROR);
+    bad6.wBitsPerSample = 12;
+    U_CHECK("QUERY 12 bit is WAVERR_BADFORMAT", waveOutOpen(0, WAVE_MAPPER, &bad6, 0, 0, WAVE_FORMAT_QUERY) == WAVERR_BADFORMAT);
     U_CHECK("QUERY did not open a stream (second QUERY and numdevs unchanged)", waveOutGetNumDevs() == 1 && waveOutOpen(0, 0, &fmt, 0, 0, WAVE_FORMAT_QUERY) == MMSYSERR_NOERROR);
 
     ev = CreateEventW(0, FALSE, FALSE, 0);
     mr = waveOutOpen(&wo, WAVE_MAPPER, &fmt, (DWORD_PTR)ev, 0, CALLBACK_EVENT);
     U_CHECKF("waveOutOpen(mapper, CALLBACK_EVENT)", mr == MMSYSERR_NOERROR && wo, "mr=%u", mr);
     if (mr != MMSYSERR_NOERROR) return u_failures + 1;
-    U_CHECK("second open while exclusive stream is open fails MMSYSERR_ALLOCATED", waveOutOpen(&wo2, 0, &fmt, 0, 0, CALLBACK_NULL) == MMSYSERR_ALLOCATED && !wo2);
+    U_CHECK("a second stream opens beside the first", waveOutOpen(&wo2, 0, &fmt, 0, 0, CALLBACK_NULL) == MMSYSERR_NOERROR && wo2 && waveOutClose(wo2) == 0);
 
     memset(&h0, 0, sizeof h0); memset(&h1, 0, sizeof h1);
     h0.lpData = (LPSTR)tone[0]; h0.dwBufferLength = BYTES;
@@ -99,6 +101,20 @@ int main(void)
     U_CHECK("after Reset the header is DONE and not INQUEUE", (h0.dwFlags & WHDR_DONE) && !(h0.dwFlags & WHDR_INQUEUE));
     U_CHECK("Unprepare and Close after Reset", waveOutUnprepareHeader(wo, &h0, sizeof h0) == MMSYSERR_NOERROR && waveOutClose(wo) == MMSYSERR_NOERROR);
     U_CHECK("closed handle is invalid", waveOutClose(wo) == MMSYSERR_INVALHANDLE);
+    /* loop: two passes over 500 ms of audio take about a second and report one WHDR_DONE */
+    U_CHECK("open for loop", waveOutOpen(&wo, 0, &fmt, 0, 0, CALLBACK_NULL) == MMSYSERR_NOERROR);
+    h0.dwFlags = 0;
+    waveOutPrepareHeader(wo, &h0, sizeof h0);
+    h0.dwFlags |= WHDR_BEGINLOOP | WHDR_ENDLOOP;
+    h0.dwLoops = 2;
+    t0 = GetTickCount();
+    U_CHECK("write a looped header", waveOutWrite(wo, &h0, sizeof h0) == MMSYSERR_NOERROR);
+    while (!(h0.dwFlags & WHDR_DONE) && GetTickCount() - t0 < 8000) Sleep(5);
+    el = GetTickCount() - t0;
+    memset(&mt, 0, sizeof mt); mt.wType = TIME_SAMPLES;
+    waveOutGetPosition(wo, &mt, sizeof mt);
+    U_CHECKF("looped header played twice", el >= 900 && el < 5000 && mt.u.sample == FRAMES * 2, "%lu ms, %lu frames", (unsigned long)el, (unsigned long)mt.u.sample);
+    U_CHECK("unprepare and close", waveOutUnprepareHeader(wo, &h0, sizeof h0) == 0 && waveOutClose(wo) == 0);
     CloseHandle(ev);
 
     /* PlaySound */
@@ -109,7 +125,7 @@ int main(void)
     U_CHECK("PlaySoundA(SND_MEMORY|SND_ASYNC) TRUE", PlaySoundA((LPCSTR)wav, 0, SND_MEMORY | SND_ASYNC));
     U_CHECK("PlaySound(NULL) cancels async sound", PlaySoundA(0, 0, 0));
     U_CHECK("waveOut device free after cancel", waveOutOpen(&wo, 0, &fmt, 0, 0, CALLBACK_NULL) == MMSYSERR_NOERROR && waveOutClose(wo) == MMSYSERR_NOERROR);
-    U_CHECK("SND_ALIAS is FALSE (no alias table, no default beep)", !PlaySoundA("SystemAsterisk", 0, SND_ALIAS | SND_NODEFAULT | SND_SYNC));
+    U_CHECK("an unknown SND_ALIAS is FALSE (no default beep)", !PlaySoundA("NoSuchEvent", 0, SND_ALIAS | SND_NODEFAULT | SND_SYNC));
     U_CHECK("SND_LOOP without SND_ASYNC is FALSE", !PlaySoundA((LPCSTR)wav, 0, SND_MEMORY | SND_LOOP));
     U_CHECK("SND_LOOP|SND_ASYNC starts a looping sound", PlaySoundA((LPCSTR)wav, 0, SND_MEMORY | SND_ASYNC | SND_LOOP));
     Sleep(800);                                                  /* longer than the 500 ms clip: it has wrapped */

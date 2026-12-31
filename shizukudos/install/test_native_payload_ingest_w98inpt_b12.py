@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import struct
 import unittest
+from unittest import mock
 
 SOURCE = Path(__file__).resolve().with_name('native_payload_ingest.py')
 spec = importlib.util.spec_from_file_location('ingest_w98inpt_b12', SOURCE)
@@ -51,6 +52,19 @@ class W98InptRefused(unittest.TestCase):
     def test_predicate(self):
         self.assertTrue(ingest.private_member('a\\b\\w98inpt.bin'))
         self.assertFalse(ingest.private_member('a/W98INPT.BIN2'))
+
+
+class NestedWorkBound(unittest.TestCase):
+    def test_nested_archive_counts_against_twice_the_installer_bound(self):
+        self.assertEqual(ingest.PUBLIC_NESTED_WORK_MAX, 2 * ingest.PUBLIC_ARCHIVE_MAX)
+        # A nearly full installer whose SYSTEM.ARC repeats most of its bytes still passes.
+        nested = archive([('\\SHZ\\BIG.BIN', b'x' * 3000)])
+        with mock.patch.object(ingest, 'PUBLIC_ARCHIVE_MAX', 4096), \
+             mock.patch.object(ingest, 'PUBLIC_NESTED_WORK_MAX', 8192):
+            admit([('SYSTEM.ARC', nested)])
+        with mock.patch.object(ingest, 'PUBLIC_NESTED_WORK_MAX', 4096), \
+             self.assertRaisesRegex(ValueError, 'byte work exceeds bound'):
+            admit([('SYSTEM.ARC', nested)])
 
 
 if __name__ == '__main__':
