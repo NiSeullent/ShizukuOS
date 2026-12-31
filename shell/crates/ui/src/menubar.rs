@@ -139,8 +139,27 @@ fn badge_text(code: &str) -> &str {
     if code == "RU" { "РУ" } else { code }
 }
 
+/// Where the bar sits and what it shows, chosen by the theme's layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BarStyle {
+    /// A menu bar at the top, with the app's menus (the Dock layout).
+    #[default]
+    Menu,
+    /// A taskbar at the bottom: the logo, status and clock; the Dock's icons sit on it.
+    Taskbar,
+    /// A plain bar at the top with the clock in the middle.
+    Centred,
+}
+
+/// Height of the taskbar and of the centred top bar, points.
+pub const TASKBAR_HEIGHT: f32 = 48.0;
+const CENTRED_HEIGHT: f32 = 32.0;
+
 pub struct MenuBar {
     scale: f32,
+    style: BarStyle,
+    /// The display's height in px: a taskbar hangs from its bottom.
+    screen_h: f32,
     width: f32,
     status: Status,
     items: Vec<Slot>,
@@ -163,6 +182,8 @@ impl MenuBar {
     pub fn new() -> Self {
         Self {
             scale: 1.0,
+            style: BarStyle::Menu,
+            screen_h: 0.0,
             width: 1920.0,
             status: Status::default(),
             items: Vec::new(),
@@ -185,6 +206,30 @@ impl MenuBar {
         self.relayout(ctx);
     }
 
+    pub fn style(&self) -> BarStyle {
+        self.style
+    }
+
+    /// `screen_h` is the display's height in px.
+    pub fn set_style(&mut self, style: BarStyle, screen_h: f32, ctx: &Ctx) {
+        self.style = style;
+        self.screen_h = screen_h;
+        self.open = None;
+        self.relayout(ctx);
+    }
+
+    fn height_pt(&self) -> f32 {
+        match self.style {
+            BarStyle::Menu => HEIGHT,
+            BarStyle::Taskbar => TASKBAR_HEIGHT,
+            BarStyle::Centred => CENTRED_HEIGHT,
+        }
+    }
+
+    fn top(&self) -> f32 {
+        if self.style == BarStyle::Taskbar { (self.screen_h - self.height_px() as f32).max(0.0) } else { 0.0 }
+    }
+
     pub fn set_desktop_button(&mut self, on: bool, ctx: &Ctx) {
         self.desktop_button = on;
         self.relayout(ctx);
@@ -204,11 +249,11 @@ impl MenuBar {
     }
 
     pub fn height_px(&self) -> i32 {
-        (HEIGHT * self.scale).round() as i32
+        (self.height_pt() * self.scale).round() as i32
     }
 
     pub fn window_rect(&self) -> WinRect {
-        WinRect { x: 0, y: 0, w: self.width as i32, h: self.height_px() }
+        WinRect { x: 0, y: self.top() as i32, w: self.width as i32, h: self.height_px() }
     }
 
     /// Returns true when something visible changed.
@@ -258,7 +303,7 @@ impl MenuBar {
 
     /// The same for a display whose wallpaper is not the one in `Ctx`.
     pub fn contrast_with(&mut self, wall: &Vibrancy) {
-        self.dark_text = wall.luma(0.0, 0.0, self.width, HEIGHT * self.scale) > 0.52;
+        self.dark_text = wall.luma(0.0, self.top(), self.width, self.height_pt() * self.scale) > 0.52;
     }
 
     /// Left and Right move between open menus and wrap around.
@@ -297,20 +342,21 @@ impl MenuBar {
             items.push(Slot { item, a: x - TITLE_PAD * s, b: x + w + TITLE_PAD * s, c0: x, c1: x + w });
             x += w + 2.0 * TITLE_PAD * s;
         };
-        if !self.status.app.is_empty() {
+        let menus = self.style == BarStyle::Menu;
+        if menus && !self.status.app.is_empty() {
             title(BarItem::App, t.measure(&self.status.app, fs, Weight::Bold), &mut items);
         }
         // An app with many menus gives way to the status items on the right.
         let window_w = t.measure(ctx.strings.window, fs, Weight::Regular) + 2.0 * TITLE_PAD * s;
         let limit = self.width * MENUS_SHARE - if self.status.own_window_menu { 0.0 } else { window_w };
-        for (i, name) in self.status.menus.iter().enumerate().take(u8::MAX as usize) {
+        for (i, name) in self.status.menus.iter().enumerate().take(if menus { u8::MAX as usize } else { 0 }) {
             let w = t.measure(name, fs, Weight::Regular);
             if items.last().map_or(0.0, |l| l.b) + w + 2.0 * TITLE_PAD * s > limit {
                 break;
             }
             title(BarItem::Title(i as u8), w, &mut items);
         }
-        if !self.status.own_window_menu {
+        if menus && !self.status.own_window_menu {
             title(BarItem::Window, window_w - 2.0 * TITLE_PAD * s, &mut items);
         }
 
@@ -328,8 +374,15 @@ impl MenuBar {
             edge -= (DESKTOP_W * s).round();
             items.push(Slot { item: BarItem::Desktop, a: edge, b: f32::INFINITY, c0: edge, c1: self.width });
         }
-        items.push(Slot { item: BarItem::Clock, a: right - cw - half, b: edge, c0: right - cw, c1: right });
-        let mut r = right - cw - if self.status.mic || self.status.camera { DOT_CLOCK_GAP * s + DOT * s + DOT_GAP * s } else { STATUS_GAP * s };
+        let dot_room = if self.status.mic || self.status.camera { DOT_CLOCK_GAP * s + DOT * s + DOT_GAP * s } else { STATUS_GAP * s };
+        let mut r = if self.style == BarStyle::Centred {
+            let c0 = ((self.width - cw) / 2.0).round();
+            items.push(Slot { item: BarItem::Clock, a: c0 - half, b: c0 + cw + half, c0, c1: c0 + cw });
+            edge - CLOCK_RIGHT * s
+        } else {
+            items.push(Slot { item: BarItem::Clock, a: right - cw - half, b: edge, c0: right - cw, c1: right });
+            right - cw - dot_room
+        };
         let push = |item: BarItem, w: f32, items: &mut Vec<Slot>, r: &mut f32| {
             // Whole-pixel left edges keep 1x glyphs and tray icons crisp.
             let c0 = (*r - w).round();
@@ -337,6 +390,10 @@ impl MenuBar {
             items.push(Slot { item, a: c0 - half, b, c0, c1: c0 + w });
             *r = c0 - STATUS_GAP * s;
         };
+        // With the clock in the middle, the rightmost item ends the bar.
+        if self.style == BarStyle::Centred {
+            items.push(Slot { item: BarItem::Privacy, a: r + half, b: edge, c0: r, c1: r });
+        }
         push(BarItem::Control, SWITCHES_W * s, &mut items, &mut r);
         if self.status.mic || self.status.camera {
             // Control Center was pushed right after the clock; the dot widens it.
@@ -363,6 +420,10 @@ impl MenuBar {
         }
         // Tray icons fill leftwards but never run into the app menus.
         let menus_end = items.iter().filter(|sl| sl.item.is_menu()).map(|sl| sl.b).fold(0.0, f32::max);
+        let menus_end = match items.iter().find(|sl| sl.item == BarItem::Clock) {
+            Some(clock) if self.style == BarStyle::Centred => clock.b.max(menus_end),
+            _ => menus_end,
+        };
         for ti in &self.tray {
             let (i0, i1) = ti.icon_light.as_deref().map_or((0.0, 1.0), ink_span);
             let w = ((i1 - i0) * TRAY * s).round().max(1.0);
@@ -421,7 +482,8 @@ impl MenuBar {
             }
             return;
         };
-        if item.is_menu() {
+        // Only the menu bar drops menus; elsewhere the logo is a plain button.
+        if item.is_menu() && self.style == BarStyle::Menu {
             if self.open == Some(item) {
                 self.open = None;
                 self.events.push(BarEvent::CloseMenus);
@@ -435,9 +497,17 @@ impl MenuBar {
     }
 
     pub fn right_click(&mut self, x: f32) {
-        if let Some((item @ BarItem::Tray(_), a)) = self.item_at(x) {
-            let b = self.item_rect(item).map(|r| r.1).unwrap_or(a);
-            self.events.push(BarEvent::Context { item, x: (a + b) / 2.0 });
+        match self.item_at(x) {
+            Some((item @ BarItem::Tray(_), a)) => {
+                let b = self.item_rect(item).map(|r| r.1).unwrap_or(a);
+                self.events.push(BarEvent::Context { item, x: (a + b) / 2.0 });
+            }
+            // Where a click on the logo opens the launcher, the system menu (and with it shutting down) is a right click.
+            Some((item @ BarItem::Logo, x)) if self.style != BarStyle::Menu => {
+                self.open = Some(item);
+                self.events.push(BarEvent::Open { item, x: x.max(0.0), bottom: self.bottom() });
+            }
+            _ => {}
         }
     }
 
@@ -459,10 +529,24 @@ impl MenuBar {
         // As in macOS 26 the bar has no material at all; alpha 1 only keeps
         // the whole strip clickable.
         gfx::put_rect(pm, 0.0, 0.0, w, h, [0, 0, 0, 1]);
-        ctx.pane(0.0, 0.0, w, h, 0.0, crate::Material::MenuBar);
-        let fg = if self.dark_text { rgba(0, 0, 0, 0.86) } else { rgba(255, 255, 255, 0.96) };
+        let glass = ctx.pane(0.0, 0.0, w, h, 0.0, crate::Material::MenuBar);
+        if !glass && self.style != BarStyle::Menu {
+            gfx::fill_rect(pm, 0.0, 0.0, w, h, ctx.theme.dock_fallback());
+        }
+        // The text goes with what is behind it: without the compositor's glass a taskbar or top bar is filled in the
+        // theme's light or dark; a theme may paint the bar nearly solid; a taskbar is a slab of the theme's tone.
+        let dark_text = if !glass && self.style != BarStyle::Menu {
+            !ctx.theme.dark
+        } else if let Some(dark) = ctx.theme.bar_tone_dark() {
+            !dark
+        } else if self.style == BarStyle::Taskbar {
+            !ctx.theme.dark
+        } else {
+            self.dark_text
+        };
+        let fg = if dark_text { rgba(0, 0, 0, 0.86) } else { rgba(255, 255, 255, 0.96) };
         // A white wash over the wallpaper, as the measured capsule (25,125,175) -> (117,200,243).
-        let lit_bg = if self.dark_text { rgba(0, 0, 0, 0.11) } else { rgba(255, 255, 255, 0.4) };
+        let lit_bg = if dark_text { rgba(0, 0, 0, 0.11) } else { rgba(255, 255, 255, 0.4) };
         let fs = FONT * s;
         let base = (h / 2.0 + ctx.text.cap_height(fs) / 2.0).round();
         let mid = base - ctx.text.cap_height(fs) / 2.0 + GLYPH_DROP * s;
@@ -535,7 +619,7 @@ impl MenuBar {
                 BarItem::Privacy | BarItem::Desktop => {}
                 BarItem::Tray(id) => {
                     let item = self.tray.iter().find(|t| t.id == id);
-                    let img = item.and_then(|t| if self.dark_text { t.icon_dark.as_ref() } else { t.icon_light.as_ref() });
+                    let img = item.and_then(|t| if dark_text { t.icon_dark.as_ref() } else { t.icon_light.as_ref() });
                     if let Some(img) = img {
                         let size = TRAY * s;
                         let x = (x0 - ink_span(img).0 * size).round();
@@ -724,6 +808,29 @@ mod tests {
         assert!(other.set_dimmed(true) && !other.set_dimmed(true));
         let dim = ink(&other);
         assert!(dim < full * 6 / 10 && dim > full / 4, "{dim} of {full}");
+    }
+
+    #[test]
+    fn a_taskbar_hangs_at_the_bottom_and_the_logo_is_a_button() {
+        let (mut bar, ctx) = bar(1.0);
+        bar.set_style(BarStyle::Taskbar, 1080.0, &ctx);
+        assert_eq!(bar.window_rect(), WinRect { x: 0, y: 1032, w: 1920, h: 48 });
+        assert!(bar.items.iter().all(|s| !matches!(s.item, BarItem::App | BarItem::Title(_) | BarItem::Window)));
+        let logo = slot(&bar, BarItem::Logo);
+        bar.mouse_down(logo.c0 + 1.0, 20.0);
+        bar.mouse_up(logo.c0 + 1.0, 20.0);
+        assert_eq!(bar.events, vec![BarEvent::Click(BarItem::Logo)]);
+    }
+
+    #[test]
+    fn the_centred_bar_keeps_the_clock_in_the_middle() {
+        let (mut bar, ctx) = bar(1.0);
+        bar.set_style(BarStyle::Centred, 1080.0, &ctx);
+        assert_eq!(bar.window_rect(), WinRect { x: 0, y: 0, w: 1920, h: 32 });
+        let clock = slot(&bar, BarItem::Clock);
+        assert!(((clock.c0 + clock.c1) / 2.0 - 960.0).abs() <= 1.0);
+        let control = slot(&bar, BarItem::Control);
+        assert!(control.c1 > 1880.0 && control.a > clock.b);
     }
 
     #[test]
