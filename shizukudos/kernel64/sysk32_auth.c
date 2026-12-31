@@ -403,6 +403,12 @@ int shz_auth_sound_control_allowed(process_t *p) {
     if(s.uid<1000||s.uid>=1000+authority.count||!s.session||s.auth_id!=(((uint64_t)s.uid<<32)|s.session))return 0;
     return (s.integrity==0x2000&&!s.roles)||(s.integrity>=0x3000&&s.roles==SHZ_ROLE_ADMIN);
 }
+uint32_t shz_auth_clipboard_uid(process_t *p) {return subject(p).uid;}
+int shz_auth_desktop_data_allowed(process_t *p) {
+    const shz_subject s=subject(p);
+    if(!realm_active()&&!s.flags&&!is_logon_broker(p))return 1;
+    return !s.flags&&s.uid>=1000&&s.session&&s.integrity>=0x2000&&!is_logon_broker(p);
+}
 int shz_auth_syscall_allowed(process_t *p,uint32_t n) {
     shz_subject s=subject(p);
     if(p&&p->box) {
@@ -420,7 +426,10 @@ int shz_auth_syscall_allowed(process_t *p,uint32_t n) {
     case SYS_NtShzBlkRead:case SYS_NtShzSetupBlkRead:case SYS_NtDeviceIoControlFile:
     case SYS_NtShzBlkWrite:case SYS_NtShzBlkBatch:case SYS_NtShzBlkControl:case SYS_NtShzBlkDiscard:
         s=subject(p);return s.uid&&s.roles==SHZ_ROLE_ADMIN&&s.integrity>=0x3000&&!s.flags;
-    case SYS_NtCreateNamedPipeFile:case SYS_NtUserClipboard:return 0;
+    case SYS_NtCreateNamedPipeFile:return 0;
+    /* Copy and paste for a signed-in session, never for a sandbox or the logon helper. Contents stay with the
+     * account that put them there (gfx_clip.c). */
+    case SYS_NtUserClipboard:return shz_auth_desktop_data_allowed(p);
     case SYS_NtShutdownSystem:return !s.flags&&s.integrity>=0x2000;
     default:return 1;
     }
@@ -741,10 +750,14 @@ static int32_t make_profile_dirs(uint32_t uid,char path[48]) {
     }
     st=profile_dir(parent,0,persistent,volume);if(st)return st;
     st=profile_dir(path,uid,persistent,volume);if(st)return st;
-    {size_t n=strlen(path);memcpy(leaf,path,n);memcpy(leaf+n,"\\Temp",6);}
-    st=profile_dir(leaf,uid,persistent,volume);if(st)return st;
-    {size_t n=strlen(path);memcpy(leaf,path,n);memcpy(leaf+n,"\\Documents",11);}
-    return profile_dir(leaf,uid,persistent,volume);
+    /* The known folders shell32 answers with, parents before children. */
+    static const char *const folders[]={"\\Temp","\\Desktop","\\Documents","\\Downloads","\\Music","\\Pictures",
+        "\\Videos","\\AppData","\\AppData\\Roaming","\\AppData\\Local"};
+    for(unsigned i=0;i<sizeof folders/sizeof *folders;i++) {
+        size_t n=strlen(path);memcpy(leaf,path,n);memcpy(leaf+n,folders[i],strlen(folders[i])+1);
+        st=profile_dir(leaf,uid,persistent,volume);if(st)return st;
+    }
+    return 0;
 }
 /* Fixed paths derived from the authority's own uid: made with the mechanism credential, because
  * the logon helper that asks holds no right to create another account's home. */
@@ -754,13 +767,15 @@ static int32_t make_profile(uint32_t uid,char path[48]) {
 static uint32_t profile_env(const char *path,uint16_t env[512]) {
     static const char *const entries[]={"SystemRoot=C:\\SHZ","SystemDrive=C:","PATH=C:\\SHZ\\SYS64",
         "COMPUTERNAME=SHZ-K64","OS=Windows_NT","PROCESSOR_ARCHITECTURE=AMD64","NUMBER_OF_PROCESSORS=1",0};
-    static const char *const keys[]={"USERPROFILE=","TEMP=","TMP="};
+    static const char *const keys[]={"USERPROFILE=","TEMP=","TMP=","APPDATA=","LOCALAPPDATA="};
+    static const char *const below[]={"","\\Temp","\\Temp","\\AppData\\Roaming","\\AppData\\Local"};
     unsigned i,k=0;const char *s;
     for(i=0;entries[i];i++){for(s=entries[i];*s;s++)env[k++]=(uint8_t)*s;env[k++]=0;}
-    for(i=0;i<3;i++){
+    /* An account without a profile (uid 0, "C:\\") has no per-user data folders. */
+    for(i=0;i<(strcmp(path,"C:\\")?5:3);i++){
         for(s=keys[i];*s;s++){env[k++]=(uint8_t)*s;}
         for(s=path;*s;s++){env[k++]=(uint8_t)*s;}
-        if(i&&strcmp(path,"C:\\")){for(s="\\Temp";*s;s++){env[k++]=(uint8_t)*s;}}
+        if(strcmp(path,"C:\\")){for(s=below[i];*s;s++){env[k++]=(uint8_t)*s;}}
         env[k++]=0;
     }
     env[k++]=0;return k;

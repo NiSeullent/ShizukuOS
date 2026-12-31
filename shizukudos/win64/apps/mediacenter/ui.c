@@ -156,11 +156,11 @@ static int key_chip(ak_canvas *cv, int x, int y, const WCHAR *key)
 
 static void draw_top(ak_canvas *cv)
 {
-    int i, x = S(53), y = S(30);
+    int i, x = S(53), y = S(30), chip;
     WCHAR when[16];
     mc_surface d;
-    key_chip(cv, x, y + S(4), L"Q");
-    x += S(40);
+    chip = key_chip(cv, x, y + S(4), U.pad ? L"LB" : L"Q");
+    x += chip + S(16) > S(40) ? chip + S(16) : S(40);
     for (i = 0; i < TAB_COUNT; ++i) {
         int w = text_width(cv, tab_name[i], S(19), 1);
         text(cv, x, y, w + S(4), S(30), tab_name[i], S(19), 1, i == U.tab ? WHITE : MUTED, DT_LEFT);
@@ -171,7 +171,7 @@ static void draw_top(ak_canvas *cv)
         hit(x - S(10), y - S(8), w + S(20), S(48), ACT_TAB, i);
         x += w + S(28);
     }
-    key_chip(cv, x - S(4), y + S(4), L"E");
+    key_chip(cv, x - S(4), y + S(4), U.pad ? L"RB" : L"E");
 
     clock_text(when, 16);
     x = U.w - S(53) - S(64);
@@ -249,18 +249,12 @@ static void draw_empty(ak_canvas *cv)
                                                  L"동영상 파일이 없습니다", L"설치된 게임이 없습니다", L"설치된 앱이 없습니다"};
     static const WCHAR *const help[TAB_COUNT] = {
         L"음악이나 사진을 넣고 F5를 누르면 여기에 나타납니다.",
-        L"PCM WAV 파일을 Music 폴더나 다른 드라이브에 넣고 F5를 누르세요.",
+        L"MP3, FLAC, M4A, Ogg, WAV 파일을 Music 폴더나 다른 드라이브에 넣고 F5를 누르세요.",
         L"PNG, JPEG, WebP 같은 사진을 Pictures 폴더에 넣고 F5를 누르세요.",
-        L"이 OS에는 아직 동영상 디코더가 없어, 파일이 있어도 재생할 수 없습니다.", L"", L""};
+        L"MP4, MKV, AVI, WebM 같은 동영상을 Videos 폴더나 다른 드라이브에 넣고 F5를 누르세요.", L"", L""};
     int y = S(270) + (U.h > S(720) ? (U.h - S(720)) / 2 : 0);
     text(cv, S(53), y, U.w - S(106), S(56), head[U.tab], S(38), 1, WHITE, DT_LEFT);
     text(cv, S(53), y + S(68), U.w - S(106), S(26), help[U.tab], S(16), 0, MUTED, DT_LEFT);
-    if (U.tab == TAB_MUSIC && mc_lib.unplayable_audio) {
-        WCHAR line[160] = L"MP3, FLAC 등 ";
-        ak_cat_u(line, 160, (unsigned)mc_lib.unplayable_audio, 1);
-        ak_cat(line, 160, L"개를 찾았지만 아직 디코더가 없어 재생할 수 없습니다.");
-        text(cv, S(53), y + S(100), U.w - S(106), S(26), line, S(14), 0, FAINT, DT_LEFT);
-    }
 }
 
 /* ---------------------------------------------------------------- item descriptions */
@@ -289,7 +283,6 @@ static void describe(const mc_item *it, WCHAR *out, int cap)
         if (!days) ak_cat(out, cap, L"오늘 열었음");
         else { ak_cat_u(out, cap, days, 1); ak_cat(out, cap, L"일 전에 열었음"); }
     }
-    if (it->kind == MC_VIDEO) ak_cat(out, cap, L" · 아직 재생할 수 없음");
 }
 
 /* ---------------------------------------------------------------- home shelf */
@@ -450,10 +443,64 @@ static void transport(ak_canvas *cv, int cx, int cy, int r, int action, int paus
     hit(cx - r, cy - r, 2 * r, 2 * r, action, 0);
 }
 
+/* a film fills the screen; the controls appear on a key, a mouse move or while paused */
+static void draw_video(ak_canvas *cv)
+{
+    const uint32_t *px;
+    int w, h, x, y, row, state = mc_player_state(), bar_w = U.w - S(240), by = U.h - S(70);
+    unsigned pos = 0, len = 0;
+    mc_surface d;
+    WCHAR line[600];
+    for (y = 0; y < cv->h; ++y)
+        for (x = 0; x < cv->w; ++x) cv->px[(size_t)y * cv->w + x] = 0xFF000000u;
+    mc_player_video_size(U.w, U.h);
+    if (mc_player_frame(&px, &w, &h)) {
+        int ox = (cv->w - w) / 2, oy = (cv->h - h) / 2, x0 = ox < 0 ? -ox : 0, cols = w - x0;
+        if (ox + x0 + cols > cv->w) cols = cv->w - ox - x0;
+        GdiFlush();
+        for (row = 0; row < h && cols > 0; ++row)
+            if (oy + row >= 0 && oy + row < cv->h)
+                CopyMemory(cv->px + (size_t)(oy + row) * cv->w + ox + x0, px + (size_t)row * w + x0, (size_t)cols * 4);
+        mc_player_frame_done();
+    }
+    mc_player_subtitle(line, 600);
+    if (line[0]) {
+        int size = S(36), lines = 1, i, height, dx, dy, top;
+        for (i = 0; line[i]; ++i) if (line[i] == L'\n') ++lines;
+        height = (lines + 1) * size * 4 / 3;
+        top = U.h - height - S(30);
+        if (state == MC_PLAY_PAUSED || (LONG)(U.osd_until - GetTickCount()) > 0) top -= S(70);
+        for (dy = -1; dy <= 1; ++dy)
+            for (dx = -1; dx <= 1; ++dx)
+                if (dx || dy) ak_text(cv, S(60) + dx * 2, top + dy * 2, U.w - S(120), height, line, size, AK_SEMIBOLD, 0x000000u,
+                                      DT_CENTER | DT_WORDBREAK);
+        ak_text(cv, S(60), top, U.w - S(120), height, line, size, AK_SEMIBOLD, 0xFFFFFFu, DT_CENTER | DT_WORDBREAK);
+    }
+    if (state != MC_PLAY_PAUSED && (LONG)(U.osd_until - GetTickCount()) <= 0) return;
+    mc_player_times(&pos, &len);
+    d = target(cv);
+    mc_fill_round(&d, S(40), U.h - S(128), U.w - S(80), S(104), S(20), 0x0B1020, 200);
+    text(cv, S(64), U.h - S(122), U.w - S(128), S(34), mc_lib.item[U.player_item].title, S(20), 1, WHITE, DT_LEFT);
+    mc_fill_round(&d, S(120), by, bar_w, S(6), S(3), WHITE, 60);
+    mc_fill_round(&d, S(120), by, len ? (int)((uint64_t)bar_w * pos / len) : 0, S(6), S(3), WHITE, 255);
+    hit(S(120), by - S(12), bar_w, S(30), ACT_SEEK_BAR, 0);
+    line[0] = 0;
+    cat_time(line, 64, pos);
+    text(cv, S(56), by - S(8), S(60), S(20), line, S(13), 0, WHITE, DT_LEFT);
+    line[0] = 0;
+    cat_time(line, 64, len);
+    text(cv, S(128) + bar_w, by - S(8), S(70), S(20), line, S(13), 0, WHITE, DT_LEFT);
+    text(cv, S(64), by + S(14), U.w - S(128), S(22),
+         state == MC_PLAY_PAUSED ? L"일시정지 · Space 재생 · ← → 10초 · S 자막 · A 음성 · Esc 목록"
+                                 : L"Space 일시정지 · ← → 10초 · S 자막 · A 음성 · Esc 목록", S(13), 0, MUTED, DT_LEFT);
+}
+
 static void draw_player(ak_canvas *cv)
 {
     static const hint keys[] = {{L"Space", L"재생/일시정지", 0}, {L"← →", L"10초 이동", 0}, {L"PgUp PgDn", L"이전/다음 곡", 0},
                                 {L"G", L"메뉴", ACT_GUIDE}, {L"Esc", L"목록", ACT_BACK}};
+    static const hint pad[] = {{L"A", L"재생/일시정지", 0}, {L"← →", L"10초 이동", 0}, {L"LB RB", L"이전/다음 곡", 0},
+                               {L"LT RT", L"음량", 0}, {L"Start", L"메뉴", ACT_GUIDE}, {L"B", L"목록", ACT_BACK}};
     unsigned pos = 0, len = 0;
     int state = mc_player_state(), side = S(330), x = S(96), y = (U.h - side) / 2 - S(10);
     int tx = x + side + S(60), tw = U.w - tx - S(96), by = y + S(190), filled;
@@ -461,6 +508,7 @@ static void draw_player(ak_canvas *cv)
     mc_surface d;
     WCHAR line[64];
     if (U.player_item < 0) return;
+    if (mc_player_is_video()) { draw_video(cv); return; }
     draw_backdrop(cv, U.player_item);
     art = art_for(U.player_item, side, side, 0);
     if (art) {
@@ -472,7 +520,8 @@ static void draw_player(ak_canvas *cv)
     text(cv, tx, y + S(30), tw, S(20), state == MC_PLAY_PAUSED ? L"일시정지" : state == MC_PLAY_PLAYING ? L"지금 재생 중" : L"정지됨",
          S(13), 1, ACCENT, DT_LEFT);
     text(cv, tx, y + S(56), tw, S(50), mc_lib.item[U.player_item].title, S(36), 1, WHITE, DT_LEFT);
-    text(cv, tx, y + S(112), tw, S(22), mc_lib.item[U.player_item].path, S(13), 0, FAINT, DT_LEFT);
+    if (mc_player_byline()[0]) text(cv, tx, y + S(112), tw, S(22), mc_player_byline(), S(16), 0, MUTED, DT_LEFT);
+    else text(cv, tx, y + S(112), tw, S(22), mc_lib.item[U.player_item].path, S(13), 0, FAINT, DT_LEFT);
 
     mc_player_times(&pos, &len);
     d = target(cv);
@@ -491,7 +540,8 @@ static void draw_player(ak_canvas *cv)
     transport(cv, tx + tw / 2 - S(92), by + S(86), S(26), ACT_PREV, 0);
     transport(cv, tx + tw / 2, by + S(86), S(36), ACT_PLAY, state != MC_PLAY_PLAYING);
     transport(cv, tx + tw / 2 + S(92), by + S(86), S(26), ACT_NEXT, 0);
-    draw_hints(cv, keys, 5);
+    if (U.pad) draw_hints(cv, pad, 6);
+    else draw_hints(cv, keys, 5);
 }
 
 /* ---------------------------------------------------------------- picture viewer */
@@ -503,6 +553,8 @@ static void draw_photo(ak_canvas *cv)
 {
     static const hint keys[] = {{L"← →", L"이전/다음", 0}, {L"Space", L"슬라이드 쇼", 0}, {L"F", L"즐겨찾기", ACT_FAV},
                                 {L"Esc", L"목록", ACT_BACK}};
+    static const hint pad[] = {{L"← →", L"이전/다음", 0}, {L"A", L"슬라이드 쇼", 0}, {L"Y", L"즐겨찾기", ACT_FAV},
+                               {L"B", L"목록", ACT_BACK}};
     const mc_item *it;
     mc_surface d;
     WCHAR line[200] = L"";
@@ -532,7 +584,7 @@ static void draw_photo(ak_canvas *cv)
     if (it->favourite) ak_cat(line, 200, L"   ★");
     if (U.slideshow) ak_cat(line, 200, L"   슬라이드 쇼");
     text(cv, S(53), U.h - S(50), U.w / 2 - S(60), S(26), line, S(15), 1, WHITE, DT_LEFT);
-    draw_hints(cv, keys, 4);
+    draw_hints(cv, U.pad ? pad : keys, 4);
 }
 
 /* ---------------------------------------------------------------- guide */
@@ -554,6 +606,7 @@ static void draw_guide(ak_canvas *cv)
 {
     static const WCHAR *const week[7] = {L"일요일", L"월요일", L"화요일", L"수요일", L"목요일", L"금요일", L"토요일"};
     static const hint keys[] = {{L"Enter", L"선택", 0}, {L"Esc", L"닫기", ACT_BACK}};
+    static const hint pad[] = {{L"A", L"선택", 0}, {L"B", L"닫기", ACT_BACK}};
     int pw = S(420), x = U.w - pw, y = S(30), i, muted = 0, volume;
     int rx = x + S(24), rw = pw - S(48);
     SYSTEMTIME t;
@@ -633,11 +686,13 @@ static void draw_guide(ak_canvas *cv)
     guide_row(cv, GR_DESKTOP, rx, y, rw, S(44), L"데스크톱으로 돌아가기", NULL);
     y += S(48);
     guide_row(cv, GR_RESTART, rx, y, rw, S(44),
-              U.guide_confirm && U.guide_row == GR_RESTART ? L"다시 시작: Enter를 한 번 더" : L"다시 시작", NULL);
+              !(U.guide_confirm && U.guide_row == GR_RESTART) ? L"다시 시작"
+              : U.pad ? L"다시 시작: A를 한 번 더" : L"다시 시작: Enter를 한 번 더", NULL);
     y += S(48);
     guide_row(cv, GR_SHUTDOWN, rx, y, rw, S(44),
-              U.guide_confirm && U.guide_row == GR_SHUTDOWN ? L"컴퓨터 끄기: Enter를 한 번 더" : L"컴퓨터 끄기", NULL);
-    draw_hints(cv, keys, 2);
+              !(U.guide_confirm && U.guide_row == GR_SHUTDOWN) ? L"컴퓨터 끄기"
+              : U.pad ? L"컴퓨터 끄기: A를 한 번 더" : L"컴퓨터 끄기: Enter를 한 번 더", NULL);
+    draw_hints(cv, U.pad ? pad : keys, 2);
 }
 
 /* ---------------------------------------------------------------- frame */
@@ -653,6 +708,10 @@ void mc_paint(ak_canvas *cv)
                                 {L"Esc", L"나가기", ACT_BACK}};
     static const hint lib[] = {{L"Enter", L"열기", ACT_OPEN}, {L"F", L"즐겨찾기", ACT_FAV}, {L"F5", L"새로 고침", 0},
                                {L"G", L"메뉴", ACT_GUIDE}, {L"Esc", L"홈", ACT_BACK}};
+    static const hint pad_home[] = {{L"A", L"열기", ACT_OPEN}, {L"Y", L"즐겨찾기", ACT_FAV}, {L"Start", L"메뉴", ACT_GUIDE},
+                                    {L"B", L"나가기", ACT_BACK}};
+    static const hint pad_lib[] = {{L"A", L"열기", ACT_OPEN}, {L"Y", L"즐겨찾기", ACT_FAV}, {L"Start", L"메뉴", ACT_GUIDE},
+                                   {L"B", L"홈", ACT_BACK}};
     U.hits = 0;
     if (U.overlay == OV_PHOTO) { draw_photo(cv); draw_toast(cv); return; }
     if (U.overlay == OV_PLAYER) { draw_player(cv); draw_toast(cv); return; }
@@ -661,7 +720,8 @@ void mc_paint(ak_canvas *cv)
     if (!U.count) draw_empty(cv);
     else if (U.tab == TAB_HOME) draw_shelf(cv);
     else draw_grid(cv);
-    if (U.tab == TAB_HOME) draw_hints(cv, home, 4);
+    if (U.tab == TAB_HOME) draw_hints(cv, U.pad ? pad_home : home, 4);
+    else if (U.pad) draw_hints(cv, pad_lib, 4);
     else draw_hints(cv, lib, 5);
     draw_capsule(cv);
     draw_toast(cv);

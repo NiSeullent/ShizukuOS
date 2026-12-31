@@ -23,7 +23,7 @@ import types
 DISK_BYTES = 2 << 30
 ESP_BYTES = 2304 << 20
 MAX_JSON = 4 << 20
-PUBLIC_ARCHIVE_MAX = 128 << 20  # the public installer bound, boot_profile/native_installer_capacity.h
+PUBLIC_ARCHIVE_MAX = 256 << 20  # the public installer bound, boot_profile/native_installer_capacity.h
 MAX_FILE = 4 << 30
 BLOCK = 4096
 FLOOR = 17 << 30

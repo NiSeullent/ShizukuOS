@@ -27,6 +27,7 @@ typedef struct fs_volume_info {
     uint32_t sectors_per_unit, bytes_per_sector;
     uint32_t attributes;                /* implemented FILE_* filesystem capabilities */
     int writable;                      /* effective live volume state */
+    int removable;                     /* the medium can be taken out (FILE_REMOVABLE_MEDIA) */
 } fs_volume_info_t;
 struct fsnode {
     char name[FS_NAME_MAX];
@@ -121,6 +122,7 @@ fsnode_t *fs_root(void);
 uint64_t fs_total_bytes(void);
 /* Mounted volumes: `root` becomes "<letter>:\". 'C' is the RAM root and cannot be replaced. 0 = ok. */
 int fs_mount(char letter, fsnode_t *root);
+void fs_unmount(char letter);              /* releases the letter; nodes stay valid for open handles */
 fsnode_t *fs_root_of(char letter);                                   /* NULL when nothing is mounted there */
 unsigned fs_volume_number(char letter);                              /* N of \Device\HarddiskVolumeN: C: 1, D: 2, ... (0 = not a letter) */
 char fs_volume_letter(unsigned number);                              /* the inverse (0 = none) */

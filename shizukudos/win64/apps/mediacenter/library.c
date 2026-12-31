@@ -3,6 +3,7 @@
  * programs that are really installed. Favourites and recent items persist in the user's profile. No sample entries. */
 #include <windows.h>
 #include "mc.h"
+#include "shzmedia.h"
 
 mc_library mc_lib;
 
@@ -45,7 +46,7 @@ static mc_item *add_item(int kind, const WCHAR *title, const WCHAR *path, uint64
     ZeroMemory(it, sizeof *it);
     it->kind = kind;
     it->size = size;
-    it->playable = kind != MC_VIDEO;
+    it->playable = 1;
     it->glyph = kind == MC_MUSIC ? MC_G_NOTE : kind == MC_PHOTO ? MC_G_PHOTO : MC_G_FILM;
     ak_copy(it->title, MC_TITLE, title);
     ak_copy(it->path, MAX_PATH, path);
@@ -60,13 +61,10 @@ static void add_file(const WCHAR *dir, const WCHAR *name, uint64_t size)
     for (i = 0; name[i]; ++i)
         if (name[i] == L'.') dot = i;
     if (dot <= 0) return;
-    if (ak_ext_match(name, L";.wav;")) kind = MC_MUSIC;
-    else if (ak_ext_match(name, AK_IMAGE_EXTS)) kind = MC_PHOTO;
-    else if (ak_ext_match(name, L";.mp4;.mkv;.avi;.webm;.mov;.wmv;.mpg;.mpeg;")) kind = MC_VIDEO;
-    else {
-        if (ak_ext_match(name, L";.mp3;.flac;.ogg;.m4a;.aac;.wma;.opus;")) ++mc_lib.unplayable_audio;
-        return;
-    }
+    if (ak_ext_match(name, AK_IMAGE_EXTS)) kind = MC_PHOTO;
+    else if (shzm_kind(name) == SHZM_KIND_AUDIO) kind = MC_MUSIC;
+    else if (shzm_kind(name) == SHZM_KIND_VIDEO) kind = MC_VIDEO;
+    else return;
     if (ak_len(dir) + ak_len(name) + 2 > MAX_PATH) return;
     ak_path_join(path, MAX_PATH, dir, name);
     ak_copy(title, dot + 1 < MC_TITLE ? dot + 1 : MC_TITLE, name);
@@ -284,6 +282,21 @@ static int load_scaled(ak_image *dst, const WCHAR *path)
     return 1;
 }
 
+/* the picture inside the file: embedded cover art of music, a frame of a video */
+static int engine_cover(mc_item *it)
+{
+    uint32_t *px;
+    int w, h;
+    if (!shzm_thumbnail(it->path, COVER_PX, COVER_PX, &px, &w, &h)) return 0;
+    if (ak_image_new(&it->cover, w, h, 0)) {
+        int i;
+        for (i = 0; i < w * h; ++i) it->cover.px[i] = px[i] | 0xFF000000u;
+        it->cover_state = 1;
+    }
+    shzm_free(px);
+    return it->cover_state == 1;
+}
+
 int mc_library_load_cover(int index)
 {
     mc_item *it = &mc_lib.item[index];
@@ -321,6 +334,11 @@ int mc_library_load_cover(int index)
                 return 1;
             }
         }
+        if (engine_cover(it)) { hold(index); return 1; }
+    }
+    if (it->kind == MC_VIDEO) {
+        if (engine_cover(it)) hold(index);
+        return 1;
     }
     return 0;
 }

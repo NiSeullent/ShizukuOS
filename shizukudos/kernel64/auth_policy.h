@@ -21,6 +21,9 @@ uint32_t shz_auth_trusted_env(process_t *,uint16_t env[512]);
 int shz_auth_saw_process_access(process_t *,process_t *);
 int shz_auth_sound_control_allowed(process_t *); /* actual normal/elevated session; no bootstrap/sandbox grant */
 int shz_auth_saw_force_allowed(process_t *); /* enrolled, elevated administrator only */
+uint32_t shz_auth_clipboard_uid(process_t *); /* 0 before enrollment */
+/* May this process use what belongs to the desktop (clipboard, screen capture)? Signed in and not sandboxed. */
+int shz_auth_desktop_data_allowed(process_t *);
 int shz_auth_thread_access(process_t *,uint64_t);
 int shz_auth_inherit(process_t *,process_t *);
 int shz_auth_process_pending(process_t *);
