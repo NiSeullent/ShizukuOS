@@ -5,35 +5,35 @@
 #define _GDI32_                 /* wingdi.h: these are our exports, not imports */
 #include <windows.h>
 
-#define SHZ_STATUS_NOT_SUPPORTED ((LONG)0xC00000BB)
-#define D3DKMT_UNSUPPORTED(name) __declspec(dllexport) LONG WINAPI name(void *args); \
-    __declspec(dllexport) LONG WINAPI name(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+#include "gdi_internal.h"        /* DLLAPI: build.py lists the exports of lines that start with it */
 
-D3DKMT_UNSUPPORTED(D3DKMTCloseAdapter)
-D3DKMT_UNSUPPORTED(D3DKMTCreateDCFromMemory)
-D3DKMT_UNSUPPORTED(D3DKMTCreateDevice)
-D3DKMT_UNSUPPORTED(D3DKMTCreateKeyedMutex2)
-D3DKMT_UNSUPPORTED(D3DKMTDestroyAllocation)
-D3DKMT_UNSUPPORTED(D3DKMTDestroyDCFromMemory)
-D3DKMT_UNSUPPORTED(D3DKMTDestroyDevice)
-D3DKMT_UNSUPPORTED(D3DKMTDestroyKeyedMutex)
-D3DKMT_UNSUPPORTED(D3DKMTDestroySynchronizationObject)
-D3DKMT_UNSUPPORTED(D3DKMTEscape)
-D3DKMT_UNSUPPORTED(D3DKMTOpenAdapterFromGdiDisplayName)
-D3DKMT_UNSUPPORTED(D3DKMTOpenAdapterFromLuid)
-D3DKMT_UNSUPPORTED(D3DKMTOpenKeyedMutex)
-D3DKMT_UNSUPPORTED(D3DKMTOpenResource2)
-D3DKMT_UNSUPPORTED(D3DKMTOpenResourceFromNtHandle)
-D3DKMT_UNSUPPORTED(D3DKMTOpenSyncObjectFromNtHandle)
-D3DKMT_UNSUPPORTED(D3DKMTOpenSynchronizationObject)
-D3DKMT_UNSUPPORTED(D3DKMTQueryResourceInfo)
-D3DKMT_UNSUPPORTED(D3DKMTQueryResourceInfoFromNtHandle)
-D3DKMT_UNSUPPORTED(D3DKMTQueryVideoMemoryInfo)
-D3DKMT_UNSUPPORTED(D3DKMTSetVidPnSourceOwner)
-D3DKMT_UNSUPPORTED(D3DKMTShareObjects)
+#define SHZ_STATUS_NOT_SUPPORTED ((LONG)0xC00000BB)
+
+DLLAPI LONG WINAPI D3DKMTCloseAdapter(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTCreateDCFromMemory(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTCreateDevice(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTCreateKeyedMutex2(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTDestroyAllocation(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTDestroyDCFromMemory(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTDestroyDevice(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTDestroyKeyedMutex(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTDestroySynchronizationObject(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTEscape(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTOpenAdapterFromGdiDisplayName(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTOpenAdapterFromLuid(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTOpenKeyedMutex(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTOpenResource2(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTOpenResourceFromNtHandle(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTOpenSyncObjectFromNtHandle(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTOpenSynchronizationObject(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTQueryResourceInfo(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTQueryResourceInfoFromNtHandle(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTQueryVideoMemoryInfo(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTSetVidPnSourceOwner(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+DLLAPI LONG WINAPI D3DKMTShareObjects(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
 
 /* Outline text (wglUseFontOutlines, glyph bitmaps): the FreeType-backed text engine does not expose outlines yet. */
-__declspec(dllexport) DWORD WINAPI GetGlyphOutlineW(HDC dc, UINT ch, UINT format, GLYPHMETRICS *gm, DWORD size,
+DLLAPI DWORD WINAPI GetGlyphOutlineW(HDC dc, UINT ch, UINT format, GLYPHMETRICS *gm, DWORD size,
                                                     void *buffer, const MAT2 *mat)
 {
     (void)dc; (void)ch; (void)format; (void)gm; (void)size; (void)buffer; (void)mat;
@@ -41,7 +41,7 @@ __declspec(dllexport) DWORD WINAPI GetGlyphOutlineW(HDC dc, UINT ch, UINT format
     return GDI_ERROR;
 }
 
-__declspec(dllexport) DWORD WINAPI GetGlyphOutlineA(HDC dc, UINT ch, UINT format, GLYPHMETRICS *gm, DWORD size,
+DLLAPI DWORD WINAPI GetGlyphOutlineA(HDC dc, UINT ch, UINT format, GLYPHMETRICS *gm, DWORD size,
                                                     void *buffer, const MAT2 *mat)
 {
     return GetGlyphOutlineW(dc, ch, format, gm, size, buffer, mat);
@@ -49,7 +49,7 @@ __declspec(dllexport) DWORD WINAPI GetGlyphOutlineA(HDC dc, UINT ch, UINT format
 
 /* Gamma ramps (old games fade and brighten with them): the display has no lookup table, so reading returns the
  * identity ramp and setting one reports failure. */
-__declspec(dllexport) BOOL WINAPI GetDeviceGammaRamp(HDC dc, LPVOID ramp)
+DLLAPI BOOL WINAPI GetDeviceGammaRamp(HDC dc, LPVOID ramp)
 {
     WORD *r = ramp;
     (void)dc;
@@ -58,8 +58,45 @@ __declspec(dllexport) BOOL WINAPI GetDeviceGammaRamp(HDC dc, LPVOID ramp)
     return TRUE;
 }
 
-__declspec(dllexport) BOOL WINAPI SetDeviceGammaRamp(HDC dc, LPVOID ramp)
+DLLAPI BOOL WINAPI SetDeviceGammaRamp(HDC dc, LPVOID ramp)
 {
     (void)dc; (void)ramp;
     return FALSE;
+}
+
+/* DirectDraw's clipper asks for the visible part of a window in screen coordinates. The window manager keeps no
+ * per-window visible region for gdi32, so this is the whole client area. */
+static int dc_client_on_screen(HDC hdc, RECT *r)
+{
+    HMODULE user = GetModuleHandleA("user32.dll");
+    BOOL (WINAPI *client_rect)(HWND, RECT *) = user ? (void *)GetProcAddress(user, "GetClientRect") : NULL;
+    BOOL (WINAPI *to_screen)(HWND, POINT *) = user ? (void *)GetProcAddress(user, "ClientToScreen") : NULL;
+    HWND window = NULL;
+    dc_t *dc;
+    GDI_ENTER();
+    dc = gdi_dc_get(hdc);
+    if (dc && !dc->memdc) window = dc->hwnd;
+    GDI_LEAVE();
+    if (!window || !client_rect || !to_screen || !client_rect(window, r)) return 0;
+    POINT origin = {0, 0};
+    if (!to_screen(window, &origin)) return 0;
+    r->left += origin.x; r->right += origin.x;
+    r->top += origin.y; r->bottom += origin.y;
+    return 1;
+}
+
+DLLAPI BOOL WINAPI GetDCOrgEx(HDC hdc, LPPOINT point)
+{
+    RECT r;
+    if (!point) return FALSE;
+    point->x = point->y = 0;
+    if (dc_client_on_screen(hdc, &r)) { point->x = r.left; point->y = r.top; }
+    return TRUE;
+}
+
+DLLAPI int WINAPI GetRandomRgn(HDC hdc, HRGN region, INT what)
+{
+    RECT r;
+    if (what != SYSRGN || !dc_client_on_screen(hdc, &r)) return 0;
+    return SetRectRgn(region, r.left, r.top, r.right, r.bottom) ? 1 : -1;
 }

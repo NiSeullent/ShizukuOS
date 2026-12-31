@@ -1029,6 +1029,9 @@ def build_module(wine, rt, m, base, provided, trees, probe=False, notes=None):
                     e.kind, e.target = "forward", f"{lib}.{target}"
                     break
     winespec.classify_entries(entries, srcs)
+    for e in entries:                                   # "export_stubs": stubs that another module here links against
+        if e.name in m.get("export_stubs", []) and e.kind == "stub":
+            e.kind, e.reason = "semistub", e.reason
     for e in entries:                                   # real in Wine, but the work is done by the Unix side we lack
         if e.name in m.get("unported", {}):
             e.kind, e.reason = "unported", m["unported"][e.name]

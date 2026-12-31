@@ -93,6 +93,7 @@
   "uuid": {
    "dir": "libs/uuid"
   },
+  "dxguid": {"dir": "libs/dxguid"},
   "zlib": {
    "dir": "libs/zlib",
    "defines": [
@@ -1126,8 +1127,10 @@
   },
   {"name": "d3dcompiler_47", "comment": "HLSL compiler and reflection (Wine's d3dcompiler over vkd3d-shader, linked in instead of through wined3d)", "makedep": true, "link": ["advapi32"], "static": ["vkd3d_utils", "vkd3d", "musl", "uuid"], "shizuku_sources": ["shizuku/d3dcompiler_crt.c"], "keep": ["dlls/d3dcompiler_43", "libs/vkd3d"]},
   {"name": "d3dcompiler_43", "makedep": true, "link": ["advapi32"], "static": ["vkd3d_utils", "vkd3d", "musl", "uuid"], "shizuku_sources": ["shizuku/d3dcompiler_crt.c"], "keep": ["libs/vkd3d"]},
-  {"name": "wined3d", "comment": "Direct3D on OpenGL, used by DirectDraw", "makedep": true, "link": ["opengl32", "user32", "gdi32", "advapi32"], "static": ["vkd3d_utils", "vkd3d", "musl", "uuid"], "shizuku_sources": ["shizuku/d3dcompiler_crt.c"], "keep": ["libs/vkd3d"]},
-  {"name": "ddraw", "comment": "DirectDraw and Direct3D 1 to 7", "makedep": true, "link": ["wined3d", "user32", "gdi32", "advapi32"], "static": ["dxguid", "uuid"]}
+  {"name": "wined3d", "comment": "Direct3D on OpenGL, used by DirectDraw", "makedep": true, "link": ["opengl32", "user32", "gdi32", "advapi32"], "static": ["vkd3d_utils", "vkd3d", "musl", "uuid"], "shizuku_sources": ["shizuku/d3dcompiler_crt.c"], "keep": ["libs/vkd3d"], "export_stubs": ["wined3d_device_get_clip_status", "wined3d_device_get_npatch_mode", "wined3d_device_set_clip_status", "wined3d_device_set_npatch_mode", "wined3d_device_set_software_vertex_processing", "wined3d_register_software_device"]},
+  {"name": "ddraw", "comment": "DirectDraw and Direct3D 1 to 7", "makedep": true, "link": ["wined3d", "user32", "gdi32", "advapi32"], "static": ["dxguid", "uuid"], "keep": ["libs/dxguid"]},
+  {"name": "d3d9", "comment": "Direct3D 9 on wined3d/OpenGL: compiles small per-state shaders, which suits software rendering", "makedep": true, "link": ["wined3d", "user32", "gdi32", "advapi32"], "static": ["dxguid", "uuid"]},
+  {"name": "d3d8", "makedep": true, "link": ["wined3d", "user32", "gdi32", "advapi32"], "static": ["dxguid", "uuid"]}
  ],
  "image_files": [
   {

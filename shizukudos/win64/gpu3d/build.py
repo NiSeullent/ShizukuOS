@@ -279,13 +279,13 @@ def build_tests():
 
 
 # (file in the work tree, name in the image)
+# Direct3D 8 and 9 come from Wine over OpenGL (wineport: d3d8, d3d9, wined3d, ddraw): DXVK's fixed-function
+# ubershaders took over 25 minutes to compile in software and then crashed.
 PRODUCTS = [
     ("loader-build/loader/vulkan-1.dll", "vulkan-1.dll"),
     ("mesa-build/src/gallium/targets/libgl-gdi/opengl32.dll", "opengl32.dll"),
     ("mesa-build/src/gallium/targets/wgl/libgallium_wgl.dll", "libgallium_wgl.dll"),
     ("dxvk-build/src/dxgi/dxgi.dll", "dxgi.dll"),
-    ("dxvk-build/src/d3d8/d3d8.dll", "d3d8.dll"),
-    ("dxvk-build/src/d3d9/d3d9.dll", "d3d9.dll"),
     ("dxvk-build/src/d3d10/d3d10core.dll", "d3d10core.dll"),
     ("dxvk-build/src/d3d11/d3d11.dll", "d3d11.dll"),
     ("vkd3d-build/libs/d3d12/d3d12.dll", "d3d12.dll"),
