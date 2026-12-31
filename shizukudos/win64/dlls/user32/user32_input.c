@@ -659,13 +659,15 @@ void u32_cursor_push(void)
 {
     u32_thread_t *t = u32_ts();
     shz_input_t in;
-    uint32_t pix[32 * 32];
+    uint32_t *pix;
     int w = 0, h = 0, hx = 0, hy = 0;
     if (!t || !u32_display(0)) return;
+    pix = HeapAlloc(GetProcessHeap(), 0, SHZ_CURSOR_PIXELS * SHZ_CURSOR_PIXELS * 4);
+    if (!pix) return;
     cursor_init(t);
     memset(&in, 0, sizeof in);
     in.op = SHZ_IN_SETCURSOR;
-    if (t->cursor && u32_icon_argb32(t->cursor, pix, &w, &h, &hx, &hy)) {
+    if (t->cursor && u32_cursor_image(t->cursor, pix, &w, &h, &hx, &hy)) {
         in.a = (int64_t)(uintptr_t)t->cursor;
         in.b = w | (h << 16);
         in.c = hx | (hy << 16);
@@ -674,6 +676,7 @@ void u32_cursor_push(void)
     }
     in.d = t->cursor_count < 0;
     NtUserInput(&in);
+    HeapFree(GetProcessHeap(), 0, pix);
 }
 
 int u32_cursor_count(int delta)
@@ -855,7 +858,11 @@ static void snap_glass(HWND preview, int width, int height)
     memset(&g, 0, sizeof g);
     g.w = width;
     g.h = height;
-    g.radius = SHZ_RADIUS_WINDOW;
+    {
+        shz_theme_t th;
+        u32_theme(&th);
+        g.radius = th.window_radius;
+    }
     g.material = SHZ_MAT_CLEAR;
     memset(&o, 0, sizeof o);
     o.hwnd = H2U(preview);

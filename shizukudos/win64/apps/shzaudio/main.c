@@ -65,6 +65,7 @@ typedef struct {
     shza_stream_hdr *h;
     uint8_t *data;
     uint64_t wr, base;                          /* bytes written; where the current use as a sink began */
+    uint64_t drained_at;                        /* when the reader had taken everything written, or 0 */
 } output_t;
 
 static shza_control *ctl;
@@ -179,7 +180,13 @@ static void sink_poll(void)
         if (lat > SHZA_DEVICE_RATE) lat = SHZA_DEVICE_RATE;
         if (got > sink_written) got = sink_written;
         sink_queued = (uint32_t)((sink_written - got + BLOCK - 1) / BLOCK);
-        sink_played = got > lat ? got - lat : 0;
+        /* Once everything is taken and nothing follows, the last `lat` frames are heard by the clock alone: without
+         * this a finished sound would never count as played. */
+        if (got < sink_written || !got) o->drained_at = 0;
+        else if (!o->drained_at) o->drained_at = GetTickCount64();
+        if (!(o->drained_at && GetTickCount64() - o->drained_at >= lat * 1000u / SHZA_DEVICE_RATE))
+            got = got > lat ? got - lat : 0;
+        if (got > sink_played) sink_played = got;       /* positions never go back */
         return;
     }
     if (dev_handle) {

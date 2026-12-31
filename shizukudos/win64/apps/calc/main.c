@@ -199,8 +199,8 @@ static void key(int x, int y, int w, int h, int id, const WCHAR *label, int kind
     ak_hotspot(&bs, x, y, w, h, id);
     if (kind == 3) { top = 0xFFAF42; bot = 0xF7841A; ink = 0xFFFFFF; }             /* = */
     else if (kind == 2) {                                                          /* operators */
-        top = bot = ak_dark ? 0x23406Au : 0xDCE9FEu;
-        ink = ak_dark ? 0x8FC1FFu : SHZ_ACCENT_DOWN;
+        top = bot = AK_HOVER;
+        ink = AK_ACCENT_D;
     } else if (kind == 1) { top = bot = ak_dark ? 0x4A4A52u : 0xDFE2EAu; }         /* functions */
     else { top = ak_dark ? 0x3C3C43u : 0xFFFFFFu; bot = ak_dark ? 0x35353Bu : 0xF8F9FBu; }
     if (hot && !down) { top = ak_dark ? top + 0x0A0A0Au : top - (kind == 0 ? 0x050503u : 0); bot = kind == 3 ? 0xFF9326u : bot; }

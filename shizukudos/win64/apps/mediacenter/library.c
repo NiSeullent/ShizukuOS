@@ -34,16 +34,17 @@ static int same_path(const WCHAR *a, const WCHAR *b)
     return CompareStringOrdinal(a, -1, b, -1, TRUE) == CSTR_EQUAL;
 }
 
-static mc_item *add_item(int kind, const WCHAR *title, const WCHAR *path, uint64_t size)
+mc_item *mc_library_add(int kind, const WCHAR *title, const WCHAR *path, uint64_t size)
 {
     mc_item *it;
     int i;
     if (mc_lib.count >= MC_MAX_ITEMS || kind_count[kind] >= KIND_LIMIT) return NULL;
-    for (i = 0; i < mc_lib.count; ++i)
-        if (same_path(mc_lib.item[i].path, path)) return NULL;
+    for (i = 0; i < mc_lib.count; ++i)                 /* one program may hold several games (shzgames.h) */
+        if (kind != MC_GAME && same_path(mc_lib.item[i].path, path)) return NULL;
     it = &mc_lib.item[mc_lib.count++];
     ++kind_count[kind];
     ZeroMemory(it, sizeof *it);
+    it->game = -1;
     it->kind = kind;
     it->size = size;
     it->playable = 1;
@@ -70,7 +71,7 @@ static void add_file(const WCHAR *dir, const WCHAR *name, uint64_t size)
     ak_copy(title, dot + 1 < MC_TITLE ? dot + 1 : MC_TITLE, name);
     /* folder artwork belongs to the music next to it, not to the picture list */
     if (kind == MC_PHOTO && (!lstrcmpiW(title, L"cover") || !lstrcmpiW(title, L"folder"))) return;
-    add_item(kind, title, path, size);
+    mc_library_add(kind, title, path, size);
 }
 
 static void scan_dir(const WCHAR *dir, int depth)
@@ -103,10 +104,6 @@ static void scan_dir(const WCHAR *dir, int depth)
 typedef struct program { int kind, glyph; uint32_t tone; const WCHAR *title, *exe, *icon; } program;
 
 static const program programs[] = {
-    {MC_GAME, MC_G_MINE, 0x2563EB, L"지뢰 찾기", L"GAMES.EXE", L"mines"},
-    {MC_GAME, MC_G_SNAKE, 0x15803D, L"뱀 게임", L"SNAKE.EXE", L"snake"},
-    {MC_GAME, MC_G_DISCS, 0x0F766E, L"리버시", L"REVERSI.EXE", L"reversi"},
-    {MC_GAME, MC_G_GRID, 0xB45309, L"스도쿠", L"SUDOKU.EXE", L"sudoku"},
     {MC_APP, MC_G_GLOBE, 0x0369A1, L"Terrasphere", L"TERRASPHERE.EXE", L"browser"},
     {MC_APP, MC_G_PHOTO, 0x9D174D, L"Sapphire 사진", L"SAPPHIRE.EXE", L"photos"},
     {MC_APP, MC_G_CALC, 0x6D28D9, L"계산기", L"CALC.EXE", L"calculator"},
@@ -126,7 +123,7 @@ static void add_programs(void)
         mc_item *it;
         ak_cat(path, MAX_PATH, programs[i].exe);
         if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) continue;
-        it = add_item(programs[i].kind, programs[i].title, path, 0);
+        it = mc_library_add(programs[i].kind, programs[i].title, path, 0);
         if (!it) continue;
         it->glyph = programs[i].glyph;
         it->icon = programs[i].icon;
@@ -171,7 +168,7 @@ static void load_state(void)
                 t = t << 4 | (uint64_t)(c >= L'a' ? c - L'a' + 10 : c - L'0');
             }
             for (m = 0; m < mc_lib.count; ++m)
-                if (same_path(mc_lib.item[m].path, line + 19)) {
+                if (mc_lib.item[m].kind != MC_GAME && same_path(mc_lib.item[m].path, line + 19)) {
                     if (line[0] == L'F') mc_lib.item[m].favourite = 1;
                     mc_lib.item[m].used = t;
                 }
@@ -189,7 +186,7 @@ void mc_library_save(void)
     for (i = 0; i < mc_lib.count; ++i) {
         const mc_item *it = &mc_lib.item[i];
         int len = ak_len(it->path);
-        if (!it->favourite && !it->used) continue;
+        if (it->kind == MC_GAME || (!it->favourite && !it->used)) continue;   /* games: shzgames.h keeps them */
         if (n + len + 24 >= (int)(sizeof out / sizeof out[0])) break;
         out[n++] = it->favourite ? L'F' : L'R';
         out[n++] = L' ';
@@ -208,6 +205,7 @@ void mc_library_save(void)
 void mc_library_touch(int index)
 {
     FILETIME ft;
+    if (mc_lib.item[index].kind == MC_GAME) return;    /* shzg_launch records it */
     GetSystemTimeAsFileTime(&ft);
     mc_lib.item[index].used = (uint64_t)ft.dwHighDateTime << 32 | ft.dwLowDateTime;
     mc_library_save();
@@ -238,15 +236,80 @@ void mc_library_scan(void)
         for (i = 3; i < 26; ++i)
             if (drives & (1u << i)) { root[0] = (WCHAR)(L'A' + i); scan_dir(root, 0); }
     }
+    mc_games_add();
     add_programs();
     load_state();
+}
+
+static BOOL CALLBACK first_icon(HMODULE module, LPCWSTR type, LPWSTR name, LONG_PTR lp)
+{
+    (void)type;
+    *(HICON *)lp = LoadImageW(module, name, IMAGE_ICON, 128, 128, LR_DEFAULTCOLOR);
+    return FALSE;
+}
+
+/* The icon a program carries, as a picture with alpha. */
+static int program_icon(ak_image *dst, const WCHAR *path)
+{
+    enum { SIDE = 128 };
+    HMODULE module = LoadLibraryExW(path, NULL, LOAD_LIBRARY_AS_DATAFILE);
+    HICON icon = NULL;
+    BITMAPINFO bi;
+    void *bits = NULL;
+    HDC dc;
+    HBITMAP bmp;
+    HGDIOBJ old;
+    int ok = 0, i, pass;
+    static uint32_t on_black[SIDE * SIDE];
+    if (!module) return 0;
+    EnumResourceNamesW(module, (LPCWSTR)RT_GROUP_ICON, first_icon, (LONG_PTR)&icon);
+    FreeLibrary(module);
+    if (!icon) return 0;
+    ZeroMemory(&bi, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = SIDE;
+    bi.bmiHeader.biHeight = -SIDE;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    dc = CreateCompatibleDC(NULL);
+    bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (dc && bmp && bits && ak_image_new(dst, SIDE, SIDE, 0)) {
+        old = SelectObject(dc, bmp);
+        /* drawn once on black and once on white: the difference is the transparency */
+        for (pass = 0; pass < 2; ++pass) {
+            uint32_t *px = bits;
+            for (i = 0; i < SIDE * SIDE; ++i) px[i] = pass ? 0x00FFFFFFu : 0;
+            ok = DrawIconEx(dc, 0, 0, icon, SIDE, SIDE, 0, NULL, DI_NORMAL);
+            GdiFlush();
+            if (!pass) CopyMemory(on_black, bits, sizeof on_black);
+        }
+        for (i = 0; i < SIDE * SIDE; ++i) {
+            uint32_t b = on_black[i], w = ((const uint32_t *)bits)[i];
+            int a = 255 - ((int)((w >> 8) & 255) - (int)((b >> 8) & 255));
+            uint32_t r = 0, g = 0, bl = 0;
+            if (a < 0) a = 0;
+            if (a > 255) a = 255;
+            if (a) {
+                r = ((b >> 16) & 255) * 255 / a; g = ((b >> 8) & 255) * 255 / a; bl = (b & 255) * 255 / a;
+                if (r > 255) r = 255;
+                if (g > 255) g = 255;
+                if (bl > 255) bl = 255;
+            }
+            dst->px[i] = (uint32_t)a << 24 | r << 16 | g << 8 | bl;
+        }
+        SelectObject(dc, old);
+    }
+    if (bmp) DeleteObject(bmp);
+    if (dc) DeleteDC(dc);
+    DestroyIcon(icon);
+    return ok;
 }
 
 static void hold(int index)
 {
     if (held_count == COVER_KEEP) {
         mc_item *old = &mc_lib.item[held[held_next]];
-        if (old->cover_state == 1) { ak_image_free(&old->cover); old->cover_state = 0; }
+        if (old->cover_state > 0) { ak_image_free(&old->cover); old->cover_state = 0; }
     } else
         ++held_count;
     held[held_next] = index;
@@ -302,6 +365,22 @@ int mc_library_load_cover(int index)
     mc_item *it = &mc_lib.item[index];
     if (it->cover_state) return 0;
     it->cover_state = -1;
+    if (it->kind == MC_GAME) {
+        const shzg_game *g = mc_game_of(it);
+        WCHAR art[SHZG_PATH];
+        if (!g) return 0;
+        if (shzg_cover_path(g, art) && load_scaled(&it->cover, art)) {
+            it->cover_state = 1;
+            hold(index);
+            return 1;
+        }
+        if (!g->builtin && program_icon(&it->cover, it->path)) {
+            it->cover_state = 2;
+            hold(index);
+            return 1;
+        }
+        return 0;
+    }
     if (it->kind == MC_PHOTO) {
         if (load_scaled(&it->cover, it->path)) { it->cover_state = 1; hold(index); }
         return 1;

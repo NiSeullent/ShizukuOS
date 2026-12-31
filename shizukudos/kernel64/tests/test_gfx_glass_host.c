@@ -60,7 +60,9 @@ int main(void)
         int ow = rnd(1, 50), oh = rnd(1, 50);
         uint32_t *out = malloc((size_t)ow * oh * 4);
         memcpy(before, px, (size_t)w * h * 4);
-        gl_material((uint32_t)rnd(0, 7), rnd(0, 1), rnd(0, 1) ? 0 : (uint32_t)rnd(0, 0x7fffffff), &st);
+        static shz_theme_t theme = SHZ_THEME_INIT;
+        theme.glass = (uint32_t)rnd(0, 100);
+        gl_material((uint32_t)rnd(0, 7), &theme, rnd(0, 1), rnd(0, 1) ? 0 : (uint32_t)rnd(0, 0x7fffffff), &st);
         if (shape.right > shape.left && shape.bottom > shape.top) {
             const int m = gl_margin(&st);
             const shz_rect_t area = { shape.left - m, shape.top - m, shape.right + m, shape.bottom + m };

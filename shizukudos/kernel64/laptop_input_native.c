@@ -11,6 +11,7 @@
 #include "i2c_touchpad_native.h"
 #include "hid_input.h"
 #include "usb_xpad.h"
+#include "usb_sound.h"
 #include "bt_usb.h"
 #include "usb_storage.h"
 
@@ -41,7 +42,8 @@ struct lin_hid {
 };
 static struct lin_hid g_hid_if[LIN_HID];
 /* Function drivers for interfaces that are not HID (drivers/xhci_usb/usb_function.h), asked in this order. */
-static const struct xhcih_class *const g_classes[] = { &k64_xpad_class, &k64_ums_class, &k64_bt_usb_class };
+static const struct xhcih_class *const g_classes[] = { &k64_xpad_class, &k64_ums_class, &k64_usbsound_class,
+                                                        &k64_bt_usb_class };
 static struct k64_lin_status g_status;
 static volatile uint8_t g_i2c_buttons;            /* held on the I2C touchpad */
 
