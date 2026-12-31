@@ -1172,3 +1172,44 @@ DLLAPI DWORD WINAPI ShzGetDesktopAppearance(void)
     o.op = SHZ_WOP_GET_APPEARANCE;
     return winop(&o) >= 0 ? o.flags : 0;
 }
+
+/* The running theme (shztheme.h). Returns 1 if the shell has set one, 0 for the built-in default. */
+int u32_theme(shz_theme_t *t)
+{
+    static const shz_theme_t fallback = SHZ_THEME_INIT;
+    shz_winop_t o;
+    memset(&o, 0, sizeof o);
+    o.op = SHZ_WOP_GET_THEME;
+    o.count = sizeof *t;
+    o.bits = (uint64_t)(uintptr_t)t;
+    if (!u32_display(0) || winop(&o) < 0) { *t = fallback; return 0; }
+    return o.flags != 0;
+}
+
+DLLAPI BOOL WINAPI ShzGetDesktopTheme(shz_theme_t *t)
+{
+    if (!t) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    u32_theme(t);
+    return TRUE;
+}
+
+/* Only the shell's process, once a shell window exists. Every window repaints; applications that keep colours of their
+ * own are told with the messages Windows sends when its theme changes. */
+DLLAPI BOOL WINAPI ShzSetDesktopTheme(const shz_theme_t *t)
+{
+    shz_winop_t o;
+    int32_t st;
+    if (!t) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!u32_display(0)) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+    memset(&o, 0, sizeof o);
+    o.op = SHZ_WOP_SET_THEME;
+    o.count = sizeof *t;
+    o.bits = (uint64_t)(uintptr_t)t;
+    st = winop(&o);
+    if (st < 0) return FALSE;
+    PostMessageW(HWND_BROADCAST, WM_THEMECHANGED, 0, 0);
+    PostMessageW(HWND_BROADCAST, WM_SYSCOLORCHANGE, 0, 0);
+    PostMessageW(HWND_BROADCAST, 0x0320 /* WM_DWMCOLORIZATIONCOLORCHANGED */,
+                 0xff000000u | ((ShzGetDesktopAppearance() & SHZ_LOOK_DARK) ? t->dark.accent : t->light.accent), FALSE);
+    return TRUE;
+}

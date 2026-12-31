@@ -4,7 +4,7 @@
 #include "k64.h"
 /* Private QA alias in the already shared direct-map PML4 slot. It must be
  * absent, including on machines whose RAM would cover this offset. */
-#define SHZ_TLB_APERTURE_VA 0xffff802000000000ull
+#define SHZ_TLB_APERTURE_VA (DIRECT_MAP + (128ull << 30))
 typedef int (*shz_tlb_owned_fn)(void *,uint64_t pa,uint64_t bytes);
 typedef struct {
     uint64_t root,va,frame[2],table[4];

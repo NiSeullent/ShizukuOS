@@ -297,6 +297,8 @@ __attribute__((no_stack_protector)) void kmain(uint64_t bootinfo_pa)
     arch_init();
     mem_init(&bootinfo);
     arch_harden_cpu();                              /* after mem_init: the boot tables are gone */
+    kprintf("%s: image at %llx, direct map at %llx\n", KVER, (unsigned long long)k64_image_base,
+            (unsigned long long)DIRECT_MAP);
     k64_power_init(&bootinfo);                      /* ACPI tables, before their memory can be reused */
     kprintf("K64 harden: smep=%u smap=%u umip=%u, stack protector on\n", !!(read_cr4() & CR4_SMEP),
             !!(read_cr4() & CR4_SMAP), !!(read_cr4() & CR4_UMIP));

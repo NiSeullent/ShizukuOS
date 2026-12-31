@@ -2,8 +2,8 @@
  * Kernel64 memory management.
  *
  * Address space (kernel half is shared by every process):
- *   0xFFFFFFFF80000000  kernel image alias (physical 0 .. 4 MiB, 4 KiB pages, W^X)
- *   0xFFFF800000000000  direct map of all guest-physical memory this kernel owns or may touch
+ *   k64_image_base      kernel image alias (physical 0 .. 4 MiB, 4 KiB pages, W^X), random in the top 1 GiB (kaslr.c)
+ *   DIRECT_MAP          direct map, a random PML4 slot from 0xFFFF800000000000 up, of of all guest-physical memory this kernel owns or may touch
  *   0x0000000000010000..0x00007FFFFFFEEFFF  user space (per process)
  * Guest-physical layout (standalone/memholes.h SHZ_K64_*, the one contract every loader checks): 0..1 MiB boot
  * structures, 1..4 MiB kernel image + bss (every loader zeroes exactly this window; link.ld refuses an image that
@@ -460,7 +460,7 @@ static void map_kernel_image(uint64_t pml4)
         const int code = pa >= text && pa < text_end, constant = pa >= text_end && pa < ro_end;
         const uint64_t alias = code ? 0 : constant ? PT_NX : PT_W | PT_NX;
         const uint64_t direct = code || constant ? PT_NX : PT_W | PT_NX;
-        KASSERT(vm_map(pml4, K64_VIRT_BASE + pa, pa, alias) == 0);
+        KASSERT(vm_map(pml4, k64_image_base + pa, pa, alias) == 0);
         KASSERT(vm_map(pml4, DIRECT_MAP + pa, pa, direct) == 0);
     }
 }
@@ -533,6 +533,7 @@ void mem_init(const shz_bootinfo_t *bi)
     KASSERT(walk(kpml4, NTDRV_VA_BASE, 1, 0));
     write_cr3(kpml4);
     phys_base_va = DIRECT_MAP;
+    k64_kaslr_retire_loader_alias();
     heap_init();
     /* Probe the top of RAM through the direct map (exercises page directories beyond 1 GiB on big guests). */
     {
