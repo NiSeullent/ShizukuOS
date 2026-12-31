@@ -240,13 +240,7 @@ impl Shell {
         };
         let ctx = Ctx::new(fonts::load(), Theme { dark: settings.dark }, &Strings::KO);
         let programs = catalog::installed();
-        let mut index = Index::default();
-        for p in &programs {
-            index.push(Entry::new(p.name, p.id, Kind::App));
-            for word in p.words.split_whitespace() {
-                index.push(Entry::new(word, p.id, Kind::Setting));
-            }
-        }
+        let index = search_index(&programs);
         let none = WINDOW_EX_STYLE(0);
         Self {
             desktop: Desktop::new(screen.0, screen.1),
@@ -318,9 +312,7 @@ impl Shell {
         self.dock.set_screen(w, h, self.scale);
         self.spot.set_screen(w, h, self.scale);
         self.apps.set_screen(w, h, self.scale);
-        self.apps.set_catalogue(self.programs.iter().map(|p| AppItem { name: p.name.into(), target: p.id.into(), words: p.words.into() }), false);
-        // The launcher sorts, and speaks of apps by their sorted position.
-        self.apps_list = self.apps.items().iter().filter_map(|a| self.programs.iter().find(|p| p.id == a.target).copied()).collect();
+        self.fill_launcher();
         self.refresh(true);
         self.apply_work_area();
         self.render();
@@ -329,6 +321,12 @@ impl Shell {
             self.settings_msg = RegisterWindowMessageW(w!("macRust.SettingsChanged"));
             SetTimer(Some(self.bar_s.hwnd), TIMER_STATUS, 500, None);
             SetTimer(Some(self.bar_s.hwnd), TIMER_CORNER, 150, None);
+        }
+        for item in catalog::startup_items() {
+            sys::log(format!("startup: {item}"));
+            if !sys::shell_open(&item) {
+                self.notify("시작 프로그램", "열 수 없습니다", &item);
+            }
         }
         // The boot tests read this line.
         sys::log(format!(
@@ -532,7 +530,29 @@ impl Shell {
         }
     }
 
+    fn fill_launcher(&mut self) {
+        self.apps.set_catalogue(self.programs.iter().map(|p| AppItem { name: p.name.into(), target: p.id.into(), words: p.words.into() }), false);
+        // The launcher sorts, and speaks of apps by their sorted position.
+        self.apps_list = self.apps.items().iter().filter_map(|a| self.programs.iter().find(|p| p.id == a.target).copied()).collect();
+    }
+
+    /// Picks up shortcuts added to the Start menu since the last look.
+    fn reload_programs(&mut self) {
+        let programs = catalog::installed();
+        if programs != self.programs {
+            self.programs = programs;
+            self.index = search_index(&self.programs);
+            self.fill_launcher();
+        }
+    }
+
     fn launch(&mut self, p: Program) {
+        if p.exe.to_ascii_lowercase().ends_with(".lnk") {
+            if !sys::shell_open(p.exe) {
+                self.notify(p.name, "바로 가기를 열 수 없습니다", p.exe);
+            }
+            return;
+        }
         if p.exe == catalog::SELF_EXE {
             // The file manager and Settings are their own processes; an open
             // one comes forward.
@@ -938,6 +958,7 @@ impl Shell {
             return;
         }
         self.spot_targets.clear();
+        self.reload_programs();
         self.show_shield();
         self.spot.show();
         self.spot.set_rows(Vec::new());
@@ -953,6 +974,7 @@ impl Shell {
         if open {
             return;
         }
+        self.reload_programs();
         self.show_shield();
         self.apps.show();
         self.apps_s.dirty = true;
@@ -1356,7 +1378,13 @@ impl Shell {
         match target {
             Target::Launch(p) => self.launch(p),
             Target::Run(exe, args) => {
-                if !sys::spawn(&exe, &args) {
+                // A folder or document typed here opens as a double click would.
+                let started = if exe.to_ascii_lowercase().ends_with(".exe") {
+                    sys::spawn(&exe, &args)
+                } else {
+                    sys::shell_open(&exe)
+                };
+                if !started {
                     self.notify("실행", "프로그램을 열 수 없습니다", &exe);
                 }
             }
@@ -1899,6 +1927,18 @@ impl Shell {
         // shell does not own.
         Some(LRESULT(0))
     }
+}
+
+/// What the search box finds programs by.
+fn search_index(programs: &[Program]) -> Index {
+    let mut index = Index::default();
+    for p in programs {
+        index.push(Entry::new(p.name, p.id, Kind::App));
+        for word in p.words.split_whitespace() {
+            index.push(Entry::new(word, p.id, Kind::Setting));
+        }
+    }
+    index
 }
 
 /// What a query typed like a Run command starts: a path to a program (quoted when it holds spaces) or a program's file

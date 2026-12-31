@@ -45,6 +45,7 @@
 #include <shellapi.h>
 #include <propsys.h>
 #include "shz_wupper.h"
+#include "shz_lnk.h"
 
 #define E_INVALIDARG_ ((HRESULT)0x80070057)
 #define E_OUTOFMEMORY_ ((HRESULT)0x8007000E)
@@ -834,6 +835,33 @@ static int document_command(const WCHAR *file, int edit, WCHAR *cmd, size_t cap)
     return 0;
 }
 
+static HINSTANCE shell_run(const WCHAR *verb, const WCHAR *file, const WCHAR *params, const WCHAR *dir, int show,
+                           HANDLE *process);
+
+/* A shell link runs its target, with the link's arguments before the caller's, in the link's working folder. */
+static HINSTANCE run_link(const WCHAR *verb, const WCHAR *file, const WCHAR *params, const WCHAR *dir, int show, HANDLE *process)
+{
+    static shz_lnk l;
+    WCHAR target[MAX_PATH], work[MAX_PATH], args[SHZ_LNK_TEXT + 1024];
+    size_t n = 0;
+    if (FAILED(shz_lnk_read(file, &l)) || !l.target[0]) { SetLastError(ERROR_NO_ASSOCIATION); return (HINSTANCE)SE_ERR_NOASSOC; }
+    if (!ExpandEnvironmentStringsW(l.target, target, MAX_PATH)) return (HINSTANCE)SE_ERR_FNF;
+    work[0] = 0;
+    if (l.workdir[0]) ExpandEnvironmentStringsW(l.workdir, work, MAX_PATH);
+    args[0] = 0;
+    if (l.args[0] && !append(args, sizeof args / sizeof args[0], &n, l.args)) return (HINSTANCE)SE_ERR_OOM;
+    if (params && *params) {
+        if (n && !append(args, sizeof args / sizeof args[0], &n, L" ")) return (HINSTANCE)SE_ERR_OOM;
+        if (!append(args, sizeof args / sizeof args[0], &n, params)) return (HINSTANCE)SE_ERR_OOM;
+    }
+    {
+        const WCHAR *ext = extension_of(target);
+        if (ext && wieq(ext, L".lnk")) { SetLastError(ERROR_NO_ASSOCIATION); return (HINSTANCE)SE_ERR_NOASSOC; }
+    }
+    if (show == SW_SHOWNORMAL && l.show) show = l.show;
+    return shell_run(verb, target, args, dir && *dir ? dir : work, show, process);
+}
+
 /* Starts `file` with CreateProcessW when it is an executable; sets the documented SE_ERR_* / Win32 code otherwise. */
 static HINSTANCE shell_run(const WCHAR *verb, const WCHAR *file, const WCHAR *params, const WCHAR *dir, int show, HANDLE *process)
 {
@@ -855,6 +883,11 @@ static HINSTANCE shell_run(const WCHAR *verb, const WCHAR *file, const WCHAR *pa
         if (got && got < MAX_PATH && !wieq(full, file)) return shell_run(verb, full, params, dir, show, process);
     }
     edit = verb && wieq(verb, L"edit");
+    {
+        const WCHAR *ext = extension_of(file);
+        if (ext && wieq(ext, L".lnk") && !(attr & FILE_ATTRIBUTE_DIRECTORY) && verb_runs(verb))
+            return run_link(verb, file, params, dir, show, process);
+    }
     if (attr & FILE_ATTRIBUTE_DIRECTORY) {
         if (!(verb_runs(verb) || (verb && wieq(verb, L"explore"))) ||
             !quoted_command(L"C:\\SHZ\\SYS64\\SHZSHELL.EXE", L" --files", file, cmd, sizeof cmd / sizeof cmd[0])) {

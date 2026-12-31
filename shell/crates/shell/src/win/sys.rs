@@ -16,6 +16,8 @@ use windows::Win32::System::Shutdown::{
 use windows::Win32::System::Threading::{
     CreateProcessW, GetCurrentProcess, OpenProcessToken, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW,
 };
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR};
 
 pub fn wide(s: &str) -> Vec<u16> {
@@ -92,6 +94,16 @@ pub fn spawn(exe: &str, args: &str) -> bool {
             false
         }
     }
+}
+
+/// Opens a file the way a double click would (shortcuts, documents, programs).
+pub fn shell_open(path: &str) -> bool {
+    let r = unsafe { ShellExecuteW(None, PCWSTR::null(), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    let ok = r.0 as usize > 32;
+    if !ok {
+        log(format!("open failed: {path}: {}", r.0 as usize));
+    }
+    ok
 }
 
 /// Weekday (0 = Sunday), day, month (0..11), year.

@@ -1037,6 +1037,38 @@ impl Files {
         }
     }
 
+    /// "바로 가기 만들기" beside each item, or a shortcut in the Start menu / Startup folder.
+    fn shortcuts(&mut self, tag: u32, paths: &[String]) {
+        let programs = std::env::var("APPDATA").map(|a| PathBuf::from(a).join(r"Microsoft\Windows\Start Menu\Programs"));
+        for path in paths {
+            let target = self.real_path(path);
+            let Some(stem) = target.file_stem().map(|s| s.to_string_lossy().into_owned()) else { continue };
+            let folder = match (tag, &programs) {
+                (menu::ALIAS, _) => target.parent().map(Path::to_path_buf),
+                (menu::START_MENU, Ok(p)) => Some(p.clone()),
+                (_, Ok(p)) => Some(p.join("Startup")),
+                _ => None,
+            };
+            let Some(folder) = folder else { continue };
+            let name = if tag == menu::ALIAS { format!("{stem} - 바로 가기") } else { stem };
+            let made = std::fs::create_dir_all(&folder).map_err(|e| e.to_string()).and_then(|()| {
+                let mut link = folder.join(format!("{name}.lnk"));
+                let mut n = 2;
+                while tag == menu::ALIAS && link.exists() {
+                    link = folder.join(format!("{name} ({n}).lnk"));
+                    n += 1;
+                }
+                shell::create_shortcut(&link, &target)
+            });
+            match made {
+                Ok(()) if tag == menu::START_MENU => self.say("시작 메뉴에 추가했습니다."),
+                Ok(()) if tag == menu::STARTUP => self.say("다음 로그인부터 자동으로 엽니다."),
+                Ok(()) => {}
+                Err(e) => self.say(format!("바로 가기를 만들지 못했습니다. ({e})")),
+            }
+        }
+    }
+
     // -- context menu ----------------------------------------------------
 
     fn context_menu(&mut self, paths: Vec<String>, x: f32, y: f32) {
@@ -1149,6 +1181,10 @@ impl Files {
             menu::NEW_WINDOW => first.map(Action::NewWindow).into_iter().collect(),
             menu::TRASH => vec![Action::Delete { paths, permanent: false }],
             menu::DUPLICATE => vec![Action::Duplicate(paths)],
+            menu::ALIAS | menu::START_MENU | menu::STARTUP => {
+                self.shortcuts(tag, &paths);
+                vec![Action::Refresh]
+            }
             menu::COPY => vec![Action::Clipboard { paths, cut: false }],
             menu::COPY_PATH => vec![Action::CopyAsPath(subject)],
             menu::INFO => {
@@ -1561,7 +1597,6 @@ fn supported(rows: Vec<MenuEntry>) -> Vec<MenuEntry> {
         menu::TO_JPEG,
         menu::MORE,
         menu::OPEN_WITH,
-        menu::ALIAS,
         menu::EXPLORER,
     ];
     let mut out: Vec<MenuEntry> = Vec::new();
