@@ -271,6 +271,7 @@ def build_tests():
         "d3d9_test": ["-ld3d9", "-lgdi32", "-luser32"],
         "d3d11_test": ["-ld3d11", "-ld3dcompiler_47", "-ldxgi", "-ldxguid", "-lgdi32", "-luser32"],
         "d3d12_test": ["-ld3d12", "-ld3dcompiler_47", "-ldxgi", "-ldxguid", "-lgdi32", "-luser32"],
+        "ddraw_test": ["-lddraw", "-lgdi32", "-luser32"],
     }
     for name, extra in programs.items():
         source = src / f"{name}.c"
