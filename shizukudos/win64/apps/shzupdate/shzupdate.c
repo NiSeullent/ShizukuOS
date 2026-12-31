@@ -4,12 +4,8 @@
  * this program only reads the file and hands its parts over. */
 #include "nt.h"
 #include "shzcrt.h"
-#include "../../../abi/shz_slot.h"
+#include "update_client.h"
 #include <string.h>
-
-#define CHUNK (1u << 20)
-
-NTSTATUS NTAPI NtShzUpdate(ULONG op, ULONG64 arg, void *buffer, ULONG64 length);
 
 static const char *slot_name(unsigned s) { return s == SHZ_SLOT_A ? "slot A" : s == SHZ_SLOT_B ? "slot B" : "factory"; }
 
@@ -56,75 +52,37 @@ static int status(void)
     return 0;
 }
 
-static int read_at(HANDLE f, ULONG64 off, void *buf, DWORD n)
+static void progress(void *ctx, unsigned part, unsigned long long done, unsigned long long total)
 {
-    LARGE_INTEGER at;
-    DWORD got = 0;
-    at.QuadPart = (LONGLONG)off;
-    return SetFilePointerEx(f, at, 0, FILE_BEGIN) && ReadFile(f, buf, n, &got, 0) && got == n ? 0 : -1;
+    static const char *const names[3] = { "kernel", "runtime", "boot manifest" };
+    unsigned *last = ctx;
+    const unsigned percent = total ? (unsigned)(done * 100 / total) : 100;
+    if (percent / 10 != *last / 10 || done == total) printf("writing %s: %u%%\n", names[part], percent);
+    *last = percent;
 }
 
 static int install(const char *path)
 {
-    static const char *const part[3] = { "kernel", "runtime", "boot manifest" };
-    UCHAR head[sizeof(shz_update_header_t) + SHZ_UPDATE_SIG_BYTES], *buf;
+    unsigned char head[sizeof(shz_update_header_t) + SHZ_UPDATE_SIG_BYTES];
     shz_update_header_t h;
-    ULONG64 bytes[3], off = SHZ_UPDATE_PAYLOAD_OFFSET, done;
-    unsigned k;
+    unsigned last = 0;
     NTSTATUS st;
     HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
     if (f == INVALID_HANDLE_VALUE) {
         printf("%s: cannot open (error %lu)\n", path, GetLastError());
         return 1;
     }
-    buf = VirtualAlloc(0, CHUNK, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    if (!buf || read_at(f, 0, head, sizeof head)) {
+    if (!upd_header(f, head, &h)) {
         printf("%s: not an update package\n", path);
-        goto bad;
-    }
-    memcpy(&h, head, sizeof h);
-    if (!shz_update_header_ok(&h)) {
-        printf("%s: not an update package\n", path);
-        goto bad;
+        CloseHandle(f);
+        return 1;
     }
     printf("update %.32s, release %llu\n", h.version_name, (unsigned long long)h.release);
-    st = NtShzUpdate(SHZ_UPDATE_BEGIN, 0, head, sizeof head);
-    if (st) {
-        fail("Update refused", st);
-        goto bad;
-    }
-    bytes[0] = h.kernel_bytes;
-    bytes[1] = h.initrd_bytes;
-    bytes[2] = h.manifest_bytes;
-    for (k = 0; k < 3; ++k) {
-        printf("writing %s (%llu bytes)\n", part[k], (unsigned long long)bytes[k]);
-        for (done = 0; done < bytes[k];) {
-            const DWORD n = bytes[k] - done > CHUNK ? CHUNK : (DWORD)(bytes[k] - done);
-            if (read_at(f, off + done, buf, n)) {
-                printf("%s: the package is truncated\n", path);
-                goto bad;
-            }
-            st = NtShzUpdate(SHZ_UPDATE_WRITE, SHZ_UPDATE_PART(k, done), buf, n);
-            if (st) {
-                fail("Writing the update failed", st);
-                goto bad;
-            }
-            done += n;
-        }
-        off += (bytes[k] + 511) & ~511ull;
-    }
-    printf("checking what was written\n");
-    st = NtShzUpdate(SHZ_UPDATE_COMMIT, 0, 0, 0);
-    if (st) {
-        fail("The update was not accepted", st);
-        goto bad;
-    }
+    st = upd_send(f, progress, &last);
     CloseHandle(f);
+    if (st) return fail("The update was not installed", st);
     printf("The update is ready. Restart to use it; if it does not come up, the current system returns by itself.\n");
     return 0;
-bad:
-    CloseHandle(f);
-    return 1;
 }
 
 int main(int argc, char **argv)

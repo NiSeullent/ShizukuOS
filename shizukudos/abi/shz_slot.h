@@ -157,6 +157,7 @@ enum {
     SHZ_UPDATE_F_SLOTS = 1,      /* this installation has update slots */
     SHZ_UPDATE_F_KEY = 2,        /* the kernel carries a key to verify updates with */
     SHZ_UPDATE_F_TRIAL = 4,      /* running a pending system that is not confirmed yet */
+    SHZ_UPDATE_F_RECOVERY = 8,   /* started from the boot menu's recovery entry */
 };
 typedef struct {
     uint32_t size;               /* 64 */

@@ -22,7 +22,17 @@ int main(int argc,char **argv) {
  if(argc>1&&(!strcmp(argv[1],"--enroll")||!strcmp(argv[1],"--register"))) {op=SHZ_AUTH_REGISTER;req.roles=!strcmp(argv[1],"--enroll")?SHZ_ROLE_ADMIN:0;i++;}
  else if(argc>1&&!strcmp(argv[1],"--login")){op=SHZ_AUTH_LOGIN_LAUNCH;i++;}
  else if(argc>1&&!strcmp(argv[1],"--sandbox")){op=SHZ_AUTH_SANDBOX_LAUNCH;i++;}
- if(op!=SHZ_AUTH_SANDBOX_LAUNCH) {if(i>=argc||copy(req.user,sizeof req.user,argv[i++]))goto usage;}
+ if(op!=SHZ_AUTH_SANDBOX_LAUNCH) {
+  if(i>=argc)goto usage;
+  if(op==SHZ_AUTH_ELEVATE_LAUNCH&&!strcmp(argv[i],"--self")) {    /* the account that is signed in */
+   shz_auth_name n={0};
+   st=NtShzToken(SHZ_AUTH_NAME,0,sizeof n,(ULONG_PTR)&n);
+   if(st||n.version!=SHZ_AUTH_VERSION||!n.user[0]){printf("No signed-in account to elevate: %08x\n",(unsigned)st);return SHZ_ELEVATE_EXIT_REFUSED;}
+   n.user[sizeof n.user-1]=0;
+   if(copy(req.user,sizeof req.user,n.user))goto usage;
+   i++;
+  } else if(copy(req.user,sizeof req.user,argv[i++]))goto usage;
+ }
  if(op!=SHZ_AUTH_REGISTER) {
   if(i>=argc||copy(req.image,sizeof req.image,argv[i++]))goto usage;
   if(i<argc){if(i+1!=argc||copy(req.command,sizeof req.command,argv[i]))goto usage;}else if(copy(req.command,sizeof req.command,req.image))goto usage;

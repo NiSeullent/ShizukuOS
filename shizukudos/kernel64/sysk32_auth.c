@@ -834,6 +834,18 @@ int32_t shz_auth_syscall(process_t *p,uint64_t op,uint64_t input,uint64_t bytes,
         return copy_to_user(p,output,&reply,sizeof reply)?STATUS_ACCESS_VIOLATION:0;
     }
     if(op>=SHZ_AUTH_LOCK&&op<=SHZ_AUTH_PASSWORD)return lock_syscall(p,op,input,bytes,output);
+    if(op==SHZ_AUTH_NAME) {
+        shz_auth_name n;uint32_t i;
+        if(input||bytes!=sizeof n)return STATUS_INVALID_PARAMETER;
+        who=subject(p);
+        if(who.flags||!who.uid)return STATUS_ACCESS_DENIED;
+        memset(&n,0,sizeof n);n.version=SHZ_AUTH_VERSION;
+        mutex_lock(&authority_lock);
+        for(i=0;i<authority.count;i++)if(authority.accounts[i].uid==who.uid){memcpy(n.user,authority.accounts[i].name,sizeof n.user-1);break;}
+        mutex_unlock(&authority_lock);
+        if(!n.user[0])return STATUS_ACCESS_DENIED;
+        return copy_to_user(p,output,&n,sizeof n)?STATUS_ACCESS_VIOLATION:0;
+    }
     if(op<SHZ_AUTH_REGISTER||op>SHZ_AUTH_SANDBOX_LAUNCH||bytes!=sizeof req)return STATUS_INVALID_PARAMETER;
     memset(&req,0,sizeof req);
     if(copy_from_user(p,&req,input,sizeof req)){st=STATUS_ACCESS_VIOLATION;goto done;}

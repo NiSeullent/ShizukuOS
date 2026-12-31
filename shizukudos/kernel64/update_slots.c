@@ -359,6 +359,7 @@ static int32_t op_query(process_t *p, uint64_t uout, uint64_t len)
     if (key_bytes(key)) st.flags |= SHZ_UPDATE_F_KEY;
     st.booted = (uint8_t)u.booted;
     if (u.trial) st.flags |= SHZ_UPDATE_F_TRIAL;
+    if (k64_cmdline_has("shz.recovery")) st.flags |= SHZ_UPDATE_F_RECOVERY;
     if (!locate() && !current_record(&r, copy, &cur)) {
         st.flags |= SHZ_UPDATE_F_SLOTS;
         st.active = r.active;
