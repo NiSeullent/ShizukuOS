@@ -1,0 +1,2 @@
+{"libs": [], "extra_includes": ["shizukudos/win64/apps/shzwlan"],
+ "description": "ShizukuOS WLAN API (client of the shzwlan service)"}

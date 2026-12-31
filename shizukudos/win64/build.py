@@ -333,9 +333,12 @@ def build_sys_apps(module_libs=(), crt_obj=None):
         exe = OUT / f"{d.name}.exe"
         crt = W64 / "crt"
         subsystem = "windows" if d.name in GUI_APPS else "console"
+        deps = {}
+        if (d / "build_deps.py").is_file():         # pinned third-party objects of one program (shzwlan: Mbed TLS)
+            deps = __import__("runpy").run_path(str(d / "build_deps.py"))["build"](OUT, CC)
         cmd = [CC, *COMMON, "-nostdlib", "-Wl,--entry,ShzStart", f"-Wl,--subsystem,{subsystem}", "-Wl,--kill-at",
                "-Wl,--image-base,0x140000000", "-I", W64 / "include", "-I", crt, "-I", d, "-isystem", OUT / "sdk" / "include", "-D_UCRT", "-D__USE_MINGW_ANSI_STDIO=0",
-               "-I", W64 / "appkit", *src,
+               "-I", W64 / "appkit", *deps.get("cflags", []), *src, *deps.get("libs", []),
                crt_obj if crt_obj is not None else crt / "shzcrt.c",
                version_obj(f"{d.name}.exe", f"ShizukuOS development {d.name}", verres.VFT_APP),
                "-L", OUT, "-lkernel32", "-lntdll", *[f"-l{l}" for l in module_libs], "-lgcc", "-o", exe]

@@ -39,7 +39,7 @@ int main(void)
 {
     static const unsigned char address[4]={127,0,0,1}, unknown[4]={192,0,2,255};
     WSADATA data;
-    WSAPROTOCOL_INFOA a[2];WSAPROTOCOL_INFOW w[2];
+    WSAPROTOCOL_INFOA a[4];WSAPROTOCOL_INFOW w[4];
     DWORD size,wide_size,exit_code=1;
     struct servent *service;
     struct protoent *protocol;
@@ -80,7 +80,7 @@ int main(void)
     size=0;
     CHECK(WSAEnumProtocolsA(NULL,NULL,&size)==SOCKET_ERROR && WSAGetLastError()==WSAENOBUFS && size==sizeof a,"ANSI enum reports exact A byte requirement");
     size=sizeof a;wide_size=sizeof w;
-    CHECK(WSAEnumProtocolsA(NULL,a,&size)==2 && WSAEnumProtocolsW(NULL,w,&wide_size)==2,"real ANSI and wide enumerations expose the two actual transport providers");
+    CHECK(WSAEnumProtocolsA(NULL,a,&size)==4 && WSAEnumProtocolsW(NULL,w,&wide_size)==4,"real ANSI and wide enumerations expose the four actual transport providers");
     CHECK(size==sizeof a && wide_size==sizeof w && !memcmp(&a[0],&w[0],offsetof(WSAPROTOCOL_INFOA,szProtocol))
           && !memcmp(&a[1],&w[1],offsetof(WSAPROTOCOL_INFOA,szProtocol)),"actual A/W transport numeric metadata is identical with distinct structure sizes");
     CHECK(a[0].iProtocol==IPPROTO_TCP && a[1].iProtocol==IPPROTO_UDP && a[0].iAddressFamily==AF_INET
@@ -89,7 +89,7 @@ int main(void)
     CHECK(socket_handle!=INVALID_SOCKET,"actual enumerated ANSI TCP metadata opens a genuine socket");
     if (socket_handle!=INVALID_SOCKET) CHECK(closesocket(socket_handle)==0,"genuine TCP socket closes");
     size=sizeof a;
-    CHECK(WSAEnumProtocolsA(only_udp,a,&size)==1 && size==sizeof a[0] && a[0].iProtocol==IPPROTO_UDP,"ANSI enum filters real UDP and returns exact single-record bytes");
+    CHECK(WSAEnumProtocolsA(only_udp,a,&size)==2 && size==2*sizeof a[0] && a[0].iProtocol==IPPROTO_UDP && a[1].iAddressFamily==AF_INET6,"ANSI enum filters real UDP (IPv4 and IPv6) and returns exact record bytes");
     size=0;CHECK(WSAEnumProtocolsA(no_protocol,NULL,&size)==0 && size==0,"absent protocol filter returns a genuinely empty catalogue");
     host=gethostbyaddr((const char *)address,4,AF_INET);protocol=getprotobyname("tcp");
     acquired=CreateEventW(NULL,TRUE,FALSE,NULL);release_worker=CreateEventW(NULL,TRUE,FALSE,NULL);

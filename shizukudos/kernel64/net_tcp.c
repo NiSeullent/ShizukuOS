@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * TCP (RFC 793, with RFC 1122 / 5681 / 5961 / 6298 / 6528 behaviour). See net.h for the list of what is NOT implemented
+ * TCP over IPv4 and IPv6 (RFC 793 / 9293, with RFC 1122 / 5681 / 5961 / 6298 / 6528 behaviour and RFC 8201 path MTU for IPv6).
+ * See net.h for the list of what is NOT implemented
  * (window scaling, SACK, timestamps).
  *
  * Data model: a connection is a tcb_t on g_tcbs. The application's socket points at it (sock->tcb / tcb->sock). When the
@@ -31,6 +32,7 @@ enum { F_FIN = 0x01, F_SYN = 0x02, F_RST = 0x04, F_PSH = 0x08, F_ACK = 0x10 };
 #define KA_INTVL_MS 1000u
 #define KA_PROBES 10
 #define DEF_MSS 536u
+#define DEF_MSS6 1220u                                  /* RFC 9293 3.7.1: IPv6 default without an MSS option */
 
 static int ack_dirty;
 static uint32_t isn_secret;
@@ -53,16 +55,21 @@ static uint32_t min32(uint32_t a, uint32_t b) { return a < b ? a : b; }
 static uint32_t max32(uint32_t a, uint32_t b) { return a > b ? a : b; }
 
 /* RFC 6528: ISN = M (4 microsecond clock) + F(4-tuple, secret), F an FNV-1a hash here. */
-static uint32_t make_isn(ip4_t lip, uint16_t lport, ip4_t rip, uint16_t rport)
+static uint32_t make_isn(const ip6_t *lip, uint16_t lport, const ip6_t *rip, uint16_t rport)
 {
     uint32_t h = 2166136261u;
-    const uint32_t v[5] = {lip, rip, ((uint32_t)lport << 16) | rport, isn_secret, isn_secret ^ 0x5bd1e995u};
+    uint32_t v[11];
     unsigned i, b;
-    if (!isn_secret) {
+    if (!isn_secret)
         isn_secret = net_rand32() | 1;
-        return make_isn(lip, lport, rip, rport);
+    for (i = 0; i < 4; ++i) {
+        v[i] = rd32(lip->b + 4 * i);
+        v[4 + i] = rd32(rip->b + 4 * i);
     }
-    for (i = 0; i < 5; ++i)
+    v[8] = ((uint32_t)lport << 16) | rport;
+    v[9] = isn_secret;
+    v[10] = isn_secret ^ 0x5bd1e995u;
+    for (i = 0; i < 11; ++i)
         for (b = 0; b < 32; b += 8) {
             h ^= (v[i] >> b) & 255;
             h *= 16777619u;
@@ -187,25 +194,28 @@ static tcb_t *tcb_alloc(sock_t *for_sock, uint32_t sndlim, uint32_t rcvlim)
     return t;
 }
 
-static tcb_t *tcb_lookup(ip4_t lip, uint16_t lport, ip4_t rip, uint16_t rport)
+static tcb_t *tcb_lookup(const ip6_t *lip, uint16_t lport, const ip6_t *rip, uint16_t rport)
 {
     tcb_t *t;
     for (t = g_tcbs; t; t = t->next)
-        if (t->lport == lport && t->rport == rport && t->rip == rip && t->lip == lip && t->state != TCPS_CLOSED)
+        if (t->lport == lport && t->rport == rport && ip6_eq(&t->rip, rip) && ip6_eq(&t->lip, lip) && t->state != TCPS_CLOSED)
             return t;
     return 0;
 }
 
-static sock_t *find_listener(ip4_t dst, uint16_t dport)
+static sock_t *find_listener(const ip6_t *dst, uint16_t dport)
 {
-    sock_t *s, *any = 0;
+    sock_t *s, *best = 0;
+    int best_score = -1;
     for (s = g_socks; s; s = s->next)
         if (s->type == SK_STREAM && s->listening && !s->dead && s->lport == dport) {
-            if (s->lip == dst) return s;
-            if (!s->lip) any = s;
+            const int score = sock_local_score(s, dst);
+            if (score > best_score) { best = s; best_score = score; }
         }
-    return any;
+    return best;
 }
+
+static uint32_t ip_overhead(const ip6_t *peer) { return ip6_is_v4(peer) ? 40 : 60; }     /* IP + TCP headers */
 
 /* ---------------------------------------------------------------- segment transmission */
 static uint32_t rcv_window(tcb_t *t)
@@ -241,9 +251,9 @@ static void xmit(tcb_t *t, uint32_t seq, uint8_t flags, uint32_t data_off, uint3
     if (with_mss) { s[20] = 2; s[21] = 4; wr16(s + 22, (uint16_t)mss_opt); }
     if (data_len)
         bq_peek(&t->sndq, data_off, s + hlen, data_len);
-    wr16(s + 16, csum_fold(csum_pseudo(t->lip, t->rip, IPPROTO_TCP_, hlen + data_len) + csum_add(0, s, hlen + data_len)));
+    wr16(s + 16, csum_fold(net_csum_pseudo(&t->lip, &t->rip, IPPROTO_TCP_, hlen + data_len) + csum_add(0, s, hlen + data_len)));
     NSTAT(NS_TCP_TX);
-    ip_output(IPPROTO_TCP_, t->lip, t->rip, s, hlen + data_len, 0);
+    net_output(IPPROTO_TCP_, &t->lip, &t->rip, s, hlen + data_len);
     if (flags & F_ACK) {
         t->ack_pending = 0; t->ack_now = 0; t->ack_deadline = 0; t->rx_unacked = 0;
     }
@@ -252,8 +262,8 @@ static void xmit(tcb_t *t, uint32_t seq, uint8_t flags, uint32_t data_off, uint3
 static uint32_t local_mss(tcb_t *t)
 {
     uint32_t mtu = NET_MTU;
-    ip_route_src(t->rip, 0, &mtu);
-    return mtu - 40;
+    net_route_src(&t->rip, 0, &mtu);
+    return mtu - ip_overhead(&t->rip);
 }
 
 static void send_ack(tcb_t *t) { xmit(t, t->snd_nxt, F_ACK, 0, 0, 0, 0); }
@@ -264,7 +274,7 @@ static void send_syn(tcb_t *t, int with_ack)
 }
 
 /* RST for a segment that matches no connection (RFC 793 p.65). */
-static void reply_rst(ip4_t lip, ip4_t rip, uint16_t lport, uint16_t rport, uint32_t seq, uint32_t ack, uint8_t flags, uint32_t slen)
+static void reply_rst(const ip6_t *lip, const ip6_t *rip, uint16_t lport, uint16_t rport, uint32_t seq, uint32_t ack, uint8_t flags, uint32_t slen)
 {
     uint8_t *s = g_l4;
     uint32_t rseq, rack;
@@ -273,9 +283,9 @@ static void reply_rst(ip4_t lip, ip4_t rip, uint16_t lport, uint16_t rport, uint
     else { rseq = 0; rack = seq + slen; rf = F_RST | F_ACK; }
     wr16(s, lport); wr16(s + 2, rport); wr32(s + 4, rseq); wr32(s + 8, rack);
     s[12] = 5 << 4; s[13] = rf; wr16(s + 14, 0); wr16(s + 16, 0); wr16(s + 18, 0);
-    wr16(s + 16, csum_fold(csum_pseudo(lip, rip, IPPROTO_TCP_, 20) + csum_add(0, s, 20)));
+    wr16(s + 16, csum_fold(net_csum_pseudo(lip, rip, IPPROTO_TCP_, 20) + csum_add(0, s, 20)));
     NSTAT(NS_TCP_RST_TX); NSTAT(NS_TCP_TX);
-    ip_output(IPPROTO_TCP_, lip, rip, s, 20, 0);
+    net_output(IPPROTO_TCP_, lip, rip, s, 20);
 }
 
 static void send_rst_conn(tcb_t *t)
@@ -283,9 +293,9 @@ static void send_rst_conn(tcb_t *t)
     uint8_t *s = g_l4;
     wr16(s, t->lport); wr16(s + 2, t->rport); wr32(s + 4, t->snd_nxt); wr32(s + 8, t->rcv_nxt);
     s[12] = 5 << 4; s[13] = F_RST | F_ACK; wr16(s + 14, 0); wr16(s + 16, 0); wr16(s + 18, 0);
-    wr16(s + 16, csum_fold(csum_pseudo(t->lip, t->rip, IPPROTO_TCP_, 20) + csum_add(0, s, 20)));
+    wr16(s + 16, csum_fold(net_csum_pseudo(&t->lip, &t->rip, IPPROTO_TCP_, 20) + csum_add(0, s, 20)));
     NSTAT(NS_TCP_RST_TX); NSTAT(NS_TCP_TX);
-    ip_output(IPPROTO_TCP_, t->lip, t->rip, s, 20, 0);
+    net_output(IPPROTO_TCP_, &t->lip, &t->rip, s, 20);
 }
 
 /* ---------------------------------------------------------------- output engine */
@@ -391,27 +401,33 @@ static uint32_t retransmit_one(tcb_t *t)
 }
 
 /* ---------------------------------------------------------------- connection setup */
-tcb_t *tcp_connect(sock_t *s, ip4_t dst, uint16_t dport, int32_t *err)
+tcb_t *tcp_connect(sock_t *s, const ip6_t *dst, uint16_t dport, int32_t *err)
 {
-    ip4_t src;
+    ip6_t src;
     uint32_t mtu;
     tcb_t *t;
-    int32_t st = ip_route_src(dst, &src, &mtu);
+    int32_t st;
+    const int v4 = ip6_is_v4(dst);
+    if (v4 ? s->family == SHZ_AF_INET6 && s->v6only : s->family != SHZ_AF_INET6) { *err = NET_ERR(WSAENETUNREACH); return 0; }
+    st = net_route_src(dst, &src, &mtu);
     if (st) { *err = st; return 0; }
-    if (s->lip) src = s->lip;
+    if (!ip6_is_null(&s->lip)) {
+        if (ip6_is_v4(&s->lip) != v4) { *err = NET_ERR(WSAENETUNREACH); return 0; }   /* bound to the other family */
+        src = s->lip;
+    }
     if (!s->lport) {
         s->lport = sock_alloc_port(SK_STREAM);
         if (!s->lport) { *err = NET_ERR(WSAEADDRINUSE); return 0; }
         s->bound = 1;
     }
-    if (tcb_lookup(src, s->lport, dst, dport)) { *err = NET_ERR(WSAEADDRINUSE); return 0; }
+    if (tcb_lookup(&src, s->lport, dst, dport)) { *err = NET_ERR(WSAEADDRINUSE); return 0; }
     t = tcb_alloc(s, s->sndbuf, s->rcvbuf);
     if (!t) { *err = STATUS_NO_MEMORY; return 0; }
     t->sock = s;
-    t->lip = src; t->lport = s->lport; t->rip = dst; t->rport = dport;
-    t->iss = make_isn(src, s->lport, dst, dport);
+    t->lip = src; t->lport = s->lport; t->rip = *dst; t->rport = dport;
+    t->iss = make_isn(&src, s->lport, dst, dport);
     t->snd_una = t->snd_nxt = t->snd_max = t->iss;
-    t->mss = min32(mtu - 40, 65535);
+    t->mss = min32(mtu - ip_overhead(dst), 65535);
     t->state = TCPS_SYN_SENT;
     t->last_rx = net_now();
     t->rcv_adv = 0;
@@ -420,8 +436,8 @@ tcb_t *tcp_connect(sock_t *s, ip4_t dst, uint16_t dport, int32_t *err)
     t->rtt_timing = 1; t->rtt_seq = t->iss + 1; t->rtt_start = net_now();
     arm_rtx(t);
     s->tcb = t;
-    s->lip = s->lip ? s->lip : src;
-    s->rip = dst; s->rport = dport;
+    if (ip6_is_null(&s->lip)) s->lip = src;
+    s->rip = *dst; s->rport = dport;
     return t;
 }
 
@@ -448,7 +464,8 @@ tcb_t *tcp_accept_dequeue(sock_t *l)
     return t;
 }
 
-static void passive_open(sock_t *l, ip4_t src, ip4_t dst, uint16_t sport, uint16_t dport, uint32_t seq, uint32_t wnd, uint32_t peer_mss)
+static void passive_open(sock_t *l, const ip6_t *src, const ip6_t *dst, uint16_t sport, uint16_t dport, uint32_t seq,
+                         uint32_t wnd, uint32_t peer_mss)
 {
     tcb_t *c, *t;
     uint32_t pending = l->acc_count, mtu = NET_MTU;
@@ -457,18 +474,18 @@ static void passive_open(sock_t *l, ip4_t src, ip4_t dst, uint16_t sport, uint16
             ++pending;
     if (pending >= l->backlog)
         return;                                             /* queue full: drop the SYN, the peer retries */
-    ip_route_src(src, 0, &mtu);
+    net_route_src(src, 0, &mtu);
     t = tcb_alloc(0, l->sndbuf, l->rcvbuf);
     if (!t)
         return;
     t->parent = l;
     t->passive = 1;
-    t->lip = dst; t->lport = dport; t->rip = src; t->rport = sport;
+    t->lip = *dst; t->lport = dport; t->rip = *src; t->rport = sport;
     t->irs = seq;
     t->rcv_nxt = seq + 1;
     t->iss = make_isn(dst, dport, src, sport);
     t->snd_una = t->iss;
-    t->mss = min32(peer_mss ? peer_mss : DEF_MSS, mtu - 40);
+    t->mss = min32(peer_mss ? peer_mss : ip6_is_v4(src) ? DEF_MSS : DEF_MSS6, mtu - ip_overhead(src));
     if (t->mss < 64) t->mss = 64;
     t->snd_wnd = wnd; t->snd_wl1 = seq; t->snd_wl2 = 0;
     t->state = TCPS_SYN_RCVD;
@@ -559,13 +576,37 @@ void tcp_sock_closed(sock_t *s)
         t->tw_deadline = net_now() + FIN_WAIT2_MS;
 }
 
-/* ARP for `nexthop` failed: connections still in SYN_SENT towards it cannot ever complete. */
-void tcp_host_unreachable(ip4_t nexthop)
+/* ARP / neighbor discovery for `nexthop` failed: connections still in SYN_SENT towards it cannot ever complete. */
+void tcp_host_unreachable(const ip6_t *nexthop)
 {
     tcb_t *t;
     for (t = g_tcbs; t; t = t->next)
-        if (t->state == TCPS_SYN_SENT && net_nexthop(t->rip) == nexthop)
-            tcb_die(t, NET_ERR(WSAEHOSTUNREACH));
+        if (t->state == TCPS_SYN_SENT) {
+            const ip6_t hop = net_nexthop(&t->rip);
+            if (ip6_eq(&hop, nexthop))
+                tcb_die(t, NET_ERR(WSAEHOSTUNREACH));
+        }
+}
+
+/* An ICMPv6 error quoting one of our segments (RFC 5927: the quoted sequence number must be in flight). Packet Too Big
+ * lowers the MSS and resends; "unreachable" is fatal only while connecting (a soft error afterwards, RFC 1122 4.2.3.9). */
+int tcp_icmp6_error(const ip6_t *lip, uint16_t lport, const ip6_t *rip, uint16_t rport, uint32_t seq, uint32_t mtu, int32_t err)
+{
+    tcb_t *t = tcb_lookup(lip, lport, rip, rport);
+    if (!t || SEQ_LT(seq, t->snd_una) || SEQ_GEQ(seq, t->snd_max))
+        return 0;
+    if (mtu) {
+        const uint32_t mss = max32(mtu, IP6_MIN_MTU) - 60;
+        if (mss < t->mss && t->state != TCPS_SYN_SENT && t->state != TCPS_SYN_RCVD) {
+            t->mss = mss;
+            t->snd_nxt = t->snd_una;                        /* everything in flight was cut at the old size: resend */
+            t->rtt_timing = 0;
+            tcp_output(t);
+        }
+    } else if (t->state == TCPS_SYN_SENT && seq == t->iss) {
+        tcb_die(t, err);
+    }
+    return 1;
 }
 
 static void enter_time_wait(tcb_t *t)
@@ -730,7 +771,7 @@ static void segment_for_tcb(tcb_t *t, uint32_t seq, uint32_t ack, uint8_t flags,
         const int ack_ok = (flags & F_ACK) && SEQ_GT(ack, t->iss) && SEQ_LEQ(ack, t->snd_nxt);
         if ((flags & F_ACK) && !ack_ok) {
             if (!(flags & F_RST))
-                reply_rst(t->lip, t->rip, t->lport, t->rport, seq, ack, flags, slen);
+                reply_rst(&t->lip, &t->rip, t->lport, t->rport, seq, ack, flags, slen);
             return;
         }
         if (flags & F_RST) {
@@ -742,7 +783,7 @@ static void segment_for_tcb(tcb_t *t, uint32_t seq, uint32_t ack, uint8_t flags,
         t->irs = seq;
         t->rcv_nxt = seq + 1;
         if (peer_mss) t->mss = min32(t->mss, peer_mss);
-        else t->mss = min32(t->mss, DEF_MSS);
+        else t->mss = min32(t->mss, ip6_is_v4(&t->rip) ? DEF_MSS : DEF_MSS6);
         if (t->mss < 64) t->mss = 64;
         t->rcv_adv = t->rcv_nxt + min32(t->rcvq.limit, 65535);
         if (ack_ok) {
@@ -808,7 +849,7 @@ static void segment_for_tcb(tcb_t *t, uint32_t seq, uint32_t ack, uint8_t flags,
             t->rtt_timing = 0;
             established(t, seq, ack, wnd);
         } else {
-            reply_rst(t->lip, t->rip, t->lport, t->rport, seq, ack, flags, slen);
+            reply_rst(&t->lip, &t->rip, t->lport, t->rport, seq, ack, flags, slen);
             return;
         }
     }
@@ -900,7 +941,7 @@ static void segment_for_tcb(tcb_t *t, uint32_t seq, uint32_t ack, uint8_t flags,
         send_ack(t);
 }
 
-void tcp_input(ip4_t src, ip4_t dst, const uint8_t *seg, uint32_t len)
+void tcp_input(const ip6_t *src, const ip6_t *dst, const uint8_t *seg, uint32_t len)
 {
     uint32_t hlen, seq, ack, wnd, dlen, slen, peer_mss = 0, i;
     uint16_t sport, dport;
@@ -913,9 +954,10 @@ void tcp_input(ip4_t src, ip4_t dst, const uint8_t *seg, uint32_t len)
     hlen = (uint32_t)(seg[12] >> 4) * 4;
     if (hlen < 20 || hlen > len)
         return;
-    if (ip_is_broadcast(dst) || ip_is_broadcast(src))
+    if (ip6_is_v4(dst) ? ip_is_broadcast(ip6_to4(dst)) || ip_is_broadcast(ip6_to4(src))
+                       : ip6_is_multicast(dst) || ip6_is_multicast(src) || ip6_is_any(src))
         return;
-    if (csum_fold(csum_pseudo(src, dst, IPPROTO_TCP_, len) + csum_add(0, seg, len)) != 0) {
+    if (csum_fold(net_csum_pseudo(src, dst, IPPROTO_TCP_, len) + csum_add(0, seg, len)) != 0) {
         NSTAT(NS_TCP_BAD_CSUM);
         return;
     }
@@ -1064,7 +1106,9 @@ unsigned tcp_dump(uint8_t *out, unsigned max_entries)
     tcb_t *t;
     struct shz_tcp_row *rows = (struct shz_tcp_row *)out;
     for (t = g_tcbs; t && n < max_entries; t = t->next) {
-        rows[n].lip_be = bs32(t->lip); rows[n].rip_be = bs32(t->rip);
+        if (!ip6_is_v4(&t->rip))
+            continue;                                       /* the table ABI is the IPv4 MIB_TCPTABLE */
+        rows[n].lip_be = bs32(ip6_to4(&t->lip)); rows[n].rip_be = bs32(ip6_to4(&t->rip));
         rows[n].lport = t->lport; rows[n].rport = t->rport;
         rows[n].state = t->state;
         rows[n].snd_una = t->snd_una; rows[n].snd_nxt = t->snd_nxt; rows[n].rcv_nxt = t->rcv_nxt;
