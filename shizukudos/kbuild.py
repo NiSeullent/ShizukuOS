@@ -11,6 +11,8 @@ header, and have independent entry code, descriptor tables, memory managers and 
 import argparse
 from contextlib import ExitStack
 import json
+import os
+import re
 import shutil
 import struct
 import sys
@@ -45,6 +47,18 @@ def dead_screen_sources():
 def kernel_font_sources():
     # The same licensed glyph data and allocation-free rasterizer as GDI32.
     return [SHZ / "win64/dlls/gdi32" / name for name in ("gdi_font.c", "gdi_font_data.c")]
+
+
+def update_flags():
+    """This build's release number and the public key that signed updates must carry (kernel64/update_slots.c).
+    Without SHIZUKU_UPDATE_PUBKEY the kernel refuses every update."""
+    release = os.environ.get("SHIZUKU_RELEASE", "1")
+    key = os.environ.get("SHIZUKU_UPDATE_PUBKEY", "")
+    if not release.isdigit() or not 0 < int(release) < 2**63:
+        sys.exit("SHIZUKU_RELEASE must be a positive number")
+    if key and not re.fullmatch("[0-9a-f]{64}", key):
+        sys.exit("SHIZUKU_UPDATE_PUBKEY must be 64 lower-case hex digits (a raw Ed25519 public key)")
+    return [f"-DSHZ_RELEASE={int(release)}ull"] + ([f'-DSHZ_UPDATE_PUBKEY_HEX="{key}"'] if key else [])
 
 
 def standalone64_extra_sources():
@@ -264,7 +278,7 @@ def build_all(args, stack, private_finalize=None):
     # Same sources with SHZ_STANDALONE: hypercalls served in-kernel over COM1/PIT/RTC so it boots under QEMU TCG.
     # The standalone profile is the only one with a disk: the original AHCI core (drivers/ahci_native) is linked
     # behind kernel64/ahci_blk.c; under the Supervisor no device is passed through and the block registry stays empty.
-    k64s = build_kernel("kernel64s", "kernel64", K64_FLAGS + ["-DSHZ_STANDALONE"] + (["-DSHZ_NATIVE_INSTALLER_RELEASE"] if release else []) + private_flags, "elf64", "elf_x86_64",
+    k64s = build_kernel("kernel64s", "kernel64", K64_FLAGS + ["-DSHZ_STANDALONE"] + (["-DSHZ_NATIVE_INSTALLER_RELEASE"] if release else []) + private_flags + update_flags(), "elf64", "elf_x86_64",
                         "KERNEL64S.BIN", extra_c=[*standalone64_extra_sources(), *dead_screen_sources(), *([release["source"]] if release else [])])
     stub = build_standalone_stub()
     k32s = build_kernel("kernel32s", "kernel32", K32_FLAGS + ["-DSHZ_STANDALONE"], "elf32", "elf_i386", "KERNEL32S.BIN",

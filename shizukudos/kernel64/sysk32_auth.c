@@ -4,6 +4,7 @@
  * then every registration is committed and read back before it takes effect.
  * W64 endpoint owners obtain subjects only through the endpoint broker below.
  */
+#include "update_slots.h"
 #include "fs.h"
 #include "auth_policy.h"
 #include "sfs_mount.h"
@@ -370,6 +371,14 @@ int shz_auth_saw_force_allowed(process_t *p) {
     /* CHARBOMBA never inherits the anonymous development-mode bypass. */
     return realm_active() && s.uid && s.roles==SHZ_ROLE_ADMIN &&
            s.integrity>=0x3000 && !s.flags;
+}
+/* Installing, rolling back or confirming a system update changes what the next start runs: an elevated
+ * administrator once accounts exist. */
+int shz_auth_update_allowed(process_t *p) {
+    shz_subject s=subject(p);
+    if(s.flags)return 0;
+    if(!realm_active()&&!is_logon_broker(p))return 1;
+    return s.uid&&s.roles==SHZ_ROLE_ADMIN&&s.integrity>=0x3000;
 }
 int shz_auth_sound_control_allowed(process_t *p) {
     shz_subject s;binding *b;int denied;uint64_t f;

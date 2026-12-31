@@ -3,6 +3,7 @@
  * overrides its weak handler below from its own file (registry.c, gfx*.c, net*.c, ...), so adding a subsystem never
  * edits shared code. A number inside a range but unknown to the owner returns STATUS_INVALID_SYSTEM_SERVICE.
  */
+#include "update_slots.h"
 #include "proc_internal.h"
 
 #define EXT_WEAK(name) int32_t __attribute__((weak)) name(process_t *cur, struct regs *r, uint32_t num, uint64_t a1, \
@@ -26,6 +27,7 @@ EXT_WEAK(sys_ext_bt)                  /* Bluetooth service, 0x110 (kernel64/bthc
 int32_t sysext_dispatch(process_t *cur, struct regs *r, uint32_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4)
 {
     if (num == SYS_NtShzBluetooth) return sys_ext_bt(cur, r, num, a1, a2, a3, a4);
+    if (num == SYS_NtShzUpdate) return k64_update_syscall(cur, (uint32_t)a1, a2, a3, a4);
     if (num == SYS_NtShzSaw) return sys_ext_saw(cur, r, num, a1, a2, a3, a4);
     if (num >= 0x50 && num < 0x60) return sys_ext_registry(cur, r, num, a1, a2, a3, a4);
     if (num >= 0x60 && num < 0x80) return sys_ext_graphics(cur, r, num, a1, a2, a3, a4);

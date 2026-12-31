@@ -527,6 +527,8 @@
     "NtShzPortReply": 524,
     "ZwShzPortReply": 525,
     "NtShzBluetooth": 526,
-    "ZwShzBluetooth": 527
+    "ZwShzBluetooth": 527,
+    "NtShzUpdate": 528,
+    "ZwShzUpdate": 529
   }
 }
