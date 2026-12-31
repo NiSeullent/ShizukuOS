@@ -384,6 +384,28 @@ static uint32_t account_sid(uint32_t uid,uint16_t *out)
     while(d)out[n++]=digits[--d];
     return n;
 }
+/* Sandbox boxes (box.c). Each box has a private hive \REGISTRY\USER\SHZBOX-<key> (account_realm 3, account_uid = key):
+ * its programs see that as their HKCU, read MACHINE and nothing else; only the box owner reaches it from outside. */
+__attribute__((weak)) int shz_box_owns(uint32_t key,const process_t *p){(void)key;(void)p;return 0;}
+static uint32_t box_hive_name(uint32_t key,uint16_t out[16])
+{
+    static const char prefix[]="SHZBOX-",digits[]="0123456789abcdef";
+    uint32_t n=0,i;
+    while(prefix[n]){out[n]=(unsigned char)prefix[n];++n;}
+    for(i=0;i<8;++i)out[n++]=(unsigned char)digits[(key>>(28-4*i))&15];
+    return n;
+}
+static int under_machine(const regkey_t *k)
+{
+    while(k->parent&&k->parent!=g_root)k=k->parent;
+    return k==g_machine;
+}
+static void unlink_user(regkey_t *k)
+{
+    regkey_t **pp=&g_user->child;
+    while(*pp&&*pp!=k)pp=&(*pp)->sibling;
+    if(*pp){*pp=k->sibling;--g_user->nsubkeys;}
+}
 static int registry_admin(const shz_subject *s)
 {
     return s->roles==SHZ_ROLE_ADMIN&&s->integrity>=0x3000;
@@ -392,6 +414,11 @@ int32_t reg_access_node(process_t *p,regkey_t *k,uint32_t access)
 {
     shz_subject s;int active;regkey_t *top;
     if(!k||!shz_auth_registry_subject(p,&s,&active))return STATUS_ACCESS_DENIED;
+    if(p->box) {
+        if(k->account_realm==3&&k->account_uid==p->box)return STATUS_SUCCESS;
+        return !(access&REG_WRITE_RIGHTS)&&under_machine(k)?STATUS_SUCCESS:STATUS_ACCESS_DENIED;
+    }
+    if(k->account_realm==3)return shz_box_owns(k->account_uid,p)?STATUS_SUCCESS:STATUS_ACCESS_DENIED;
     if(!active)return STATUS_SUCCESS;
     /* Check epoch before walking parents: retired legacy nodes may be detached. */
     if(k->account_realm==1)return STATUS_ACCESS_DENIED;
@@ -440,6 +467,13 @@ int32_t reg_authorize_path(process_t *p,regkey_t *start,const uint16_t *path,uin
 {
     shz_subject s;int active;uint32_t i=0,end,ownlen,depth=key_depth(start);uint16_t own[64];regkey_t *at=start;
     if(!shz_auth_registry_subject(p,&s,&active))return STATUS_ACCESS_DENIED;
+    {   /* Box walls, checked on the deepest key that already exists along the path. */
+        regkey_t *deep=start;uint32_t j=0;int missing=0;
+        while(j<chars){uint32_t e=j;regkey_t *c;while(e<chars&&path[e]!='\\')++e;
+            c=find_child(deep,path+j,e-j);if(!c){missing=1;break;}deep=c;j=e<chars?e+1:e;}
+        if(p->box||deep->account_realm==3)
+            return reg_access_node(p,deep,access|(create&&missing?KEY_CREATE_SUB_KEY:0));
+    }
     if(!active)return STATUS_SUCCESS;
     if(chars&&path[chars-1]=='\\')--chars;
     if(chars&&path[chars-1]=='\\')return STATUS_OBJECT_NAME_INVALID;
@@ -463,6 +497,60 @@ int32_t reg_authorize_path(process_t *p,regkey_t *start,const uint16_t *path,uin
         if(!at||at->account_realm!=2)return STATUS_ACCESS_DENIED;
     }
     return reg_access_node(p,at,access|(create?KEY_CREATE_SUB_KEY:0));
+}
+
+/* A boxed program's HKCU: "USER\<its SID>\..." (from the root) or "<its SID>\..." (from USER) becomes its box hive.
+ * Returns the new length in `out`, or 0 when the path is left as it is. */
+uint32_t reg_box_redirect(process_t *p,regkey_t *start,const uint16_t *path,uint32_t chars,uint16_t *out,uint32_t cap)
+{
+    shz_subject s;int active;uint32_t i=0,e,n=0,j,ownlen,namelen;uint16_t own[64],name[16];
+    const char *dev=SHZ_USER_SID;
+    if(!p->box)return 0;
+    if(start==g_root) {
+        while(i<chars&&path[i]!='\\')++i;
+        if(!i||find_child(g_root,path,i)!=g_user)return 0;
+        if(i<chars)++i;
+    } else if(start!=g_user)return 0;
+    e=i;while(e<chars&&path[e]!='\\')++e;
+    if(e==i||!shz_auth_registry_subject(p,&s,&active))return 0;
+    for(j=0;dev[j];++j)own[j]=(unsigned char)dev[j];
+    if(name_cmp(path+i,e-i,own,j)) {
+        ownlen=account_sid(s.uid,own);
+        if(name_cmp(path+i,e-i,own,ownlen))return 0;
+    }
+    namelen=box_hive_name(p->box,name);
+    if((uint64_t)i+namelen+(chars-e)>cap)return 0;
+    for(j=0;j<i;++j)out[n++]=path[j];
+    for(j=0;j<namelen;++j)out[n++]=name[j];
+    for(j=e;j<chars;++j)out[n++]=path[j];
+    return n;
+}
+
+int32_t reg_box_hive_create(uint32_t key)
+{
+    static const uint16_t en[]={'E','n','v','i','r','o','n','m','e','n','t'},sw[]={'S','o','f','t','w','a','r','e'};
+    uint16_t name[16];const uint32_t n=box_hive_name(key,name);
+    regkey_t *k,*fresh,*env,*software;
+    reg_lock();
+    k=find_child(g_user,name,n);                   /* never adopt a key someone made earlier under that name */
+    if(k){unlink_user(k);retire_legacy(k);}
+    fresh=key_alloc(name,n,0,0,RK_FIXED);
+    env=fresh?key_alloc(en,11,0,0,0):0;
+    software=env?key_alloc(sw,8,0,0,0):0;
+    if(!software){if(env)key_free_now(env);if(fresh)key_free_now(fresh);reg_unlock();return STATUS_NO_MEMORY;}
+    link_child(g_user,fresh);fresh->account_realm=3;fresh->account_uid=key;
+    link_child(fresh,env);link_child(fresh,software);
+    reg_unlock();
+    return STATUS_SUCCESS;
+}
+
+void reg_box_hive_destroy(uint32_t key)
+{
+    uint16_t name[16];const uint32_t n=box_hive_name(key,name);regkey_t *k;
+    reg_lock();
+    k=find_child(g_user,name,n);
+    if(k&&k->account_realm==3){unlink_user(k);retire_legacy(k);}
+    reg_unlock();
 }
 
 uint32_t reg_key_path(regkey_t *k, uint16_t *out, uint32_t cap)

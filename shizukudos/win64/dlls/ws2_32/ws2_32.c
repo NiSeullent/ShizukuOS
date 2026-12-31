@@ -2225,3 +2225,51 @@ DLLAPI INT WSAAPI WSASetServiceW(LPWSAQUERYSETW lpqsRegInfo, WSAESETSERVICEOP es
     if (lpqsRegInfo->dwNameSpace != NS_ALL && lpqsRegInfo->dwNameSpace != NS_DNS) return fail_code(WSAEINVAL);   /* no provider */
     return fail_code(WSAEOPNOTSUPP);                        /* the DNS namespace answers queries; it cannot register services */
 }
+
+/* "a.b.c.d[:port]", or an IPv6 address with an optional "[...]:port". */
+DLLAPI int WSAAPI WSAStringToAddressW(LPWSTR s, int family, LPWSAPROTOCOL_INFOW info, LPSOCKADDR out, LPINT outlen)
+{
+    char a[80], *host = a, *port = 0, *p;
+    unsigned value = 0;
+    size_t i;
+    int need;
+    (void)info;
+    if (!s || !out || !outlen) { SetLastError(WSAEFAULT); return SOCKET_ERROR; }
+    for (i = 0; s[i] && i < sizeof a - 1; ++i) {
+        if (s[i] > 0x7f) { SetLastError(WSAEINVAL); return SOCKET_ERROR; }
+        a[i] = (char)s[i];
+    }
+    a[i] = 0;
+    if (s[i] || (family != AF_INET && family != AF_INET6)) { SetLastError(WSAEINVAL); return SOCKET_ERROR; }
+    need = family == AF_INET ? (int)sizeof(struct sockaddr_in) : (int)sizeof(struct sockaddr_in6);
+    if (*outlen < need) { *outlen = need; SetLastError(WSAEFAULT); return SOCKET_ERROR; }
+    if (family == AF_INET) {
+        for (p = a; *p && *p != ':'; ++p) { }
+        if (*p) { *p = 0; port = p + 1; }
+    } else if (a[0] == '[') {
+        host = a + 1;
+        for (p = host; *p && *p != ']'; ++p) { }
+        if (!*p || (p[1] && p[1] != ':')) { SetLastError(WSAEINVAL); return SOCKET_ERROR; }
+        if (p[1]) port = p + 2;
+        *p = 0;
+    }
+    if (port) {
+        if (!*port) { SetLastError(WSAEINVAL); return SOCKET_ERROR; }
+        for (p = port; *p; ++p) {
+            if (*p < '0' || *p > '9' || (value = value * 10 + (unsigned)(*p - '0')) > 65535) { SetLastError(WSAEINVAL); return SOCKET_ERROR; }
+        }
+    }
+    memset(out, 0, (size_t)need);
+    out->sa_family = (ADDRESS_FAMILY)family;
+    if (family == AF_INET) {
+        struct sockaddr_in *in = (struct sockaddr_in *)out;
+        in->sin_port = (unsigned short)((value >> 8) | (value << 8));
+        if (inet_pton(AF_INET, host, &in->sin_addr) != 1) { SetLastError(WSAEINVAL); return SOCKET_ERROR; }
+    } else {
+        struct sockaddr_in6 *in = (struct sockaddr_in6 *)out;
+        in->sin6_port = (unsigned short)((value >> 8) | (value << 8));
+        if (inet_pton(AF_INET6, host, &in->sin6_addr) != 1) { SetLastError(WSAEINVAL); return SOCKET_ERROR; }
+    }
+    *outlen = need;
+    return 0;
+}

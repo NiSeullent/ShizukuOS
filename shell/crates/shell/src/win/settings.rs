@@ -22,6 +22,10 @@ pub struct Settings {
     pub animations: bool,
     pub clock_24h: bool,
     pub clock_date: bool,
+    /// The theme and the person's accent and glass choices on top (`shz_apps::theme`).
+    pub theme: String,
+    pub theme_accent: String,
+    pub theme_glass: String,
     /// Minutes without input before the screen locks; 0 never.
     pub lock_after: u32,
 }
@@ -40,6 +44,9 @@ impl Default for Settings {
             animations: true,
             clock_24h: true,
             clock_date: true,
+            theme: shz_apps::theme::DEFAULT.into(),
+            theme_accent: String::new(),
+            theme_glass: "100".into(),
             lock_after: 10,
         }
     }
@@ -75,6 +82,9 @@ fn parse(text: &str) -> Settings {
             "animations" => s.animations = value != "false",
             "clock_24h" => s.clock_24h = value != "false",
             "clock_date" => s.clock_date = value != "false",
+            shz_apps::theme::THEME => s.theme = value.into(),
+            shz_apps::theme::ACCENT => s.theme_accent = value.into(),
+            shz_apps::theme::GLASS => s.theme_glass = value.into(),
             _ => {}
         }
     }

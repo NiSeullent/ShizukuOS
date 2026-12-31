@@ -176,6 +176,7 @@ typedef struct shz_token_info {
 #define SHZ_LDR_CALLBACK_ACTIVE 0x80000000u /* private: a loader callback must return before retirement */
 #define SHZ_LDR_DETACH_CALLED 0x40000000u   /* private: interrupted retirement must never detach twice */
 #define SHZ_LDR_RETIRING 0x20000000u
+#define SHZ_LDR_AWAITING_TURN 0x10000000u   /* private: a static import the running initialisation loop will reach */
 typedef struct _SHZ_LDR_ENTRY {
     LIST_ENTRY InLoadOrderLinks, InMemoryOrderLinks, InInitializationOrderLinks;
     PVOID DllBase;

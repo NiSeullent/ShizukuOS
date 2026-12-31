@@ -57,6 +57,8 @@ int shz_auth_process_access(process_t *a,process_t *b)
     unsigned i,j;for(i=0;i<4 && people+i!=a;i++){}for(j=0;j<4 && people+j!=b;j++){}
     return i<4 && j<4 && shz_subject_access(subjects+i,subjects+j);
 }
+/* No box compartments here: what is visible is what is accessible. */
+int shz_auth_process_visible(process_t *a,process_t *b){return shz_auth_process_access(a,b);}
 int shz_auth_gui_take_entry(process_t *p)
 {unsigned i;for(i=0;i<4;i++)if(people+i==p){if(entries[i]){entries[i]=0;++takes;return 1;}return 0;}return 0;}
 static void setup(void)

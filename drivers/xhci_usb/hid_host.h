@@ -16,7 +16,7 @@
  * interfaces (game controllers, report-protocol keyboards) through the sink's
  * hid_* calls; other classes through struct xhcih_class (usb_function.h), with
  * interrupt and bulk endpoints; endpoint halt recovery. Isochronous OUT for function classes.
- * Not handled: SuperSpeed hubs, isochronous IN, suspend/resume. */
+ * Not handled: suspend/resume. */
 #define XHCIH_DEVICES 24u
 #define XHCIH_INTERFACES 4u
 #define XHCIH_LAYOUTS 8u        /* pointer interfaces with a parsed report layout */
@@ -74,6 +74,16 @@ struct xhcih_iso {
     uint16_t mps;
     uint32_t index,cycle,queued,sequence;
 };
+#define XHCIH_STREAM_BUFFERS 128u
+struct xhcih_stream {
+    struct xhci_dma area;                   /* ring page, then the buffers */
+    uint32_t max;                           /* bytes per service interval */
+    uint16_t packet;                        /* max packet size */
+    uint16_t index;                         /* next free TRB */
+    uint8_t open,dci,burst,cycle,outstanding,done_head,done_count,address,superspeed;
+    uint8_t buffer_of[256];                 /* by TRB */
+    struct { uint16_t length;uint8_t buffer; } done[XHCIH_STREAM_BUFFERS];
+};
 struct xhcih_function {
     struct xhcih *h;
     const struct xhcih_class *cls;          /* NULL: attach refused it */
@@ -83,7 +93,9 @@ struct xhcih_function {
     uint8_t used,device,number,pipes,no_bulk;
     struct xhcih_fn_pipe pipe[XHCIH_FN_ENDPOINTS];
     struct xhcih_iso iso;
+    struct xhcih_stream stream;
 };
+/* One isochronous IN endpoint (cameras). Every queued transfer has its own page-sized buffer. */
 struct xhcih_device {
     struct xhci_dma dma;
     uint8_t used,slot,speed,root_port,depth,hub,hub_ports,parent,parent_port;

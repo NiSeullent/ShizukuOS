@@ -52,6 +52,7 @@ DLLAPI HWND WINAPI CreateWindowExW(DWORD exstyle, LPCWSTR cls, LPCWSTR title, DW
     d.hinstance = (uint64_t)(uintptr_t)inst;
     d.param = (uint64_t)(uintptr_t)param;
     st = NtUserCreateWindow(&d);
+    if (st < 0 && u32_load_control_class(cls)) st = NtUserCreateWindow(&d);
     if (st < 0) { u32_err(st); return 0; }
     hwnd = U2H(d.hwnd_out);
     memset(&cs, 0, sizeof cs);
@@ -399,7 +400,12 @@ DLLAPI BOOL WINAPI IsChild(HWND parent, HWND child)
 
 DLLAPI BOOL WINAPI IsIconic(HWND hwnd) { uint32_t s; return u32_display(0) && u32_style(hwnd, &s, 0) && (s & WS_MINIMIZE) != 0; }
 DLLAPI BOOL WINAPI IsZoomed(HWND hwnd) { uint32_t s; return u32_display(0) && u32_style(hwnd, &s, 0) && (s & WS_MAXIMIZE) != 0; }
-DLLAPI BOOL WINAPI IsWindowUnicode(HWND hwnd) { return IsWindow(hwnd); }
+DLLAPI BOOL WINAPI IsWindowUnicode(HWND hwnd)
+{
+    shz_wnd_t q;
+    if (!IsWindow(hwnd)) return FALSE;
+    return !(u32_wq(hwnd, SHZ_WQ_WNDPROC, 0, &q) && u32_is_ansi_proc(q.v0));
+}
 
 DLLAPI DWORD WINAPI GetWindowThreadProcessId(HWND hwnd, LPDWORD pid)
 {
@@ -485,6 +491,16 @@ static int text_of(HWND hwnd, WCHAR *buf, int cap)
     q.buf_len = (uint32_t)cap;
     if (NtUserWindowQuery(&q) < 0) return -1;
     return (int)q.buf_len;
+}
+
+/* The window's text as stored by the window manager: no message is sent, so it works on a hung window. */
+DLLAPI int WINAPI InternalGetWindowText(HWND hwnd, LPWSTR buf, int cap)
+{
+    int n;
+    if (!buf || cap <= 0 || !IsWindow(hwnd)) return 0;
+    buf[0] = 0;
+    n = text_of(hwnd, buf, cap);
+    return n < 0 ? 0 : n;
 }
 
 static int wieq(const WCHAR *a, const WCHAR *b)

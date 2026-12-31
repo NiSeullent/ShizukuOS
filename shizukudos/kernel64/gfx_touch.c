@@ -441,9 +441,18 @@ int32_t gin_touch_syscall(process_t *cur, gqueue_t *q, shz_input_t *in)
         int i;
         if (in->a <= 0 || in->a > (int64_t)SHZ_TOUCH_MAX) return STATUS_INVALID_PARAMETER;
         if (copy_from_user(cur, tmp, in->buf, (uint64_t)in->a * sizeof tmp[0])) return STATUS_ACCESS_VIOLATION;
+        if (gfx_lock_hides((uint32_t)cur->pid)) return STATUS_ACCESS_DENIED;
+        for (i = 0; i < (int)in->a; ++i) {                  /* a new finger may only land where the caller may reach */
+            gwin_t *w;
+            if (!(tmp[i].flags & SHZ_CONTACT_DOWN) || by_dev(INJECT_ID | (tmp[i].id & 0xffffu))) continue;
+            w = wm_input_hit(tmp[i].x, tmp[i].y);
+            if (w && w->q && !gfx_auth_queue(cur, w->q)) return STATUS_ACCESS_DENIED;
+        }
+        gin_inject_begin(cur);
         for (i = 0; i < (int)in->a; ++i)
             report(INJECT_ID | (tmp[i].id & 0xffffu), tmp[i].x, tmp[i].y,
                    (tmp[i].flags & SHZ_CONTACT_DOWN) != 0, (tmp[i].flags & SHZ_CONTACT_CANCELED) != 0);
+        gin_inject_end();
         return STATUS_SUCCESS;
     }
     case SHZ_IN_TOUCH_WINDOW: {

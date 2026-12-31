@@ -336,3 +336,12 @@ DLLAPI HRESULT WINAPI RevokeDragDrop(HWND hwnd)
     HeapFree(GetProcessHeap(), 0, e);
     return S_OK;
 }
+
+/* Drag and drop between windows is not implemented: no drag loop starts, and the data stays with the source. */
+DLLAPI HRESULT WINAPI DoDragDrop(LPDATAOBJECT data, LPDROPSOURCE source, DWORD allowed, LPDWORD effect)
+{
+    if (!data || !source || !effect) return E_INVALIDARG;
+    (void)allowed;
+    *effect = DROPEFFECT_NONE;
+    return E_NOTIMPL;
+}

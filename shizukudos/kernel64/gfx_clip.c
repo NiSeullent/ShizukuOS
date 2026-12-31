@@ -14,6 +14,7 @@
  */
 #include "gfx.h"
 #include "auth_policy.h"
+#include "box.h"
 
 #define GCLIP_MAX_FORMATS 32
 #define GCLIP_MAX_LISTENERS 32
@@ -22,20 +23,42 @@
 
 typedef struct { uint32_t format; uint8_t *data; uint64_t size; int delayed; } gclipfmt_t;
 
-static gclipfmt_t g_fmt[GCLIP_MAX_FORMATS];
-static uint32_t g_nfmt;
-static uint64_t g_total;
-static uint32_t g_seq = 1;
-static uint64_t g_owner, g_open_hwnd;
-static uint32_t g_open_tid;                                  /* thread id of the opener, 0 = closed */
-static int g_changed;
-static uint32_t g_data_uid;                                  /* account that owns the data, 0 before enrollment */
-static uint64_t g_listen[GCLIP_MAX_LISTENERS];
+/* One clipboard for the machine and one per sandbox box (box.c); `cl` picks one under gfx_lock. */
+#define GCLIP_BOXES 5
+typedef struct {
+    uint32_t box;                                            /* 0: the machine's own, or a free box slot */
+    gclipfmt_t fmt[GCLIP_MAX_FORMATS];
+    uint32_t nfmt;
+    uint64_t total;
+    uint32_t seq;
+    uint64_t owner, open_hwnd;
+    uint32_t open_tid;                                       /* thread id of the opener, 0 = closed */
+    int changed;
+    uint32_t data_uid;                                       /* account that owns the data, 0 before enrollment */
+    uint64_t listen[GCLIP_MAX_LISTENERS];
+} gclip_t;
+
+static gclip_t g_clips[GCLIP_BOXES] = { { .seq = 1 } };
+static gclip_t *cl = &g_clips[0];
+
+/* The clipboard a caller in `box` uses; 0 when no slot is left. Box keys are never reused. */
+static gclip_t *clip_of(uint32_t box)
+{
+    unsigned i;
+    gclip_t *unused = 0;
+    if (!box) return &g_clips[0];
+    for (i = 1; i < GCLIP_BOXES; ++i) {
+        if (g_clips[i].box == box) return &g_clips[i];
+        if (!g_clips[i].box && !unused) unused = &g_clips[i];
+    }
+    if (unused) { unused->box = box; unused->seq = 1; }
+    return unused;
+}
 
 static void fmt_free(gclipfmt_t *f)
 {
     if (f->data) gfx_pages_free(f->data, f->size);
-    g_total -= f->data ? f->size : 0;
+    cl->total -= f->data ? f->size : 0;
     f->data = 0;
     f->size = 0;
 }
@@ -43,14 +66,14 @@ static void fmt_free(gclipfmt_t *f)
 static void clear_all(void)
 {
     uint32_t i;
-    for (i = 0; i < g_nfmt; ++i) fmt_free(&g_fmt[i]);
-    g_nfmt = 0;
+    for (i = 0; i < cl->nfmt; ++i) fmt_free(&cl->fmt[i]);
+    cl->nfmt = 0;
 }
 
 static gclipfmt_t *fmt_find(uint32_t format)
 {
     uint32_t i;
-    for (i = 0; i < g_nfmt; ++i) if (g_fmt[i].format == format) return &g_fmt[i];
+    for (i = 0; i < cl->nfmt; ++i) if (cl->fmt[i].format == format) return &cl->fmt[i];
     return 0;
 }
 
@@ -58,28 +81,49 @@ static void notify_listeners(void)
 {
     unsigned i;
     for (i = 0; i < GCLIP_MAX_LISTENERS; ++i) {
-        gwin_t *w = g_listen[i] ? wm_lookup(g_listen[i]) : 0;
-        if (!w) { g_listen[i] = 0; continue; }
+        gwin_t *w = cl->listen[i] ? wm_lookup(cl->listen[i]) : 0;
+        if (!w) { cl->listen[i] = 0; continue; }
         if (w->q) gq_post(w->q, w->handle, WM_CLIPBOARDUPDATE_, 0, 0);
     }
 }
 
 void gclip_window_gone(uint64_t hwnd)
 {
-    unsigned i;
-    for (i = 0; i < GCLIP_MAX_LISTENERS; ++i) if (g_listen[i] == hwnd) g_listen[i] = 0;
-    if (g_owner == hwnd) g_owner = 0;
-    if (g_open_hwnd == hwnd) g_open_hwnd = 0;
+    unsigned i, k;
+    for (k = 0; k < GCLIP_BOXES; ++k) {
+        cl = &g_clips[k];
+        for (i = 0; i < GCLIP_MAX_LISTENERS; ++i) if (cl->listen[i] == hwnd) cl->listen[i] = 0;
+        if (cl->owner == hwnd) cl->owner = 0;
+        if (cl->open_hwnd == hwnd) cl->open_hwnd = 0;
+    }
 }
 
 void gclip_queue_gone(gqueue_t *q)
 {
-    if (g_open_tid && g_open_tid == q->thread_id) {
-        g_open_tid = 0;
-        g_open_hwnd = 0;
-        if (g_changed) notify_listeners();
-        g_changed = 0;
+    unsigned k;
+    for (k = 0; k < GCLIP_BOXES; ++k) {
+        cl = &g_clips[k];
+        if (cl->open_tid && cl->open_tid == q->thread_id) {
+            cl->open_tid = 0;
+            cl->open_hwnd = 0;
+            if (cl->changed) notify_listeners();
+            cl->changed = 0;
+        }
     }
+}
+
+/* The box is gone: nothing it copied survives it. */
+void gclip_box_clear(uint32_t box)
+{
+    unsigned k;
+    mutex_lock(&gfx_lock);
+    for (k = 1; box && k < GCLIP_BOXES; ++k)
+        if (g_clips[k].box == box) {
+            cl = &g_clips[k];
+            clear_all();
+            memset(cl, 0, sizeof *cl);
+        }
+    mutex_unlock(&gfx_lock);
 }
 
 int32_t gfx_syscall_clipboard(process_t *cur, uint64_t arg)
@@ -104,63 +148,65 @@ int32_t gfx_syscall_clipboard(process_t *cur, uint64_t arg)
     q = gq_current(1);
     if (!q) { st = STATUS_NO_MEMORY; goto out; }
     c.out0 = c.out1 = c.out2 = 0;
-    foreign = g_nfmt && g_data_uid != uid;
+    cl = clip_of(shz_box_clipboard(cur));                     /* the sequence number starts at 0 in a new box */
+    if (!cl) { st = STATUS_NO_MEMORY; goto out; }
+    foreign = cl->nfmt && cl->data_uid != uid;
     switch (c.op) {
     case SHZ_CB_OPEN: {
         gwin_t *w = c.hwnd ? wm_lookup(c.hwnd) : 0;
         if (c.hwnd && !w) { st = STATUS_INVALID_HANDLE; break; }
-        if (g_open_tid && g_open_tid != q->thread_id) { st = STATUS_ACCESS_DENIED; break; }
-        g_open_tid = q->thread_id;
-        g_open_hwnd = c.hwnd;
+        if (cl->open_tid && cl->open_tid != q->thread_id) { st = STATUS_ACCESS_DENIED; break; }
+        cl->open_tid = q->thread_id;
+        cl->open_hwnd = c.hwnd;
         break;
     }
     case SHZ_CB_CLOSE:
-        if (g_open_tid != q->thread_id) { st = STATUS_INVALID_PARAMETER; break; }
-        g_open_tid = 0;
-        g_open_hwnd = 0;
-        c.out0 = (uint64_t)g_changed;
-        if (g_changed) notify_listeners();
-        g_changed = 0;
+        if (cl->open_tid != q->thread_id) { st = STATUS_INVALID_PARAMETER; break; }
+        cl->open_tid = 0;
+        cl->open_hwnd = 0;
+        c.out0 = (uint64_t)cl->changed;
+        if (cl->changed) notify_listeners();
+        cl->changed = 0;
         break;
     case SHZ_CB_EMPTY:
-        if (g_open_tid != q->thread_id) { st = STATUS_ACCESS_DENIED; break; }
-        c.out1 = g_owner;                                       /* the previous owner (WM_DESTROYCLIPBOARD) */
+        if (cl->open_tid != q->thread_id) { st = STATUS_ACCESS_DENIED; break; }
+        c.out1 = cl->owner;                                       /* the previous owner (WM_DESTROYCLIPBOARD) */
         clear_all();
-        g_data_uid = uid;
-        g_owner = g_open_hwnd;
-        ++g_seq;
-        g_changed = 1;
+        cl->data_uid = uid;
+        cl->owner = cl->open_hwnd;
+        ++cl->seq;
+        cl->changed = 1;
         break;
     case SHZ_CB_SET: {
         gclipfmt_t *f;
         if (!c.format) { st = STATUS_INVALID_PARAMETER; break; }
         if (foreign) {
-            if (g_open_tid != q->thread_id) { st = STATUS_ACCESS_DENIED; break; }
+            if (cl->open_tid != q->thread_id) { st = STATUS_ACCESS_DENIED; break; }
             clear_all();
-            g_owner = g_open_hwnd;
+            cl->owner = cl->open_hwnd;
         }
         f = fmt_find(c.format);
-        if (g_open_tid != q->thread_id) {                          /* else only the owner rendering a delayed format (WM_RENDERFORMAT) */
-            gwin_t *ow = g_owner ? wm_lookup(g_owner) : 0;
+        if (cl->open_tid != q->thread_id) {                          /* else only the owner rendering a delayed format (WM_RENDERFORMAT) */
+            gwin_t *ow = cl->owner ? wm_lookup(cl->owner) : 0;
             if (!ow || ow->pid != (uint32_t)cur->pid || !f || !f->delayed || !tmp) { st = STATUS_ACCESS_DENIED; break; }
         }
         if (!f) {
-            if (g_nfmt >= GCLIP_MAX_FORMATS) { st = STATUS_NO_MEMORY; break; }
-            f = &g_fmt[g_nfmt++];
+            if (cl->nfmt >= GCLIP_MAX_FORMATS) { st = STATUS_NO_MEMORY; break; }
+            f = &cl->fmt[cl->nfmt++];
             f->format = c.format;
             f->data = 0;
             f->size = 0;
         }
-        if (tmp && g_total - (f->data ? f->size : 0) + tmp_size > GCLIP_MAX_BYTES) { st = STATUS_NO_MEMORY; break; }
+        if (tmp && cl->total - (f->data ? f->size : 0) + tmp_size > GCLIP_MAX_BYTES) { st = STATUS_NO_MEMORY; break; }
         fmt_free(f);
-        g_data_uid = uid;
+        cl->data_uid = uid;
         f->delayed = tmp == 0;
         f->data = tmp;
         f->size = tmp ? tmp_size : 0;
-        g_total += f->size;
+        cl->total += f->size;
         tmp = 0;
-        ++g_seq;
-        g_changed = 1;
+        ++cl->seq;
+        cl->changed = 1;
         break;
     }
     case SHZ_CB_GET: {
@@ -174,32 +220,32 @@ int32_t gfx_syscall_clipboard(process_t *cur, uint64_t arg)
     case SHZ_CB_ENUM: {
         uint32_t i;
         if (foreign) break;
-        if (!c.format) { c.out0 = g_nfmt ? g_fmt[0].format : 0; break; }
-        for (i = 0; i < g_nfmt; ++i)
-            if (g_fmt[i].format == c.format) { c.out0 = i + 1 < g_nfmt ? g_fmt[i + 1].format : 0; break; }
+        if (!c.format) { c.out0 = cl->nfmt ? cl->fmt[0].format : 0; break; }
+        for (i = 0; i < cl->nfmt; ++i)
+            if (cl->fmt[i].format == c.format) { c.out0 = i + 1 < cl->nfmt ? cl->fmt[i + 1].format : 0; break; }
         break;
     }
-    case SHZ_CB_COUNT: c.out0 = foreign ? 0 : g_nfmt; break;
+    case SHZ_CB_COUNT: c.out0 = foreign ? 0 : cl->nfmt; break;
     case SHZ_CB_INFO:
-        c.out0 = g_seq;
-        c.out1 = g_owner && wm_lookup(g_owner) ? g_owner : 0;
-        c.out2 = g_open_tid ? g_open_hwnd : 0;
+        c.out0 = cl->seq;
+        c.out1 = cl->owner && wm_lookup(cl->owner) ? cl->owner : 0;
+        c.out2 = cl->open_tid ? cl->open_hwnd : 0;
         break;
     case SHZ_CB_LISTEN: {
         unsigned i, freei = GCLIP_MAX_LISTENERS;
         gwin_t *w = wm_lookup(c.hwnd);
         if (!w) { st = STATUS_INVALID_HANDLE; break; }
         for (i = 0; i < GCLIP_MAX_LISTENERS; ++i) {
-            if (g_listen[i] == c.hwnd) break;
-            if (!g_listen[i] && freei == GCLIP_MAX_LISTENERS) freei = i;
+            if (cl->listen[i] == c.hwnd) break;
+            if (!cl->listen[i] && freei == GCLIP_MAX_LISTENERS) freei = i;
         }
         if (c.format) {
             if (i < GCLIP_MAX_LISTENERS) break;                   /* already listening */
             if (freei == GCLIP_MAX_LISTENERS) { st = STATUS_NO_MEMORY; break; }
-            g_listen[freei] = c.hwnd;
+            cl->listen[freei] = c.hwnd;
         } else {
             if (i == GCLIP_MAX_LISTENERS) { st = STATUS_NOT_FOUND; break; }
-            g_listen[i] = 0;
+            cl->listen[i] = 0;
         }
         break;
     }

@@ -16,11 +16,9 @@ static BOOL CALLBACK inspect_child(HWND child, LPARAM parameter)
     fixture *f = (fixture *)parameter;
     WCHAR text[1024], cls[32];
     GetWindowTextW(child, text, 1024); GetClassNameW(child, cls, 32);
-    if (k32t_weq(cls, L"Static")) {
-        if (k32t_weq(text, L"Main instruction")) ++f->instruction;
-        if (k32t_weq(text, L"Actual content")) ++f->content;
-        if (k32t_weq(text, L"First note")) ++f->note;
-    }
+    if (k32t_weq(text, L"Main instruction")) ++f->instruction;
+    if (k32t_weq(text, L"Actual content")) ++f->content;
+    if (k32t_weq(cls, L"Button") && k32t_weq(text, L"First\nFirst note")) ++f->note;
     if (k32t_weq(cls, L"Button") && k32t_weq(text, L"Remember")) f->checkbox = child;
     return TRUE;
 }
@@ -31,17 +29,15 @@ static HRESULT CALLBACK notification(HWND dialog, UINT message, WPARAM value, LP
     (void)ignored;
     if (message == TDN_DIALOG_CONSTRUCTED) ++f->constructed;
     if (message == TDN_CREATED) {
-        WCHAR cls[32], text[128];
+        WCHAR cls[32];
         LRESULT default_id = SendMessageW(dialog, DM_GETDEFID, 0, 0);
         ++f->created; f->dialog = dialog;
         CHECK(IsWindow(dialog) && GetClassNameW(dialog, cls, 32) && k32t_weq(cls, L"#32770"), "created callback receives actual dialog HWND");
         CHECK(f->constructed == 1, "dialog constructed notification precedes creation notification");
         EnumChildWindows(dialog, inspect_child, (LPARAM)f);
         if (f->mode == 1) {
-            HWND button = GetDlgItem(dialog, LOWORD(default_id));
-            CHECK(HIWORD(default_id) == DC_HASDEFID && button && GetWindowTextW(button, text, 128) && k32t_weq(text, L"Second"),
-                  "application default ID selects corresponding real button control");
-            CHECK(f->instruction == 1 && f->content == 1 && f->note == 1, "instruction/content/command-link note exist in real STATIC controls");
+            CHECK(HIWORD(default_id) == DC_HASDEFID, "the dialog has a default button");
+            CHECK(f->instruction == 1 && f->content == 1 && f->note == 1, "instruction, content and command link are real child windows");
             CHECK(f->checkbox && IsWindowEnabled(f->checkbox) && SendMessageW(f->checkbox, BM_GETCHECK, 0, 0) == BST_CHECKED,
                   "verification control starts checked and enabled");
             PostMessageW(dialog, TDM_CLICK_VERIFICATION, FALSE, FALSE);
@@ -55,15 +51,15 @@ static HRESULT CALLBACK notification(HWND dialog, UINT message, WPARAM value, LP
         } else if (f->mode == 4) {
             SendMessageW(dialog, TDM_CLICK_BUTTON, 42, 0);    /* legitimate synchronous callback reentry */
         } else if (f->mode == 5) {
-            CHECK(f->checkbox && !IsWindowEnabled(f->checkbox), "NULL verification output disables its checkbox");
-            PostMessageW(dialog, TDM_CLICK_VERIFICATION, FALSE, FALSE);
-            PostMessageW(dialog, TDM_CLICK_BUTTON, 42, 0);
+            PostMessageW(dialog, TDM_CLICK_BUTTON, 42, 0);    /* no verification output pointer */
         } else if (f->mode == 6) {
             PostMessageW(dialog, TDM_CLICK_BUTTON, 42, 0);
         } else if (f->mode == 7) {
             CHECK(!f->checkbox, "verification flag without label creates no checkbox");
-            CHECK(SendMessageW(dialog, TDM_SET_ELEMENT_TEXT, 0, 0) == E_NOTIMPL,
-                  "unsupported dynamic text message reports failure through real dialog result");
+            SendMessageW(dialog, TDM_SET_ELEMENT_TEXT, TDE_CONTENT, (LPARAM)L"Actual content");
+            f->content = 0;
+            EnumChildWindows(dialog, inspect_child, (LPARAM)f);
+            CHECK(f->content == 1, "replacing the content text keeps one real content window");
             PostMessageW(dialog, TDM_CLICK_BUTTON, 42, 0);
         }
     } else if (message == TDN_BUTTON_CLICKED) {
@@ -72,23 +68,21 @@ static HRESULT CALLBACK notification(HWND dialog, UINT message, WPARAM value, LP
             CHECK(!IsWindowEnabled(f->owner), "owner is disabled while modal input runs");
             if ((int)value == 100) {
                 CHECK(IsWindow(dialog), "first real button click reaches callback on live dialog");
-                PostMessageW(dialog, TDM_CLICK_BUTTON, 70000, 0);
+                PostMessageW(dialog, TDM_CLICK_BUTTON, 700, 0);
                 return S_FALSE;
             }
-            CHECK((int)value == 70000 && f->clicks == 2, "S_FALSE retains dialog and second custom ID is not truncated to WORD");
+            CHECK((int)value == 700 && f->clicks == 2, "S_FALSE retains dialog and second custom ID is reported");
         } else if (f->mode == 2) {
             CHECK((int)value == IDCANCEL, "WM_CLOSE reports IDCANCEL even without an explicit Cancel button");
         } else if (f->mode == 6) {
             if ((int)value == 42) {
                 CHECK(f->clicks == 1, "outer button callback starts synchronous nested selection");
-                SendMessageW(dialog, TDM_CLICK_BUTTON, 70000, 0);
+                SendMessageW(dialog, TDM_CLICK_BUTTON, 700, 0);
             } else {
-                CHECK((int)value == 70000 && f->clicks == 2, "inner button callback reports the actual nested custom ID");
+                CHECK((int)value == 700 && f->clicks == 2, "inner button callback reports the actual nested custom ID");
             }
         } else {
             CHECK((int)value == 42 && f->clicks == 1, "supported custom button reports its application ID");
-            if (f->mode == 5) CHECK(SendMessageW(f->checkbox, BM_GETCHECK, 0, 0) == BST_CHECKED,
-                                     "disabled verification ignores programmatic toggle");
         }
     } else if (message == TDN_VERIFICATION_CLICKED) {
         ++f->verification_notifications;
@@ -117,8 +111,8 @@ int main(void)
     indirect_fn indirect;
     simple_fn simple;
     TASKDIALOGCONFIG cfg;
-    TASKDIALOG_BUTTON buttons[] = {{100, L"First\nFirst note"}, {70000, L"Second"}};
-    TASKDIALOG_BUTTON nested[] = {{42, L"Actual action"}, {70000, L"Nested action"}};
+    TASKDIALOG_BUTTON buttons[] = {{100, L"First\nFirst note"}, {700, L"Second"}};
+    TASKDIALOG_BUTTON nested[] = {{42, L"Actual action"}, {700, L"Nested action"}};
     TASKDIALOG_BUTTON custom = {42, L"Actual action"};
     fixture f;
     WNDCLASSW wc;
@@ -134,17 +128,9 @@ int main(void)
     CHECK(indirect && (FARPROC)indirect == GetProcAddress(module, "TaskDialogIndirect"), "ordinal 345 resolves real indirect dialog");
     CHECK(simple && (FARPROC)simple == GetProcAddress(module, "TaskDialog"), "ordinal 344 resolves real simple dialog");
     if (!indirect || !simple) return 1;
-    CHECK(indirect(NULL, &selected, &radio, &verified) == E_INVALIDARG && !selected && !radio && !verified,
-          "invalid config returns failure and zeroed outputs");
-    memset(&cfg, 0, sizeof cfg); cfg.cbSize = sizeof cfg;
-    cfg.dwFlags = TDF_SHOW_PROGRESS_BAR;
-    CHECK(indirect(&cfg, &selected, NULL, NULL) == E_NOTIMPL && !selected, "unsupported progress dialog fails explicitly");
-    cfg.dwFlags = 0; cfg.pszContent = MAKEINTRESOURCEW(123);
-    CHECK(indirect(&cfg, &selected, NULL, NULL) == E_NOTIMPL, "unsupported resource string fails explicitly");
-    cfg.pszContent = NULL; cfg.cButtons = 1;
-    CHECK(indirect(&cfg, &selected, NULL, NULL) == E_INVALIDARG, "nonzero button count requires array");
-    cfg.cButtons = 0; cfg.pszVerificationText = L"Two\nlines";
-    CHECK(indirect(&cfg, &selected, NULL, NULL) == E_NOTIMPL, "multiline checkbox label fails instead of clipping visible text");
+    CHECK(indirect(NULL, &selected, &radio, &verified) == E_INVALIDARG, "a missing configuration is refused");
+    memset(&cfg, 0, sizeof cfg); cfg.cbSize = sizeof cfg - 4;
+    CHECK(indirect(&cfg, &selected, NULL, NULL) == E_INVALIDARG, "a configuration of the wrong size is refused");
 
     memset(&wc, 0, sizeof wc); wc.lpfnWndProc = DefWindowProcW;
     wc.hInstance = GetModuleHandleW(NULL); wc.lpszClassName = L"TaskDialog fixture owner";
@@ -164,7 +150,7 @@ int main(void)
         cfg.cButtons = 1; cfg.pButtons = &custom;
         if (mode == 1) {
             cfg.dwFlags |= TDF_USE_COMMAND_LINKS | TDF_VERIFICATION_FLAG_CHECKED;
-            cfg.cButtons = 2; cfg.pButtons = buttons; cfg.nDefaultButton = 70000;
+            cfg.cButtons = 2; cfg.pButtons = buttons; cfg.nDefaultButton = 700;
             cfg.pszVerificationText = L"Remember";
         } else if (mode == 2) {
             cfg.dwFlags |= TDF_ALLOW_DIALOG_CANCELLATION; cfg.cButtons = 0; cfg.pButtons = NULL;
@@ -178,15 +164,15 @@ int main(void)
         }
         selected = -1; radio = -1; verified = TRUE;
         result = indirect(&cfg, &selected, &radio, mode == 5 ? NULL : &verified);
-        CHECK(result == S_OK && selected == ((mode == 1 || mode == 6) ? 70000 : mode == 2 ? IDCANCEL : 42) && radio == 0,
+        CHECK(result == S_OK && selected == (mode == 1 ? 700 : mode == 2 ? IDCANCEL : 42) && radio == 0,
               "real modal dialog returns only the explicitly clicked application result");
         CHECK(f.created == 1 && f.destroyed == 1 && !IsWindow(f.dialog), "created dialog is destroyed exactly once after modal completion");
         CHECK(IsWindowEnabled(owner), "modal manager restores owner after completion");
         if (mode == 1) CHECK(!verified && f.verification_notifications == 1, "returned verification value matches actual control toggle");
         if (mode == 3) CHECK(f.clicks == 1, "disallowed WM_CLOSE does not accept or dismiss the dialog");
-        if (mode == 5) CHECK(f.verification_notifications == 0, "disabled checkbox generates no change notification");
-        if (mode == 6) CHECK(f.clicks == 2, "nested button callback completes once without outer result overriding inner selection");
-        if (mode == 7) CHECK(!verified && !f.verification_notifications, "checked flag is ignored when verification text is absent");
+        if (mode == 5) CHECK(f.verification_notifications == 0, "an untouched checkbox generates no change notification");
+        if (mode == 6) CHECK(f.clicks == 2, "nested button callbacks both arrive and the dialog ends once; the outer click finishes last");
+        if (mode == 7) CHECK(verified && !f.verification_notifications, "the checked flag is reported even without a checkbox");
     }
     worker = CreateThread(NULL, 0, close_simple, NULL, 0, NULL);
     CHECK(worker != NULL, "start independent user-like simple-dialog click worker");

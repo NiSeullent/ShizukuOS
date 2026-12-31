@@ -13,6 +13,7 @@
 pub mod builtin;
 mod file;
 pub mod palette;
+pub mod sounds;
 
 pub use file::{export, parse, Error, MAX_BYTES};
 pub use palette::Palette;

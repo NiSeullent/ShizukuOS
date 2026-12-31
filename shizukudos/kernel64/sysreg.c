@@ -129,6 +129,7 @@ static int32_t open_create(process_t *pr, uint64_t phandle, uint32_t desired, ui
     regkey_t *start, *node = 0;
     int32_t st;
     int created = 0;
+    uint16_t *boxed = 0;            /* a boxed program's HKCU path, rewritten to its box hive */
 
     if (options & ~(REG_OPTION_VOLATILE | REG_OPTION_CREATE_LINK | REG_OPTION_BACKUP_RESTORE | REG_OPTION_OPEN_LINK))
         return STATUS_INVALID_PARAMETER;
@@ -167,9 +168,17 @@ static int32_t open_create(process_t *pr, uint64_t phandle, uint32_t desired, ui
         path += i < chars ? i + 1 : i;
         chars -= i < chars ? i + 1 : i;
     }
+    if (pr->box) {
+        boxed = kmalloc(((size_t)chars + 32) * sizeof *boxed);
+        if (!boxed) { st = STATUS_NO_MEMORY; goto out; }
+    }
     reg_lock();
     start = root_obj ? root_obj->u.key.node : reg_root();
     if (start->flags & RK_DELETED) { reg_unlock(); st = STATUS_KEY_DELETED; goto out; }
+    if (boxed) {
+        const uint32_t n = reg_box_redirect(pr, start, path, chars, boxed, chars + 32);
+        if (n) { path = boxed; chars = n; }
+    }
     st = reg_authorize_path(pr,start,path,chars,access,0);
     if(st){reg_unlock();goto out;}
     st = reg_resolve(start, path, chars, 0, 0, 1, 0, 0, &node, 0);
@@ -197,6 +206,7 @@ static int32_t open_create(process_t *pr, uint64_t phandle, uint32_t desired, ui
     }
     st = STATUS_SUCCESS;
 out:
+    kfree(boxed);
     if (root_obj) ob_deref(root_obj);
     ubuf_free(&name);
     ubuf_free(&cls);

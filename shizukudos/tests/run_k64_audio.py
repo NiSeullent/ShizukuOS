@@ -6,7 +6,7 @@ QEMU's wav audio backend writes the device output to a file; the guest test repo
 runner then checks levels, frequencies, lengths and dropouts in that file. Needs numpy, mtools, and a finished
 kbuild.py + win64/build.py. Evidence grade: GUEST_RUN (QEMU), never hardware.
 
-  python3 shizukudos/tests/run_k64_audio.py [--card ac97|hda] [--test mix|midi|api|winmm]
+  python3 shizukudos/tests/run_k64_audio.py [--card ac97|hda] [--test mix|midi|api|winmm|wasapi|dsound|xaudio2]
 """
 import argparse
 import json
@@ -197,7 +197,85 @@ def analyse_midi(x, results, card="ac97"):
                   f"{got:.1f} Hz, peak {np.abs(w).max() if len(w) else 0:.3f}")
 
 
-TESTS = {"midi": ("C:\\SHZ\\TESTS\\T_U_MIDI.EXE", "t_u_midi", analyse_midi),
+def analyse_wasapi(x, results, card="ac97"):
+    p = parts(x, 0.3 if card == "ac97" else 0.04)          # QEMU's HDA model omits the time a stream is stopped
+    check(results, "two tones, one after the other", len(p) == 2, f"{len(p)} parts")
+    if len(p) != 2:
+        return
+    gain = None                                                  # the card's own output level, from A
+    for (a, b), name, hz, seconds, amp in ((p[0], "A", 880, 1.5, 0.3), (p[1], "B", 660, 1.0, 0.15)):
+        w = x[a:b]
+        mid = w[len(w) // 10: -len(w) // 10]
+        got = pitch(mid[:, 0])
+        check(results, f"{name}: {hz} Hz", abs(got / hz - 1) < 0.01, f"{got:.1f} Hz")
+        check(results, f"{name}: length about {seconds} s", abs((b - a) / 48000 - seconds) < 0.1, f"{(b - a) / 48000:.3f} s")
+        level = amplitude(mid[:, 0], got)
+        if gain is None:
+            gain = level / amp
+            check(results, f"{name}: level", 0.6 < gain < 1.05, f"{level:.3f} for {amp} written (card gain {gain:.3f})")
+        else:
+            check(results, f"{name}: the program volume halves it", abs(level / gain - amp) < 0.01,
+                  f"{level / gain:.3f} of {amp} expected")
+        check(results, f"{name}: no dropouts", longest_silence(mid) < 2.0, f"{longest_silence(mid):.2f} ms")
+
+
+def analyse_dsound(x, results, card="ac97"):
+    p = parts(x, 0.3 if card == "ac97" else 0.04)
+    check(results, "five sounds, one after the other", len(p) == 5, f"{len(p)} parts")
+    if len(p) != 5:
+        return
+    mids = [x[a:b][(b - a) // 10: -((b - a) // 10)] for a, b in p]
+    lengths = [(b - a) / 48000 for a, b in p]
+    for i, (name, hz, seconds, slack) in enumerate((("A", 880, 1.5, 0.12), ("B", 660, 1.0, 0.1), ("C", 660, 0.5, 0.1),
+                                                    ("D", 770, 1.0, 0.12), ("E", 550, 0.5, 0.1))):
+        side = 1 if name == "E" else 0
+        got = pitch(mids[i][:, side])
+        check(results, f"{name}: {hz} Hz", abs(got / hz - 1) < 0.01, f"{got:.1f} Hz")
+        check(results, f"{name}: length about {seconds} s", abs(lengths[i] - seconds) < slack, f"{lengths[i]:.3f} s")
+        check(results, f"{name}: no dropouts", longest_silence(mids[i]) < 2.0, f"{longest_silence(mids[i]):.2f} ms")
+    gain = amplitude(mids[0][:, 0], 880) / 0.3                  # the card's own output level
+    check(results, "A: level", 0.6 < gain < 1.05, f"card gain {gain:.3f}")
+    b = amplitude(mids[1][:, 0], 660) / gain
+    check(results, "B: -6 dB halves it", abs(b - 0.15) < 0.01, f"{b:.3f}")
+    left, right = amplitude(mids[2][:, 0], 660) / gain, amplitude(mids[2][:, 1], 660) / gain
+    check(results, "C: panned hard left", abs(left - 0.3) < 0.02 and right < 0.003, f"left {left:.3f} right {right:.3f}")
+    d = amplitude(mids[3][:, 0], pitch(mids[3][:, 0])) / gain
+    check(results, "D: one continuous tone", d > 0.27, f"{d:.3f} of 0.3 (a jump in phase would lower it)")
+    left, right = amplitude(mids[4][:, 0], 550) / gain, amplitude(mids[4][:, 1], 550) / gain
+    check(results, "E: at two metres, half as loud on the near side", abs(right - 0.15) < 0.015, f"right {right:.3f}")
+    check(results, "E: much quieter on the far side", abs(left - 0.0225) < 0.006, f"left {left:.3f}")
+
+
+def analyse_xaudio2(x, results, card="ac97"):
+    p = parts(x, 0.3 if card == "ac97" else 0.04)
+    check(results, "five sounds, one after the other", len(p) == 5, f"{len(p)} parts")
+    if len(p) != 5:
+        return
+    mids = [x[a:b][(b - a) // 10: -((b - a) // 10)] for a, b in p]
+    lengths = [(b - a) / 48000 for a, b in p]
+    for i, (name, hz, seconds, slack) in enumerate((("A", 880, 1.5, 0.1), ("B", 660, 1.0, 0.1), ("C", 660, 0.5, 0.1),
+                                                    ("D", 770, 1.0, 0.1), ("E", 550, 0.5, 0.1))):
+        side = 1 if name == "E" else 0
+        got = pitch(mids[i][:, side])
+        check(results, f"{name}: {hz} Hz", abs(got / hz - 1) < 0.01, f"{got:.1f} Hz")
+        check(results, f"{name}: length about {seconds} s", abs(lengths[i] - seconds) < slack, f"{lengths[i]:.3f} s")
+        check(results, f"{name}: no dropouts", longest_silence(mids[i]) < 2.0, f"{longest_silence(mids[i]):.2f} ms")
+    gain = amplitude(mids[0][:, 0], 880) / 0.3                  # the card's own output level
+    check(results, "A: level", 0.6 < gain < 1.05, f"card gain {gain:.3f}")
+    b = amplitude(mids[1][:, 0], 660) / gain
+    check(results, "B: the submix volume halves it", abs(b - 0.15) < 0.01, f"{b:.3f}")
+    left, right = amplitude(mids[2][:, 0], 660) / gain, amplitude(mids[2][:, 1], 660) / gain
+    check(results, "C: left only", abs(left - 0.3) < 0.02 and right < 0.003, f"left {left:.3f} right {right:.3f}")
+    d = amplitude(mids[3][:, 0], pitch(mids[3][:, 0])) / gain
+    check(results, "D: one continuous tone", d > 0.27, f"{d:.3f} of 0.3 (a jump in phase would lower it)")
+    left, right = amplitude(mids[4][:, 0], 550) / gain, amplitude(mids[4][:, 1], 550) / gain
+    check(results, "E: on the right at half level", abs(right - 0.15) < 0.015 and left < 0.003, f"left {left:.3f} right {right:.3f}")
+
+
+TESTS = {"xaudio2": ("C:\\SHZ\\TESTS\\T_U_XAUDIO2.EXE", "t_u_xaudio2", analyse_xaudio2),
+         "dsound": ("C:\\SHZ\\TESTS\\T_U_DSOUND.EXE", "t_u_dsound", analyse_dsound),
+         "wasapi": ("C:\\SHZ\\TESTS\\T_U_WASAPI.EXE", "t_u_wasapi", analyse_wasapi),
+         "midi": ("C:\\SHZ\\TESTS\\T_U_MIDI.EXE", "t_u_midi", analyse_midi),
          "mix": ("C:\\SHZ\\TESTS\\T_U_MIX.EXE", "t_u_mix", analyse_mix),
          "api": ("C:\\SHZ\\TESTS\\T_U_AUDIO.EXE", "t_u_audio", None),
          "winmm": ("C:\\SHZ\\TESTS\\T_U_WINMM2.EXE", "t_u_winmm2", None)}

@@ -72,14 +72,31 @@ static uint32_t same_address(uint16_t address) {
     for(i=0;i<sizeof(candidates)/sizeof(candidates[0]);i++)if(candidates[i].address==address)mask|=1u<<i;
     return mask;
 }
+static int has_field(const struct shz_hid_layout *l,uint16_t page,uint16_t usage) {
+    unsigned j;
+    for(j=0;j<l->count;j++)if(l->fields[j].page==page && l->fields[j].usage==usage)return 1;
+    return 0;
+}
+static int is_screen(const struct shz_hid_layout *l) {
+    return l->touchscreen && has_field(l,0x0d,0x42) && has_field(l,1,0x30);
+}
 static int try_open(struct shz_i2ctp *t,uint16_t address,uint16_t reg) {
     const struct shz_i2c_ops ops={t,hid_validate,hid_transfer,0,hid_drain,hid_now,hid_relax};
     shz_zero(&t->hid,sizeof(t->hid));
     t->address=address;t->descriptor_register=reg;++t->generation;
     return shz_hidi2c_open(&t->hid,&ops,I2CTP_OWNER,t->generation,address,reg,SHZ_I2CTP_TIMEOUT_US);
 }
-int shz_i2ctp_probe(struct shz_i2ctp *t,struct shz_lpss_i2c *bus,const struct shz_i2ctp_sink *sink) {
+/* A relative mouse is open: bind the pointer adapter. */
+static int started(struct shz_i2ctp *t) {
     const struct shz_pointer_sink pointer={t,sink_validate,sink_emit};
+    int r;
+    shz_zero(&t->adapter,sizeof(t->adapter));
+    t->errors=t->replay=0;t->buttons=0;t->wheel=0;t->last_bytes=0;t->screen=0;
+    r=shz_pointer_adapter_bind(&t->adapter,&pointer,I2CTP_OWNER,t->generation,1,1);
+    if(r)return r;
+    t->open=1;return SHZ_DRIVER_OK;
+}
+int shz_i2ctp_probe(struct shz_i2ctp *t,struct shz_lpss_i2c *bus,const struct shz_i2ctp_sink *sink) {
     unsigned i;int result=SHZ_NOT_FOUND,r;uint32_t skip=0,seen=0;
     if(!t || !bus || !bus->ready || !sink || !sink->event || t->open)return SHZ_INVALID;
     t->bus=bus;t->sink=*sink;
@@ -101,13 +118,38 @@ int shz_i2ctp_probe(struct shz_i2ctp *t,struct shz_lpss_i2c *bus,const struct sh
             continue;
         }
         if(!has_relative_mouse(&t->hid.layout)){result=SHZ_UNSUPPORTED;skip|=same_address(address);continue;}
-        shz_zero(&t->adapter,sizeof(t->adapter));
-        t->errors=t->replay=0;t->buttons=0;t->wheel=0;t->last_bytes=0;
-        r=shz_pointer_adapter_bind(&t->adapter,&pointer,I2CTP_OWNER,t->generation,1,1);
-        if(r)return r;
-        t->open=1;return SHZ_DRIVER_OK;
+        return started(t);
     }
     return result;
+}
+int shz_i2ctp_open_declared(struct shz_i2ctp *t,struct shz_lpss_i2c *bus,const struct shz_i2ctp_sink *sink,
+                            uint16_t address) {
+    /* Synaptics and Alps 0020h, most others 0001h, some Atmel parts 0000h; firmware names it only in AML code. */
+    static const uint16_t registers[]={0x0001,0x0020,0x0000};
+    unsigned i;int r;
+    if(!t || !bus || !bus->ready || !sink || !sink->event || t->open || address<8 || address>0x77)return SHZ_INVALID;
+    t->bus=bus;t->sink=*sink;
+    r=present(bus,address);
+    if(r)return r==SHZ_IO ? SHZ_NOT_FOUND:r;
+    for(i=0;i<sizeof(registers)/sizeof(registers[0]);i++) {
+        r=try_open(t,address,registers[i]);
+        if(r && t->hid.command_known)r=try_open(t,address,registers[i]);
+        if(r==SHZ_TIMEOUT && !t->hid.command_known)return r;
+        if(r) {
+            if(t->hid.command_known)return SHZ_UNSUPPORTED;
+            continue;
+        }
+        t->screen=0;
+        if(!has_relative_mouse(&t->hid.layout)) {
+            if(!sink->touch || !is_screen(&t->hid.layout))return SHZ_UNSUPPORTED;
+            t->screen=1;
+            shz_zero(&t->finger,sizeof(t->finger));
+            t->errors=0;t->buttons=0;t->open=1;
+            return SHZ_DRIVER_OK;
+        }
+        return started(t);
+    }
+    return SHZ_NOT_FOUND;
 }
 static int32_t wheel_of(const struct shz_hid_layout *l,const uint8_t *p,size_t n) {
     struct shz_hid_value values[SHZ_HID_FIELDS];size_t count,i;
@@ -133,6 +175,14 @@ int shz_i2ctp_poll(struct shz_i2ctp *t) {
         ++t->refused;return SHZ_NO_EVENT;
     }
     t->errors=0;
+    if(t->screen) {
+        struct shztouch_contact c[SHZ_HID_CONTACTS];
+        uint32_t i,moved=shztouch_report(&t->hid.layout,t->report,(uint32_t)n,&t->finger,c);
+        if(!moved)return SHZ_NO_EVENT;
+        for(i=0;i<moved;i++)t->sink.touch(t->sink.context,c[i].id,c[i].x,c[i].y,c[i].down);
+        ++t->events;
+        return SHZ_DRIVER_OK;
+    }
     /* Only relative (mouse mode) reports: absolute contact frames are not taken. */
     if(shz_hid_pointer(&t->hid.layout,t->report,n,&p) || !p.relative || p.count!=1) {
         ++t->refused;return SHZ_NO_EVENT;
@@ -149,10 +199,16 @@ int shz_i2ctp_poll(struct shz_i2ctp *t) {
 }
 void shz_i2ctp_close(struct shz_i2ctp *t) {
     if(!t || !t->open)return;
-    if(t->buttons) {
+    if(t->screen) {
+        uint8_t i;
+        for(i=0;i<t->finger.count;i++)
+            t->sink.touch(t->sink.context,t->finger.finger[i].id,t->finger.finger[i].x,t->finger.finger[i].y,
+                          SHZ_I2CTP_LOST);
+        t->finger.count=0;
+    } else if(t->buttons) {
         t->buttons=0;
         t->sink.event(t->sink.context,0,0,0,0);
     }
-    (void)shz_pointer_adapter_close(&t->adapter);
+    if(!t->screen)(void)shz_pointer_adapter_close(&t->adapter);
     t->open=0;
 }

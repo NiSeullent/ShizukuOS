@@ -20,4 +20,6 @@ int32_t gin_touch_syscall(process_t *cur, gqueue_t *q, shz_input_t *in);
 
 /* gfx_input.c: mouse input made from a touch (lock held). buttons: bit 0 left, bit 1 right. */
 void gin_touch_mouse(int32_t x, int32_t y, uint32_t buttons);
+void gin_inject_begin(process_t *who);                      /* gfx_input.c: InjectTouchInput */
+void gin_inject_end(void);
 #endif
