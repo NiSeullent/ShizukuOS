@@ -867,6 +867,9 @@ static uint16_t bu_native_match(const pci_dev_t *d)
     if (nic_e1000_family_of(d->vendor, d->device)) return SHZ_BRINGUP_DRV_NET_E1000;                         /* nic_e1000.c */
     if (nic_is_rtl8168(d->vendor, d->device)) return SHZ_BRINGUP_DRV_NET_RTL8168;                            /* nic_rtl8168.c */
     if (nic_is_virtio_net(d->vendor, d->device)) return SHZ_BRINGUP_DRV_NET_VIRTIO;                          /* nic_virtio.c */
+    if (nic_igc_family_of(d->vendor, d->device)) return SHZ_BRINGUP_DRV_NET_IGC;                             /* nic_igc.c */
+    if (nic_is_rtl8125(d->vendor, d->device)) return SHZ_BRINGUP_DRV_NET_RTL8125;                            /* nic_rtl8125.c */
+    if (nic_is_iwx(d->vendor, d->device)) return SHZ_BRINGUP_DRV_NET_IWX;                                    /* nic_iwx.c */
     if (d->class_code == 0x0c && d->subclass == 0x03 && d->prog_if == 0x30) return SHZ_BRINGUP_DRV_XHCI_UNLINKED;
     if (d->class_code == 0x06 || d->class_code == 0x05) return SHZ_BRINGUP_DRV_PLATFORM;
     return SHZ_BRINGUP_DRV_NONE;

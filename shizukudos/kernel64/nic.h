@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * Internal interface between nic_core.c and the Ethernet drivers. The stack sees only the nic_* functions of net.h; the
- * core probes PCI, keeps the first supported controller that initialises and forwards to its ops table.
+ * core probes PCI, keeps the first supported wired controller (and the first radio, wlan.h) that initialises and forwards
+ * to the ops table of whichever carries the stack.
  *
  * Contract for a driver:
  *  - probe() resets and programs the controller and returns 0 with the station address, or non-zero leaving the device
@@ -23,7 +24,15 @@ typedef struct {
     unsigned (*rx_drain)(void (*cb)(const uint8_t *frame, uint32_t len));
 } nic_ops_t;
 
-extern const nic_ops_t nic_ops_e1000, nic_ops_rtl8168, nic_ops_virtio, nic_ops_rtl8139;
+extern const nic_ops_t nic_ops_e1000, nic_ops_rtl8168, nic_ops_virtio, nic_ops_rtl8139, nic_ops_igc, nic_ops_rtl8125;
+
+#ifdef SHZ_STANDALONE
+/* For the test radio (nic_wlansim.c), which borrows a wired driver as its transport. */
+extern const nic_ops_t *const nic_wired_drivers[];
+extern const unsigned nic_wired_driver_count;
+int nic_wired_in_use(const nic_ops_t *ops);              /* already the wired interface */
+const nic_ops_t *wlansim_transport(void);                /* NULL unless the test radio holds a driver */
+#endif
 
 enum { NIC_ST_RX = 0, NIC_ST_TX, NIC_ST_RX_OVERFLOW, NIC_ST_RX_ERROR, NIC_ST_TX_DROP, NIC_ST_IRQ };
 extern uint32_t g_nic_stats[6];
