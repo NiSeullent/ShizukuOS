@@ -12,6 +12,10 @@ SECTIONS
     __rodata_end = .;                       /* [__text_end, end) is read-only and not executable */
     .data : AT(ADDR(.data) - 0xFFFFFFFF80000000) { *(.data .data.*) }
     . = ALIGN(4096);
+    /* KASLR relocation table (kbuild.py adds it in a second link; kaslr.c applies it). It comes after every relocated
+     * section, so adding it moves only .bss and no offset in the table. */
+    .kreloc : AT(ADDR(.kreloc) - 0xFFFFFFFF80000000) { __kreloc_start = .; KEEP(*(.kreloc)) __kreloc_end = .; }
+    . = ALIGN(4096);
     .bss (NOLOAD) : { __bss_start = .; *(.bss .bss.*) *(COMMON) __bss_end = .; }
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
 }

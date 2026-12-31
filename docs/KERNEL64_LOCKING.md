@@ -84,3 +84,7 @@ AP가 일반 스레드를 받기 전에 필요한 것부터다.
 
 - 사용자 메모리는 `copy_from_user`·`copy_to_user`로만 접근한다. SMAP이 켜진 CPU에서는 직접 접근이 `#PF`로 멈춘다.
 - 커널 text는 두 매핑 모두 읽기 전용이고, 커널 데이터는 실행할 수 없다. 코드를 고쳐 쓰는 기능은 별도 창(예: NT 드라이버 창)에 만든다.
+- 커널 주소는 부팅마다 다르다(`kernel64/kaslr.c`). 이미지는 최상위 1 GiB 안의 4 KiB 단위 위치로, direct map은 PML4 슬롯 256~319 중
+  하나로 옮긴다. 커널 코드는 `K64_VIRT_BASE`나 `0xffff8000...`를 직접 쓰지 말고 `k64_image_base`, `DIRECT_MAP`/`p2v()`를 쓴다.
+  재배치표는 `kbuild.py`가 만들며, 표에 담지 못하는 참조 형식이 생기면 빌드가 실패한다. `shz.nokaslr`로 끌 수 있다(덤프의 주소를
+  링크 주소와 맞춰 볼 때). 시험: `tests/run_k64_kaslr.py`.

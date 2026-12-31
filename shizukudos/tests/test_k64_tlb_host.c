@@ -35,6 +35,10 @@ static void host_evidence(unsigned kind,uint64_t value) { (void)kind;(void)value
 #define K64_VIRT_BASE 0x30000000ull
 #define DIRECT_MAP K64_VIRT_BASE
 #define SHZ_STANDALONE 1
+/* mem.c maps the kernel image and retires the loader's alias in mem_init; the harness stands in for the link script and kaslr.c. */
+const uint8_t __text_start[1], __text_end[1], __rodata_end[1];
+uint64_t k64_image_base = K64_VIRT_BASE;
+void k64_kaslr_retire_loader_alias(void) { }
 #include "../kernel64/mem.c"
 #define ap_entry host_boot_consumer
 #include "../kernel64/smp_boot.c"
@@ -201,8 +205,9 @@ static void duplicate_race(void)
 }
 static void aperture_negative(void)
 {
-    const uint64_t free=pmm_free_count();uint64_t *root=(void *)p2v(kernel_pml4());uint64_t saved=root[256];
-    root[256]|=0x80;CHECK(shz_tlb_aperture_prepare(&aperture,kernel_pml4(),own,0)<0 && pmm_free_count()==free);root[256]=saved;
+    const uint64_t free=pmm_free_count();uint64_t *root=(void *)p2v(kernel_pml4());
+    const unsigned slot=(SHZ_TLB_APERTURE_VA>>39)&511;uint64_t saved=root[slot];   /* follows the direct map */
+    root[slot]|=0x80;CHECK(shz_tlb_aperture_prepare(&aperture,kernel_pml4(),own,0)<0 && pmm_free_count()==free);root[slot]=saved;
     CHECK(shz_tlb_aperture_prepare(&aperture,boot.initrd_gpa,own,0)<0 && pmm_free_count()==free);
     uint64_t seed=pmm_alloc();CHECK(seed);CHECK(!vm_map(kernel_pml4(),SHZ_TLB_APERTURE_VA,seed,PT_W|PT_NX));
     CHECK(shz_tlb_aperture_prepare(&aperture,kernel_pml4(),own,0)<0 && vm_lookup(kernel_pml4(),SHZ_TLB_APERTURE_VA,0)==seed);
