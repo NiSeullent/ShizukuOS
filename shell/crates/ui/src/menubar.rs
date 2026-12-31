@@ -533,8 +533,17 @@ impl MenuBar {
         if !glass && self.style != BarStyle::Menu {
             gfx::fill_rect(pm, 0.0, 0.0, w, h, ctx.theme.dock_fallback());
         }
-        // Without the compositor's glass a taskbar or top bar is filled in the theme's colour: the text goes with that.
-        let dark_text = if !glass && self.style != BarStyle::Menu { !ctx.theme.dark } else { self.dark_text };
+        // The text goes with what is behind it: without the compositor's glass a taskbar or top bar is filled in the
+        // theme's light or dark; a theme may paint the bar nearly solid; a taskbar is a slab of the theme's tone.
+        let dark_text = if !glass && self.style != BarStyle::Menu {
+            !ctx.theme.dark
+        } else if let Some(dark) = ctx.theme.bar_tone_dark() {
+            !dark
+        } else if self.style == BarStyle::Taskbar {
+            !ctx.theme.dark
+        } else {
+            self.dark_text
+        };
         let fg = if dark_text { rgba(0, 0, 0, 0.86) } else { rgba(255, 255, 255, 0.96) };
         // A white wash over the wallpaper, as the measured capsule (25,125,175) -> (117,200,243).
         let lit_bg = if dark_text { rgba(0, 0, 0, 0.11) } else { rgba(255, 255, 255, 0.4) };
