@@ -1932,6 +1932,11 @@ int32_t gfx_syscall_present(process_t *cur, uint64_t arg)
     if (w == DESKTOP || wm_is_visible(w)) {
         wm_client_origin(w, &sx, &sy);
         dmg.left = r.left + sx; dmg.top = r.top + sy; dmg.right = r.right + sx; dmg.bottom = r.bottom + sy;
+        if (w != DESKTOP && w->parent == DESKTOP && fx_modern()) {   /* fx_frame_edges repeats the client's edge pixels */
+            if (r.left <= 0) dmg.left -= w->ncl;
+            if (r.right >= client_w(w)) dmg.right += w->ncr;
+            if (r.bottom >= client_h(w)) dmg.bottom += w->ncb;
+        }
         if (w == DESKTOP || (wm_screen_rect(w, &vis) && rc_isect(&dmg, &vis, &dmg))) {
             if (w != DESKTOP) fx_presented(wm_toplevel(w));
             damage_content(w, &dmg);

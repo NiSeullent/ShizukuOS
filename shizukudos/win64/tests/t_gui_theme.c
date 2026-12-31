@@ -169,6 +169,20 @@ int main(int argc, char **argv)
     check("minimize beside that", SendMessageW(w, WM_NCHITTEST, 0, MAKELPARAM(r.right - 4 - 92, r.top + 4 + 14)) == HTMINBUTTON);
     check("left corner is caption", SendMessageW(w, WM_NCHITTEST, 0, MAKELPARAM(r.left + 4 + SHZ_CAPBTN_FIRST, r.top + 4 + 14)) == HTCAPTION);
 
+    {   /* the sizing frame repeats the client's edge pixels, so it has to follow when the client repaints */
+        HDC screen = GetDC(0);
+        int dark, same = 1;
+        for (dark = 1; dark >= 0; --dark) {
+            set_look(SHZ_LOOK_SHADOWS | (dark ? SHZ_LOOK_DARK : 0));
+            pump(1500);
+            if (GetPixel(screen, r.left + 2, r.top + 150) != GetPixel(screen, r.left + 6, r.top + 150) ||
+                GetPixel(screen, r.left + 200, r.bottom - 2) != GetPixel(screen, r.left + 200, r.bottom - 6))
+                same = 0;
+        }
+        ReleaseDC(0, screen);
+        check("frame follows the client after a look change", same);
+    }
+
     if (hold) {
         for (i = 2; i < argc; ++i) {
             int dark;
