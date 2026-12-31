@@ -6,6 +6,7 @@
 
 mod about;
 mod appearance;
+mod bluetooth;
 mod datetime;
 mod display;
 mod dock;
@@ -21,6 +22,7 @@ use macrust_ui::settings::{PageSource, Values};
 
 pub fn all() -> Vec<Box<dyn PageSource>> {
     vec![
+        Box::new(bluetooth::Bluetooth::default()),
         Box::new(network::Network::default()),
         Box::new(appearance::Appearance),
         Box::new(wallpaper::Wallpaper::default()),
