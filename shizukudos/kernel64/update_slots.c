@@ -103,6 +103,8 @@ static void *walk_page(void *ctx)
     return (void *)p2v(pa);
 }
 
+static void walk_free_page(void *ctx, void *page) { (void)ctx; (void)page; }   /* try_volume frees them all */
+
 static int name_is(const fat32_dirent_t *e, const char *name)
 {
     unsigned i;
@@ -178,6 +180,7 @@ static int try_volume(blk_dev_t *dev, const uint8_t id[16])
     v->alloc = esp_alloc;
     v->free = esp_free;
     v->alloc_page = walk_page;
+    v->free_page = walk_free_page;
     v->ctx = w;
     v->disk_sectors = dev->sectors;
     if (fat32_mount(v)) goto out;
