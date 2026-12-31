@@ -283,3 +283,15 @@ silently until it is closed.
 Tests: `test_usb_audio.c` (host, run by `test.py`) and `shizukudos/tests/run_k64_usb_audio.py` (QEMU's `usb-audio`,
 captured to WAV). No real headset has run it. Not done: USB Audio Class 2 and 3, microphones, volume keys and the
 device's own volume, choosing between several outputs.
+
+## MIDI keyboards and interfaces
+
+USB-MIDI 1.0 devices (class 1, subclass 3) are claimed by `kernel64/midi.c`. Each cable of a device is a port; a
+program opens a port for input or output through the MIDI ops of `NtShzSound` (`shizukudos/abi/shz_audio.h`) and moves
+raw MIDI bytes, running status and SysEx included. One program at a time holds a port in one direction; the port is
+released when the program exits, and reads and writes fail once the device is unplugged. `usb_midi.c` converts between
+the byte stream and the 4-byte event packets (`test_usb_midi.c`).
+
+Test: `shizukudos/tests/run_k64_usb_midi.py` (an emulated device behind usb-redir; QEMU has no MIDI device). Not tried
+on real hardware. winmm's midiIn/midiOut do not use these ports yet. Not done: MIDI 2.0 endpoints (devices are used in
+their 1.0 setting) and devices that need their own vendor protocol.
