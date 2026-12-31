@@ -11,10 +11,8 @@
 extern void enter_user(uint64_t rip, uint64_t rsp, uint64_t arg, uint64_t arg2);
 extern void vm_set_demand_range(uint64_t lo, uint64_t hi);
 
-#define MAX_PROCS 64                    /* a dead process's slot is recycled once no thread or handle refers to it (ipc_core.c) */
 #define USER_STACK_BYTES (1024 * 1024)
 #define TEB_BYTES 0x2000
-#define PEB_BYTES 0x1000
 
 static process_t procs[MAX_PROCS + 1];
 static unsigned char reserved_slots[MAX_PROCS + 1];
