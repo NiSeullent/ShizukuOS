@@ -35,7 +35,7 @@ int32_t sysext_dispatch(process_t *cur, struct regs *r, uint32_t num, uint64_t a
     if (num >= 0x90 && num < 0xa0) return sys_ext_k32(cur, r, num, a1, a2, a3, a4);
     if (num >= 0xa0 && num < 0xb0) return sys_ext_misc(cur, r, num, a1, a2, a3, a4);
     if (num >= 0xda && num < 0xe0) return sys_ext_audio(cur, r, num, a1, a2, a3, a4);   /* before the gpu range 0xd0-0xdf */
-    if (num >= 0xd0 && num < 0xe0) return sys_ext_gpu(cur, r, num, a1, a2, a3, a4);
+    if ((num >= 0xd0 && num < 0xe0) || (num >= 0x110 && num < 0x120)) return sys_ext_gpu(cur, r, num, a1, a2, a3, a4);
     if (num >= 0xb0 && num < 0xc0) return sys_ext_setup(cur, r, num, a1, a2, a3, a4);
     if (num >= 0xe0 && num < 0xf0) return sys_ext_ntdrv(cur, r, num, a1, a2, a3, a4);   /* NT driver host */
     if (num >= 0xf0 && num < 0x100) return sys_ext_blk(cur, r, num, a1, a2, a3, a4);

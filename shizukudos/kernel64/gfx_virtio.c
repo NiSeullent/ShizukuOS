@@ -30,9 +30,12 @@
 #define VG_SLOTS 4u                         /* commands per batch */
 #define VG_REQ_MAX 2048u                    /* request bytes in a slot page; the response area follows */
 #define VG_RESP_MAX 2048u
-#define VG_ENT_PAGES 4u                     /* attach-backing entry pages: 1024 physically contiguous runs */
 #define VG_MAX_SG 80u                       /* descriptors of one chain besides the slot */
 #define VG_TIMEOUT_MS 5000u
+#define VG_ASYNC 8u                         /* asynchronous SUBMIT_3D chains in flight */
+#define VG_ASYNC_COOKIE 0x100u
+#define VG_ASYNC_HANG_MS 10000u             /* an asynchronous submission unanswered for this long: the GPU is hung */
+#define VG_MAX_RECOVERIES 3u                /* after that many resets the display stops instead of looping */
 #define VG_FB_RES 1u
 #define VG_CURSOR_RES 2u
 
@@ -57,7 +60,19 @@ static struct {
     volatile int kick_pending;
     kmutex_t lock;
     uint64_t slot_pa[VG_SLOTS];
-    uint64_t ent_pa[VG_ENT_PAGES];
+    struct {
+        uint64_t hdr_pa;                    /* request at 0, response at VG_REQ_MAX */
+        int busy;
+        uint64_t fence, t0;
+        void *stream;
+        uint32_t bytes;
+        int hung;                           /* test hook: never completes */
+    } as[VG_ASYNC];
+    uint64_t lost_lo, lost_hi;              /* fences abandoned by the last reset */
+    volatile uint32_t generation;
+    uint32_t recoveries;
+    int recovering;
+    void *fb_back;                          /* the compositor back buffer backing VG_FB_RES */
     uint32_t width, height, pitch;
     uint32_t host_w, host_h, num_scanouts, num_capsets, config_events;
     uint8_t edid[1024];
@@ -84,6 +99,64 @@ static void vg_irq(void *arg, uint8_t isr)
     }
 }
 
+static void vg_recover_locked(const char *why);
+
+/* Lock held: one asynchronous submission is finished (answered, or abandoned by a reset). */
+static void vg_async_done(unsigned i)
+{
+    gfx_pages_free(vg.as[i].stream, vg.as[i].bytes);
+    vg.as[i].stream = 0;
+    vg.as[i].busy = 0;
+}
+
+/* Lock held: take every chain the device has returned. Synchronous chains clear their bit in *pending; asynchronous
+ * ones are completed here whoever happens to look. */
+static void vg_drain(virtq_t *q, unsigned *pending, unsigned n)
+{
+    void *ck;
+    uint32_t written;
+    while ((ck = virtq_get_used(q, &written)) != 0) {
+        const unsigned k = (unsigned)(uintptr_t)ck;
+        if (k >= VG_ASYNC_COOKIE && k < VG_ASYNC_COOKIE + VG_ASYNC) {
+            const unsigned i = k - VG_ASYNC_COOKIE;
+            const vgpu_hdr_t *r = (const vgpu_hdr_t *)((uint8_t *)p2v(vg.as[i].hdr_pa) + VG_REQ_MAX);
+            if (!vg.as[i].busy) continue;
+            if (r->type >= VGPU_RESP_ERR_UNSPEC) {
+                ++vg.st.errors;
+                kprintf("K64 virtio-gpu: submission with fence %llu answered %x\n", vg.as[i].fence, r->type);
+            }
+            ++vg.st.ctrl_cmds;
+            vg_async_done(i);
+        } else if (pending && k >= 1 && k - 1 < n) {
+            *pending &= ~(1u << (k - 1));
+        }
+    }
+}
+
+/* Lock held or not: sleep until the next interrupt, at most 10 ms. */
+static void vg_pause(void)
+{
+    if (vg.irq && irqs_enabled()) sem_wait_timeout(&vg.kick, 10);
+    else if (irqs_enabled()) thread_yield();
+    else __asm__ volatile("pause");
+}
+
+/* Lock held: virtq_add, waiting for asynchronous chains to come back when the ring is full. */
+static int vg_add(virtq_t *q, const virtq_sg_t *out, unsigned n_out, const virtq_sg_t *in, unsigned n_in, void *cookie,
+                  unsigned *pending, unsigned npending)
+{
+    const uint64_t t0 = ticks_now();
+    for (;;) {
+        unsigned i, busy = 0;
+        if (virtq_add(q, out, n_out, in, n_in, cookie) >= 0) return 0;
+        for (i = 0; i < VG_ASYNC; ++i) busy += (unsigned)vg.as[i].busy;
+        if (!busy || n_out + n_in > q->size || ticks_now() - t0 > VG_TIMEOUT_MS) return -1;
+        if (virtq_kick_prepare(q)) virtio_pci_notify(&vg.dev, q);
+        vg_pause();
+        vg_drain(q, pending, npending);
+    }
+}
+
 /* Lock held. Queues n commands on q with one doorbell and waits until the device has returned every one of them. */
 static int32_t vg_run(virtq_t *q, vg_cmd_t *c, unsigned n)
 {
@@ -107,7 +180,7 @@ static int32_t vg_run(virtq_t *q, vg_cmd_t *c, unsigned n)
         }
         for (j = 0; j < c[i].n_in_x; ++j) in[ni++] = c[i].in_x[j];
         c[i].resp_type = 0;
-        if (virtq_add(q, out, no, in, ni, (void *)(uintptr_t)(i + 1)) < 0) {
+        if (vg_add(q, out, no, in, ni, (void *)(uintptr_t)(i + 1), &pending, n)) {
             kprintf("K64 virtio-gpu: queue %u has no room for a %u-descriptor chain\n", q->index, no + ni);
             vg.ok = 0;                                          /* chains queued before this one are still outstanding */
             return STATUS_INSUFFICIENT_RESOURCES;
@@ -120,24 +193,17 @@ static int32_t vg_run(virtq_t *q, vg_cmd_t *c, unsigned n)
     }
     t0 = ticks_now();
     for (;;) {
-        void *ck;
-        uint32_t written;
         vg.kick_pending = 0;
         __asm__ volatile("" ::: "memory");
-        while ((ck = virtq_get_used(q, &written)) != 0) {
-            const unsigned k = (unsigned)(uintptr_t)ck - 1;
-            if (k < n) pending &= ~(1u << k);
-        }
+        vg_drain(q, &pending, n);
         if (!pending) break;
         if (ticks_now() - t0 > VG_TIMEOUT_MS) {
-            kprintf("K64 virtio-gpu: no answer from the device within %u ms (pending mask %x); display disabled\n",
+            kprintf("K64 virtio-gpu: no answer from the device within %u ms (pending mask %x)\n",
                     VG_TIMEOUT_MS, pending);
-            vg.ok = 0;
-            return STATUS_IO_TIMEOUT;
+            vg_recover_locked("command timeout");
+            return STATUS_DEVICE_REMOVED;
         }
-        if (vg.irq && irqs_enabled()) sem_wait_timeout(&vg.kick, 10);
-        else if (irqs_enabled()) thread_yield();
-        else __asm__ volatile("pause");
+        vg_pause();
     }
     for (i = 0; i < n; ++i) {
         if (c[i].resp_len) {
@@ -187,43 +253,54 @@ static void hdr(vgpu_hdr_t *h, uint32_t type, uint32_t ctx, int fence)
 /* Physically contiguous runs of a page-aligned kernel buffer (direct map or gfx_pages arena), at most `max`. */
 static unsigned vg_runs(const void *va, uint64_t bytes, virtq_sg_t *sg, unsigned max)
 {
-    uint64_t off;
+    uint64_t off = 0;
     unsigned n = 0;
-    for (off = 0; off < bytes; off += PAGE_SIZE) {
-        const uint64_t pa = vm_lookup(kernel_pml4(), (uint64_t)va + off, 0) & ~0xfffull;
-        const uint32_t len = (uint32_t)(bytes - off < PAGE_SIZE ? bytes - off : PAGE_SIZE);
+    while (off < bytes) {
+        const uint64_t a = (uint64_t)va + off, in_page = a & 0xfff;
+        const uint64_t pa = vm_lookup(kernel_pml4(), a, 0);      /* the physical address of `a`, not of its page */
+        const uint64_t room = PAGE_SIZE - in_page;
+        const uint32_t len = (uint32_t)(bytes - off < room ? bytes - off : room);
         if (!pa) return 0;
         if (n && sg[n - 1].pa + sg[n - 1].len == pa && sg[n - 1].len < (1u << 30)) sg[n - 1].len += len;
         else if (n == max) return 0;
         else { sg[n].pa = pa; sg[n].len = len; ++n; }
+        off += len;
     }
     return n;
 }
 
-/* Lock held: RESOURCE_ATTACH_BACKING with the entry list built in the entry pages. */
+/* Lock held: RESOURCE_ATTACH_BACKING. The entry list lives in its own pages (up to 64 MiB of scattered backing is
+ * 16384 entries), passed to the device as further descriptors. */
 static int32_t vg_attach(uint32_t res, const void *va, uint64_t bytes)
 {
-    static virtq_sg_t runs[VG_ENT_PAGES * (PAGE_SIZE / sizeof(vgpu_mem_entry_t))];
-    virtq_sg_t x[VG_ENT_PAGES];
+    virtq_sg_t x[VG_MAX_SG];
     vgpu_resource_attach_backing_t ab;
-    const unsigned per_page = PAGE_SIZE / sizeof(vgpu_mem_entry_t);
-    unsigned n = vg_runs(va, bytes, runs, sizeof runs / sizeof runs[0]), i, pages;
-    if (!n) return STATUS_INSUFFICIENT_RESOURCES;
+    const uint64_t max = (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
+    const uint64_t scratch = max * (sizeof(virtq_sg_t) + sizeof(vgpu_mem_entry_t));
+    virtq_sg_t *runs;
+    vgpu_mem_entry_t *e;
+    unsigned n, i, nx;
+    int32_t st;
+    if (!max || max > (SHZ_GPU_MAX_BACKING2 / PAGE_SIZE)) return STATUS_INSUFFICIENT_RESOURCES;
+    runs = gfx_pages_alloc(scratch);
+    if (!runs) return STATUS_NO_MEMORY;
+    e = (vgpu_mem_entry_t *)(runs + max);
+    n = vg_runs(va, bytes, runs, (unsigned)max);
     for (i = 0; i < n; ++i) {
-        vgpu_mem_entry_t *e = (vgpu_mem_entry_t *)p2v(vg.ent_pa[i / per_page]) + i % per_page;
-        e->addr = runs[i].pa;
-        e->length = runs[i].len;
-        e->pad = 0;
+        e[i].addr = runs[i].pa;
+        e[i].length = runs[i].len;
+        e[i].pad = 0;
     }
-    pages = (n + per_page - 1) / per_page;
-    for (i = 0; i < pages; ++i) {
-        x[i].pa = vg.ent_pa[i];
-        x[i].len = (uint32_t)((i + 1 < pages ? per_page : n - i * per_page) * sizeof(vgpu_mem_entry_t));
+    nx = n ? vg_runs(e, (uint64_t)n * sizeof *e, x, VG_MAX_SG) : 0;
+    if (!nx) st = STATUS_INSUFFICIENT_RESOURCES;
+    else {
+        hdr(&ab.hdr, VGPU_CMD_RESOURCE_ATTACH_BACKING, 0, 0);
+        ab.resource_id = res;
+        ab.nr_entries = n;
+        st = vg_simple(&ab, sizeof ab, x, nx);
     }
-    hdr(&ab.hdr, VGPU_CMD_RESOURCE_ATTACH_BACKING, 0, 0);
-    ab.resource_id = res;
-    ab.nr_entries = n;
-    return vg_simple(&ab, sizeof ab, x, pages);
+    gfx_pages_free(runs, scratch);
+    return st;
 }
 
 /* Lock held: TRANSFER_TO_HOST_2D of one rectangle of a 2D resource with the given pitch. */
@@ -263,25 +340,109 @@ static void vg_parse_edid(void)
     }
 }
 
+#define VG_WANTED ((1ull << VGPU_F_VIRGL) | (1ull << VGPU_F_EDID))
+
+/* Lock held: the desktop resource, backed by the compositor's back buffer, on scanout 0. */
+static int32_t vg_scanout_create(void)
+{
+    vgpu_resource_create_2d_t rc;
+    vgpu_set_scanout_t so;
+    int32_t st;
+    hdr(&rc.hdr, VGPU_CMD_RESOURCE_CREATE_2D, 0, 0);
+    rc.resource_id = VG_FB_RES;
+    rc.format = VGPU_FORMAT_B8G8R8X8_UNORM;
+    rc.width = vg.width;
+    rc.height = vg.height;
+    if ((st = vg_simple(&rc, sizeof rc, 0, 0)) != 0) return st;
+    if ((st = vg_attach(VG_FB_RES, vg.fb_back, (uint64_t)vg.pitch * vg.height)) != 0) return st;
+    hdr(&so.hdr, VGPU_CMD_SET_SCANOUT, 0, 0);
+    so.r.x = 0; so.r.y = 0; so.r.width = vg.width; so.r.height = vg.height;
+    so.scanout_id = 0;
+    so.resource_id = VG_FB_RES;
+    return vg_simple(&so, sizeof so, 0, 0);
+}
+
+/* Lock held: the device stopped answering. Reset it, give it the desktop again and abandon every 3D object (their
+ * owners get STATUS_DEVICE_REMOVED and create new ones). The GUI keeps running on the same back buffer. */
+static void vg_recover_locked(const char *why)
+{
+    vgpu_transfer_to_host_2d_t t;
+    vgpu_resource_flush_t f;
+    uint64_t lost_lo = 0;
+    unsigned i;
+    vg.ok = 0;
+    if (vg.recovering) return;                                  /* the reset itself failed: stay off */
+    vg.recovering = 1;
+    virtio_pci_reset(&vg.dev);                                  /* the device forgets every ring and buffer */
+    for (i = 0; i < VG_ASYNC; ++i)
+        if (vg.as[i].busy) {
+            if (!lost_lo || vg.as[i].fence < lost_lo) lost_lo = vg.as[i].fence;
+            vg_async_done(i);
+        }
+    if (lost_lo) {
+        vg.lost_lo = lost_lo;
+        vg.lost_hi = vg.fence;
+    }
+    ++vg.generation;
+    vg.cursor_ready = 0;
+    if (++vg.recoveries > VG_MAX_RECOVERIES) {
+        kprintf("K64 virtio-gpu: %s; reset %u times already, display disabled\n", why, VG_MAX_RECOVERIES);
+        goto out;
+    }
+    kprintf("K64 virtio-gpu: %s; resetting the device (reset %u)\n", why, vg.recoveries);
+    if (virtio_pci_negotiate(&vg.dev, VG_WANTED) || virtio_pci_queue_rearm(&vg.dev, vg.ctrlq) ||
+        virtio_pci_queue_rearm(&vg.dev, vg.cursorq))
+        goto failed;
+    virtio_pci_driver_ok(&vg.dev);
+    vg.ok = 1;
+    if (vg_scanout_create()) goto failed;
+    vg_xfer2d_req(&t, VG_FB_RES, vg.pitch, 0, 0, (int)vg.width, (int)vg.height);
+    if (vg_simple(&t, sizeof t, 0, 0)) goto failed;
+    hdr(&f.hdr, VGPU_CMD_RESOURCE_FLUSH, 0, 0);
+    f.r = t.r;
+    f.resource_id = VG_FB_RES;
+    f.pad = 0;
+    if (vg_simple(&f, sizeof f, 0, 0)) goto failed;
+    kprintf("K64 virtio-gpu: reset complete, desktop restored\n");
+    goto out;
+failed:
+    vg.ok = 0;
+    kprintf("K64 virtio-gpu: reset failed, display disabled\n");
+out:
+    vg.recovering = 0;
+}
+
+/* Lock held: an asynchronous submission that has been unanswered for too long means the GPU is hung. */
+static void vg_check_hang_locked(void)
+{
+    const uint64_t now = ticks_now();
+    unsigned i;
+    if (!vg.ok) return;
+    vg_drain(vg.ctrlq, 0, 0);
+    for (i = 0; i < VG_ASYNC; ++i)
+        if (vg.as[i].busy && (vg.as[i].hung || now - vg.as[i].t0 > VG_ASYNC_HANG_MS)) {
+            vg_recover_locked("submission not completed (GPU hang)");
+            return;
+        }
+}
+
 static int vg_probe(gfx_fb_t *fb)
 {
     vgpu_hdr_t q;
     vgpu_resp_display_info_t di;
-    vgpu_resource_create_2d_t rc;
-    vgpu_set_scanout_t so;
     vg_cmd_t c;
     unsigned i;
     int32_t st;
     if (virtio_pci_find(VIRTIO_ID_GPU, &vg.dev)) return -1;
     kprintf("K64 virtio-gpu: PCI %x:%x.%x id %x:%x irq %u\n", vg.dev.pci.bus, vg.dev.pci.dev, vg.dev.pci.fn, vg.dev.pci.vendor,
             vg.dev.pci.device, vg.dev.irq_line);
-    if (virtio_pci_negotiate(&vg.dev, (1ull << VGPU_F_VIRGL) | (1ull << VGPU_F_EDID))) return -1;
+    if (virtio_pci_negotiate(&vg.dev, VG_WANTED)) return -1;
     vg.ctrlq = virtio_pci_queue_setup(&vg.dev, 0, 256);
     vg.cursorq = virtio_pci_queue_setup(&vg.dev, 1, 16);
     for (i = 0; i < VG_SLOTS; ++i) vg.slot_pa[i] = pmm_alloc();
-    for (i = 0; i < VG_ENT_PAGES; ++i) vg.ent_pa[i] = pmm_alloc();
+    for (i = 0; i < VG_ASYNC; ++i) vg.as[i].hdr_pa = pmm_alloc();
     for (i = 0; i < VG_SLOTS; ++i) if (!vg.slot_pa[i]) goto fail;
-    for (i = 0; i < VG_ENT_PAGES; ++i) if (!vg.ent_pa[i]) goto fail;
+    for (i = 0; i < VG_ASYNC; ++i) if (!vg.as[i].hdr_pa) goto fail;
     if (!vg.ctrlq || !vg.cursorq) goto fail;
     sem_init(&vg.kick, 0);
     vg.irq = virtio_pci_irq_enable(&vg.dev, vg_irq, 0) == 0;
@@ -337,19 +498,8 @@ static int vg_probe(gfx_fb_t *fb)
             vg.capset_size[vg.ncapsets] = ri.capset_max_size;
             ++vg.ncapsets;
         }
-    /* the desktop resource, backed by the compositor's back buffer, on scanout 0 */
-    hdr(&rc.hdr, VGPU_CMD_RESOURCE_CREATE_2D, 0, 0);
-    rc.resource_id = VG_FB_RES;
-    rc.format = VGPU_FORMAT_B8G8R8X8_UNORM;
-    rc.width = fb->width;
-    rc.height = fb->height;
-    if (vg_simple(&rc, sizeof rc, 0, 0)) goto fail_locked;
-    if (vg_attach(VG_FB_RES, fb->back, (uint64_t)fb->pitch * fb->height)) goto fail_locked;
-    hdr(&so.hdr, VGPU_CMD_SET_SCANOUT, 0, 0);
-    so.r.x = 0; so.r.y = 0; so.r.width = fb->width; so.r.height = fb->height;
-    so.scanout_id = 0;
-    so.resource_id = VG_FB_RES;
-    if (vg_simple(&so, sizeof so, 0, 0)) goto fail_locked;
+    vg.fb_back = fb->back;
+    if (vg_scanout_create()) goto fail_locked;
     mutex_unlock(&vg.lock);
     fb->lfb = 0;
     fb->lfb_pa = 0;
@@ -370,7 +520,7 @@ fail:
     vg.ok = 0;
     virtio_pci_reset(&vg.dev);                                  /* the device forgets the rings: no DMA into freed pages */
     for (i = 0; i < VG_SLOTS; ++i) if (vg.slot_pa[i]) { pmm_free(vg.slot_pa[i]); vg.slot_pa[i] = 0; }
-    for (i = 0; i < VG_ENT_PAGES; ++i) if (vg.ent_pa[i]) { pmm_free(vg.ent_pa[i]); vg.ent_pa[i] = 0; }
+    for (i = 0; i < VG_ASYNC; ++i) if (vg.as[i].hdr_pa) { pmm_free(vg.as[i].hdr_pa); vg.as[i].hdr_pa = 0; }
     return -1;
 }
 
@@ -391,6 +541,7 @@ static void vg_present(int x, int y, int w, int h)
     c[0].req = &t; c[0].req_len = sizeof t; c[0].resp = &r1; c[0].resp_len = sizeof r1;
     c[1].req = &f; c[1].req_len = sizeof f; c[1].resp = &r2; c[1].resp_len = sizeof r2;
     mutex_lock(&vg.lock);
+    vg_check_hang_locked();
     st = vg_run(vg.ctrlq, c, 2);
     if (!st) {
         ++vg.st.transfers_2d;
@@ -414,7 +565,7 @@ void vg_fill_info(shz_gpu_info_t *info)
     if (!vg_active()) return;
     mutex_lock(&vg.lock);
     info->features = SHZ_GPU_FEAT_2D | SHZ_GPU_FEAT_CURSOR | (vg.edid_len ? SHZ_GPU_FEAT_EDID : 0) |
-                     (vg.dev.driver_features >> VGPU_F_VIRGL & 1 ? SHZ_GPU_FEAT_VIRGL : 0) | (vg.irq ? SHZ_GPU_FEAT_IRQ : 0);
+                     (vg.dev.driver_features >> VGPU_F_VIRGL & 1 ? SHZ_GPU_FEAT_VIRGL | SHZ_GPU_FEAT_V2 : 0) | (vg.irq ? SHZ_GPU_FEAT_IRQ : 0);
     info->host_width = vg.host_w;
     info->host_height = vg.host_h;
     info->num_scanouts = vg.num_scanouts;
@@ -560,7 +711,7 @@ int32_t vg_ctx_destroy(uint32_t ctx)
     return vg_locked_simple(&cd, sizeof cd);
 }
 
-int32_t vg_res3d_create(uint32_t ctx, uint32_t res, const shz_gpu_res_t *a, void *backing, uint64_t bytes)
+int32_t vg_res3d_create(uint32_t ctx, uint32_t res, const vg_res_args_t *a, void *backing, uint64_t bytes)
 {
     vgpu_resource_create_3d_t rc;
     vgpu_ctx_resource_t at;
@@ -576,12 +727,12 @@ int32_t vg_res3d_create(uint32_t ctx, uint32_t res, const shz_gpu_res_t *a, void
     rc.height = a->height;
     rc.depth = a->depth;
     rc.array_size = a->array_size;
-    rc.last_level = 0;
-    rc.nr_samples = 0;
-    rc.flags = 0;
+    rc.last_level = a->last_level;
+    rc.nr_samples = a->nr_samples;
+    rc.flags = a->flags;
     mutex_lock(&vg.lock);
     st = vg_simple(&rc, sizeof rc, 0, 0);
-    if (!st) st = vg_attach(res, backing, bytes);
+    if (!st && backing) st = vg_attach(res, backing, bytes);
     if (!st) {
         hdr(&at.hdr, VGPU_CMD_CTX_ATTACH_RESOURCE, ctx, 0);
         at.resource_id = res;
@@ -592,23 +743,36 @@ int32_t vg_res3d_create(uint32_t ctx, uint32_t res, const shz_gpu_res_t *a, void
     return st;
 }
 
+int32_t vg_ctx_attach(uint32_t ctx, uint32_t res)
+{
+    vgpu_ctx_resource_t at;
+    if (!vg_has_virgl()) return STATUS_NOT_SUPPORTED;
+    hdr(&at.hdr, VGPU_CMD_CTX_ATTACH_RESOURCE, ctx, 0);
+    at.resource_id = res;
+    at.pad = 0;
+    return vg_locked_simple(&at, sizeof at);
+}
+
+int32_t vg_res3d_unref(uint32_t res)
+{
+    vgpu_resource_unref_t un;
+    if (!vg_has_virgl()) return STATUS_NOT_SUPPORTED;
+    hdr(&un.hdr, VGPU_CMD_RESOURCE_UNREF, 0, 0);                          /* also drops the guest backing */
+    un.resource_id = res;
+    un.pad = 0;
+    return vg_locked_simple(&un, sizeof un);
+}
+
 int32_t vg_res3d_destroy(uint32_t ctx, uint32_t res)
 {
     vgpu_ctx_resource_t dt;
-    vgpu_resource_unref_t un;
     int32_t st;
     if (!vg_has_virgl()) return STATUS_NOT_SUPPORTED;
     hdr(&dt.hdr, VGPU_CMD_CTX_DETACH_RESOURCE, ctx, 0);
     dt.resource_id = res;
     dt.pad = 0;
-    hdr(&un.hdr, VGPU_CMD_RESOURCE_UNREF, 0, 0);                          /* also drops the guest backing */
-    un.resource_id = res;
-    un.pad = 0;
-    mutex_lock(&vg.lock);
-    st = vg_simple(&dt, sizeof dt, 0, 0);
-    if (!st) st = vg_simple(&un, sizeof un, 0, 0);
-    mutex_unlock(&vg.lock);
-    return st;
+    st = vg_locked_simple(&dt, sizeof dt);
+    return st ? st : vg_res3d_unref(res);
 }
 
 int32_t vg_submit3d(uint32_t ctx, const void *stream, uint32_t bytes)
@@ -633,8 +797,104 @@ int32_t vg_submit3d(uint32_t ctx, const void *stream, uint32_t bytes)
     return st;
 }
 
+int32_t vg_submit3d_async(uint32_t ctx, void *stream, uint32_t bytes, int test_hang, uint64_t *fence)
+{
+    virtq_sg_t out[1 + VG_MAX_SG], in;
+    vgpu_cmd_submit_t *s;
+    uint8_t *page;
+    unsigned n, i;
+    if (!vg_has_virgl()) return STATUS_NOT_SUPPORTED;
+    n = vg_runs(stream, bytes, out + 1, VG_MAX_SG);
+    if (!n) return STATUS_INSUFFICIENT_RESOURCES;
+    mutex_lock(&vg.lock);
+    for (;;) {                                  /* all slots busy: wait for the GPU (bounded by the hang check) */
+        vg_check_hang_locked();
+        if (!vg.ok) {
+            mutex_unlock(&vg.lock);
+            return STATUS_NO_SUCH_DEVICE;
+        }
+        for (i = 0; i < VG_ASYNC && vg.as[i].busy; ++i)
+            ;
+        if (i < VG_ASYNC) break;
+        vg_pause();
+    }
+    page = (uint8_t *)p2v(vg.as[i].hdr_pa);
+    s = (vgpu_cmd_submit_t *)page;
+    hdr(&s->hdr, VGPU_CMD_SUBMIT_3D, ctx, 1);
+    s->size = bytes;
+    s->pad = 0;
+    memset(page + VG_REQ_MAX, 0, sizeof(vgpu_hdr_t));
+    out[0].pa = vg.as[i].hdr_pa;
+    out[0].len = sizeof *s;
+    in.pa = vg.as[i].hdr_pa + VG_REQ_MAX;
+    in.len = sizeof(vgpu_hdr_t);
+    if (!test_hang && vg_add(vg.ctrlq, out, n + 1, &in, 1, (void *)(uintptr_t)(VG_ASYNC_COOKIE + i), 0, 0)) {
+        mutex_unlock(&vg.lock);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    vg.as[i].busy = 1;
+    vg.as[i].hung = test_hang;
+    vg.as[i].fence = s->hdr.fence_id;
+    vg.as[i].t0 = ticks_now();
+    vg.as[i].stream = stream;
+    vg.as[i].bytes = bytes;
+    *fence = s->hdr.fence_id;
+    if (virtq_kick_prepare(vg.ctrlq)) {
+        virtio_pci_notify(&vg.dev, vg.ctrlq);
+        ++vg.st.notifies;
+    }
+    ++vg.st.submits_3d;
+    vg.st.submit_bytes += bytes;
+    mutex_unlock(&vg.lock);
+    return STATUS_SUCCESS;
+}
+
+/* Lock held: the highest fence with it and everything before it done. */
+static uint64_t vg_signaled_locked(void)
+{
+    uint64_t s = vg.fence;
+    unsigned i;
+    for (i = 0; i < VG_ASYNC; ++i)
+        if (vg.as[i].busy && vg.as[i].fence - 1 < s) s = vg.as[i].fence - 1;
+    return s;
+}
+
+uint64_t vg_fence_signaled(void)
+{
+    uint64_t s;
+    mutex_lock(&vg.lock);
+    vg_check_hang_locked();
+    s = vg_signaled_locked();
+    mutex_unlock(&vg.lock);
+    return s;
+}
+
+int32_t vg_fence_wait(uint64_t fence, uint64_t timeout_ms)
+{
+    const uint64_t t0 = ticks_now();
+    for (;;) {
+        int done, lost;
+        mutex_lock(&vg.lock);
+        if (fence > vg.fence) {
+            mutex_unlock(&vg.lock);
+            return STATUS_INVALID_PARAMETER;                /* never issued: waiting for it would never end */
+        }
+        vg.kick_pending = 0;
+        vg_check_hang_locked();
+        lost = vg.lost_lo && fence >= vg.lost_lo && fence <= vg.lost_hi;
+        done = vg_signaled_locked() >= fence;
+        mutex_unlock(&vg.lock);
+        if (lost) return STATUS_DEVICE_REMOVED;
+        if (done) return STATUS_SUCCESS;
+        if (ticks_now() - t0 >= timeout_ms) return STATUS_TIMEOUT;
+        vg_pause();
+    }
+}
+
+uint32_t vg_generation(void) { return vg.generation; }
+
 int32_t vg_transfer3d(uint32_t ctx, uint32_t res, int to_host, const vg_box_t *box, uint32_t level, uint32_t stride,
-                      uint32_t layer_stride)
+                      uint32_t layer_stride, uint64_t offset)
 {
     vgpu_transfer_host_3d_t t;
     int32_t st;
@@ -642,7 +902,7 @@ int32_t vg_transfer3d(uint32_t ctx, uint32_t res, int to_host, const vg_box_t *b
     hdr(&t.hdr, to_host ? VGPU_CMD_TRANSFER_TO_HOST_3D : VGPU_CMD_TRANSFER_FROM_HOST_3D, ctx, 1);
     t.box.x = box->x; t.box.y = box->y; t.box.z = box->z;
     t.box.w = box->w; t.box.h = box->h; t.box.d = box->d;
-    t.offset = 0;
+    t.offset = offset;
     t.resource_id = res;
     t.level = level;
     t.stride = stride;
