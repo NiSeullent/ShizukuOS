@@ -150,7 +150,7 @@ static void rejected_free(uint64_t pa,unsigned pages,int contiguous)
 {
     const pid_t child=fork();CHECK(child>=0);
     if(!child) {
-        uint8_t snapshot[sizeof page_map];memcpy(snapshot,page_map,sizeof snapshot);const uint64_t before=pmm_free_pages;
+        uint8_t snapshot[HOST_BYTES/PAGE_SIZE/8];CHECK(sizeof snapshot<=map_bytes);memcpy(snapshot,page_map,sizeof snapshot);const uint64_t before=pmm_free_pages;
         expect_panic=1;
         if(!sigsetjmp(panic_target,1)) {
             if(contiguous) pmm_free_contig(pa,pages);else pmm_free(pa);

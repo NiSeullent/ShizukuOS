@@ -703,7 +703,7 @@ int ldr_image_fault(process_t *p, vad_t *v, uint64_t addr)
         pmm_free(pa); result = STATUS_ACCESS_VIOLATION;
     } else if (vm_lookup(p->pml4, va, 0)) pmm_free(pa);
     else if (vm_map(p->pml4, va, pa, prot_to_ptflags(v->prot))) { pmm_free(pa); result = STATUS_NO_MEMORY; }
-    else { ++im->pages_in; im->bytes_read += n; }
+    else { ++im->pages_in; im->bytes_read += n; vad_share_page(p, va); }
     vad_unlock(p, g);
 done:
     flags = irq_save();
@@ -1554,7 +1554,6 @@ int32_t ldr_create_process_ex(process_t *parent, const char *image_path, const c
         ob_deref(p->object);                                        /* frees the slot (ipc_object_free) */
         return st;
     }
-    if(!ex||!ex->hold_pending)shz_auth_process_ready(p);
     if (out_proc) *out_proc = p;
     return STATUS_SUCCESS;
 }
@@ -1642,6 +1641,9 @@ static int32_t ldr_create_process_body(process_t *parent, const char *image_path
         st = STATUS_ENTRYPOINT_NOT_FOUND;
         goto failed;
     }
+    vad_share_images(p);
+    /* Before the first thread exists: it may run at once, and a process whose identity is still pending is refused. */
+    if (!ex || !ex->hold_pending) shz_auth_process_ready(p);
     st = process_start_thread3(p, p->ntdll_process_start, p->entry, 0, exe->info.stack_reserve ? exe->info.stack_reserve : 0x100000,
                                ex && ex->suspended, &t);
     if (st) { st = STATUS_NO_MEMORY; goto failed; }
@@ -1710,6 +1712,8 @@ int32_t ldr_load_module_runtime(process_t *p, const char *name, uint32_t flags, 
     { uint16_t count = m->life.root || m->life.pinned ? 0xffff : (uint16_t)m->life.refs;
       if (m->entry_va) uwrite(p, m->entry_va + 0x6c, &count, 2); }
     tls_extend_threads(p, tls_mark);
+    if (p->modules != mark)                             /* new images were mapped */
+        vad_share_images(p);
     mutex_unlock(&p->ldr_lock);
     kfree(c);
     *base_out = m->base;

@@ -260,6 +260,7 @@ pub struct Live {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Command {
     RenewAddress(u32),
+    OpenSoundManager,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -355,13 +356,24 @@ pub fn groups(page: Page, v: &Values, live: &Live) -> Vec<Group> {
         Page::Display => vec![group("화면", live.display.iter().map(|(k, val)| info(k.clone(), val.clone())).collect())],
         Page::Sound => {
             if live.audio {
-                vec![group(
-                    "출력",
-                    vec![
-                        slider("volume", "출력 음량", 0.0, 100.0, "%", !v.on("muted")),
-                        switch("muted", "음소거", ""),
-                    ],
-                )]
+                vec![
+                    group(
+                        "출력",
+                        vec![
+                            slider("volume", "출력 음량", 0.0, 100.0, "%", !v.on("muted")),
+                            switch("muted", "음소거", ""),
+                        ],
+                    ),
+                    group(
+                        "사운드 매니저",
+                        vec![row(
+                            None,
+                            "자세한 음향 설정",
+                            "프로그램별 음량, 이퀄라이저, 가상 서라운드, MIDI 신디사이저",
+                            Control::Button { label: "열기", command: Command::OpenSoundManager },
+                        )],
+                    ),
+                ]
             } else {
                 vec![group("출력", vec![info("출력 장치", "사용할 수 있는 오디오 장치가 없습니다")])]
             }

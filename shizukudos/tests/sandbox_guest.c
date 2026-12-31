@@ -43,6 +43,10 @@ static int recolour_desktop(uint32_t flip)
     return set(&t) != 0;
 }
 
+/* A function neither side calls, in a system DLL whose pages the kernel shares between processes. */
+static BYTE *shared_code(void) { return (BYTE *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "Beep"); }
+static BYTE code_before[16];
+
 static int opens(const WCHAR *path, DWORD access, DWORD disposition)
 {
     HANDLE h = CreateFileW(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, disposition, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -209,6 +213,18 @@ static void inside(void)
     check("object: outside shared memory cannot be opened", !h);
     check("network: off by default, no socket", !socket_opens());
     check("theme: the desktop's theme cannot be changed", recolour_desktop(0x10) == 0);
+    {   /* patch my copy of the shared code, directly and through a kernel write; the host compares its own */
+        BYTE *code = shared_code();
+        DWORD old, n = 0;
+        int patched = 0;
+        h = CreateFileW(L"own.txt", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        if (code && h != INVALID_HANDLE_VALUE && VirtualProtect(code, 16, PAGE_EXECUTE_READWRITE, &old)) {
+            code[0] = 0xcc;
+            patched = ReadFile(h, code + 1, 4, &n, NULL) && n == 4 && code[0] == 0xcc && code[1] == 'm';
+        }
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        check("memory: my own copy of shared code can be patched", patched);
+    }
     {
         box_request r;
         box_fn box = (box_fn)(void (*)(void))GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtShzBox");
@@ -292,6 +308,7 @@ static void host(void)
     check("host: setup", w && mutex && shared && clipboard_is(L"OUTSIDE-CLIP") &&
                          reg_has(HKEY_CURRENT_USER, L"Software\\ShzOutside", L"Secret"));
     check("host: a socket opens outside", socket_opens());
+    CopyMemory(code_before, shared_code(), sizeof code_before);
     check("host: the theme can be changed outside", recolour_desktop(0x10) == 1 && recolour_desktop(0x10) == 1);
     if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
         check("host: start SANDBOX.EXE", 0);
@@ -314,6 +331,12 @@ static void host(void)
     check("after: no file at C:\\escaped.txt", GetFileAttributesW(L"C:\\escaped.txt") == INVALID_FILE_ATTRIBUTES);
     check("after: no file at D:\\escaped.txt", GetFileAttributesW(L"D:\\escaped.txt") == INVALID_FILE_ATTRIBUTES);
     check("after: the clipboard is unchanged", clipboard_is(L"OUTSIDE-CLIP"));
+    {
+        const BYTE *code = shared_code();
+        int same = 1, i;
+        for (i = 0; i < (int)sizeof code_before; ++i) same &= code[i] == code_before[i];
+        check("after: the host's system code is unchanged", same);
+    }
     check("after: no escaped value under HKCU", !reg_has(HKEY_CURRENT_USER, L"Software\\ShzOutside", L"Escaped"));
     check("after: no escaped value under HKLM", !reg_has(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ShzEscape", L"Escaped"));
     print("SBX host done failures=%d\r\n", failures);
