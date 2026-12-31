@@ -199,7 +199,7 @@ fn quote(arg: &str) -> String {
     format!("\"{arg}{}\"", "\\".repeat(trailing))
 }
 
-fn start(program: &Path, arguments: &str, folder: Option<&Path>) -> std::io::Result<()> {
+pub(super) fn start(program: &Path, arguments: &str, folder: Option<&Path>) -> std::io::Result<()> {
     let application = wide(&program.to_string_lossy());
     let mut line = wide(&format!("{} {arguments}", quote(&program.to_string_lossy())));
     let folder = folder.map(|f| wide(&f.to_string_lossy()));
