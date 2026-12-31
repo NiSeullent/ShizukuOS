@@ -18,6 +18,40 @@ int shz_auth_sound_control_allowed(process_t *p) { return 0; }
 int shz_auth_bridge_development_allowed(void) { return 0; }
 uint32_t shz_token_integrity(process_t *p, uint32_t fallback) { return 0x2000; }
 
+/* the file system and the loader, for the service grant and the profile record */
+static fsnode_t service_image = { 0, 1, FSB_RAM }, other_image = { 0, 1, FSB_RAM };
+fsnode_t *fs_lookup(const char *path)
+{
+    return !strcmp(path, "C:\\SHZ\\SYS64\\SHZWLAN.EXE") ? &service_image : !strcmp(path, "C:\\SHZ\\SYS64\\OTHER.EXE") ? &other_image : 0;
+}
+int ldr_module_at(process_t *p, unsigned index, uint64_t *base, uint64_t *size, const char **name, const char **path)
+{
+    if (index > 1 || !p->image) return -1;
+    *size = 0;
+    *name = "x";
+    *base = index ? p->image_base : p->image_base + 0x10000;   /* as in the kernel, a DLL can come first */
+    *path = index ? p->image : "C:\\SHZ\\SYS64\\ntdll.dll";
+    return 0;
+}
+static char volume, stored_dir[64];
+static uint8_t record[SHZ_WLAN_STORE_MAX];
+static uint32_t record_len;
+char sfsk_system_volume(int *writable) { if (writable) *writable = 1; return volume; }
+int sfsk_record_put(const char *dir, const char *name, const void *data, uint32_t len, uint64_t *seq)
+{
+    snprintf(stored_dir, sizeof stored_dir, "%s|%s", dir, name);
+    memcpy(record, data, len);
+    record_len = len;
+    return 0;
+}
+int sfsk_record_get(const char *dir, const char *name, void *buf, uint32_t cap, uint32_t *len, uint64_t *seq)
+{
+    if (!record_len) return SFS_ENOENT;
+    memcpy(buf, record, record_len < cap ? record_len : cap);
+    *len = record_len;
+    return 0;
+}
+
 void nic_wlan_deliver(const uint8_t *f, uint32_t len)
 {
     ++eth_count;
@@ -365,6 +399,39 @@ int main(void)
     proc_b.teardown = 1;
     net_lock(); wlan_poll(); net_unlock();
     CHECK(!obj_b.refs && !W.ev_count, "nothing left behind");
+
+    /* who else may drive the radio: the service and only the service; its profile record */
+    {
+        static kobject_t obj_l, obj_s;
+        static process_t launchd = { 1, 0, 0, &obj_l, 0, 0, 7, 70 };
+        static process_t service = { 1, 0, 0, &obj_s, 0, 0, 8, 80, 7, 70, "C:\\SHZ\\SYS64\\SHZWLAN.EXE" };
+        static uint8_t blob[100] = "profiles", back[SHZ_WLAN_STORE_MAX];
+        uint32_t ret = 0;
+        obj_s.u.proc.p = &service;
+        CHECK(call(&service, SHZ_WLAN_OP_OPEN, 0, 0) == STATUS_ACCESS_DENIED, "no grant before shzlaunchd is known");
+        wlan_note_launchd(&launchd);
+        service.image = "C:\\SHZ\\SYS64\\OTHER.EXE";
+        CHECK(call(&service, SHZ_WLAN_OP_OPEN, 0, 0) == STATUS_ACCESS_DENIED, "another service of shzlaunchd is refused");
+        service.image = "C:\\SHZ\\SYS64\\SHZWLAN.EXE";
+        service.parent_generation = 69;
+        CHECK(call(&service, SHZ_WLAN_OP_OPEN, 0, 0) == STATUS_ACCESS_DENIED, "a reused launchd pid is refused");
+        service.parent_generation = 70;
+        service_image.readonly = 0;
+        CHECK(call(&service, SHZ_WLAN_OP_OPEN, 0, 0) == STATUS_ACCESS_DENIED, "a writable image file is refused");
+        service_image.readonly = 1;
+        CHECK(call(&service, SHZ_WLAN_OP_STORE_LOAD, back, sizeof back) == STATUS_ACCESS_DENIED, "no store without OPEN");
+        CHECK(call(&service, SHZ_WLAN_OP_OPEN, 0, 0) == 0, "the WLAN service gets the radio with an ordinary token");
+        CHECK(call(&service, SHZ_WLAN_OP_STORE_SAVE, blob, sizeof blob) == ST_NOT_SUPPORTED, "no installed volume: not persisted");
+        volume = 'E';
+        CHECK(call(&service, SHZ_WLAN_OP_STORE_LOAD, back, sizeof back) == ST_NAME_NOT_FOUND, "nothing saved yet");
+        CHECK(call(&service, SHZ_WLAN_OP_STORE_SAVE, blob, sizeof blob) == 0 && !strcmp(stored_dir, "E:\\SHZ\\WLAN|PROFILES"),
+              "the record goes to the walled directory of the system volume");
+        CHECK(call(&service, SHZ_WLAN_OP_STORE_SAVE, blob, 0) == STATUS_INVALID_PARAMETER &&
+              call(&service, SHZ_WLAN_OP_STORE_SAVE, blob, SHZ_WLAN_STORE_MAX + 1) == STATUS_INVALID_PARAMETER, "record size bounds");
+        CHECK(sys_ext_wlan(&service, 0, SHZ_WLAN_SYSCALL, SHZ_WLAN_OP_STORE_LOAD, (uintptr_t)back, sizeof back, (uintptr_t)&ret) == 0 &&
+              ret == sizeof blob && !memcmp(back, blob, sizeof blob), "and comes back");
+        CHECK(call(&service, SHZ_WLAN_OP_STORE_LOAD, back, 10) == STATUS_BUFFER_TOO_SMALL, "short buffer");
+    }
     printf("%s: %d failure(s)\n", fails ? "FAIL" : "PASS", fails);
     return !!fails;
 }

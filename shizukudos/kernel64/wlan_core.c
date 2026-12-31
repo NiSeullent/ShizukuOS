@@ -22,12 +22,20 @@
  */
 #include "wlan.h"
 #include "auth_policy.h"
+#include "sfs_mount.h"
+#include "../../shizukufs/v1/libsfs/sfs.h"
 
 #define ST_NO_SUCH_DEVICE      ((int32_t)0xC000000E)
 #define ST_DEVICE_NOT_READY    ((int32_t)0xC00000A3)
 #define ST_DEVICE_BUSY         ((int32_t)0x80000011)
 #define ST_IO_DEVICE_ERROR     ((int32_t)0xC0000185)
 #define ST_INVALID_DEVICE_STATE ((int32_t)0xC0000184)
+#define ST_NOT_SUPPORTED       ((int32_t)0xC00000BB)
+#define ST_NAME_NOT_FOUND      ((int32_t)0xC0000034)
+
+#define SERVICE_IMAGE "C:\\SHZ\\SYS64\\SHZWLAN.EXE"
+#define STORE_PATH "X:\\SHZ\\WLAN"                     /* X: is replaced by the installed system volume */
+#define STORE_NAME "PROFILES"
 
 #define HDR3 24u                                    /* frame control, duration, three addresses, sequence control */
 #define EV_MAX 256u                                 /* queued events */
@@ -466,12 +474,43 @@ unsigned wlan_poll(void)
 }
 
 /* ---------------------------------------------------------------- NtShzWlan */
-/* Elevated administrator or system token. A development boot without any account has no elevated token at all; there the
- * ordinary (not lowered, not sandboxed) token is admitted, as the rest of the kernel does in that mode. */
+static uint64_t launchd_pid, launchd_generation;
+
+void wlan_note_launchd(const process_t *p)
+{
+    launchd_pid = (uint64_t)p->pid;
+    launchd_generation = p->saw_generation;
+}
+
+/* The WLAN service: the SHZWLAN.EXE of the read-only system image, started by shzlaunchd. On an installed system it has
+ * an ordinary token like every other service; this is what lets it, and no other program, drive the radio there. */
+static int is_service(process_t *p)
+{
+    extern int ldr_module_at(process_t *, unsigned, uint64_t *, uint64_t *, const char **, const char **);
+    uint64_t base, size;
+    const char *name, *path;
+    fsnode_t *image;
+    unsigned i;
+    if (!launchd_pid || p->parent_pid != launchd_pid || p->parent_generation != launchd_generation)
+        return 0;
+    image = fs_lookup(SERVICE_IMAGE);
+    if (!image || image->is_dir || !image->readonly || image->backing != FSB_RAM)
+        return 0;
+    for (i = 0; !ldr_module_at(p, i, &base, &size, &name, &path); ++i)
+        if (base == p->image_base)                          /* the executable, not one of its DLLs */
+            return fs_lookup(path) == image;
+    return 0;
+}
+
+/* The WLAN service, an elevated administrator or a system token. A development boot without any account has no elevated
+ * token at all; there the ordinary (not lowered, not sandboxed) token is admitted, as the rest of the kernel does in that
+ * mode. */
 static int may_control(process_t *p)
 {
     extern int shz_auth_sound_control_allowed(process_t *), shz_auth_bridge_development_allowed(void);
     extern uint32_t shz_token_integrity(process_t *, uint32_t);
+    if (is_service(p))
+        return 1;
     if (p->token && shz_token_integrity(p, 0x4000u) >= 0x4000u)
         return 1;
     if (shz_auth_saw_force_allowed(p))
@@ -734,6 +773,54 @@ static int32_t op_event(process_t *p, uint64_t buf, uint64_t len, uint64_t ret)
     return st;
 }
 
+/* The service's profile record. Caller owns the interface; no lock is held (the file system sleeps). The record store
+ * walls the directory off from every program and replaces the record atomically. */
+static int32_t op_store(process_t *p, uint32_t op, uint64_t buf, uint64_t len, uint64_t ret)
+{
+    char dir[] = STORE_PATH;
+    int writable = 0, rc;
+    const char volume = sfsk_system_volume(&writable);
+    uint32_t got = 0;
+    uint64_t seq = 0;
+    uint8_t *data;
+    int32_t st = STATUS_SUCCESS;
+
+    if (!volume)
+        return ST_NOT_SUPPORTED;
+    dir[0] = volume;
+    if (op == SHZ_WLAN_OP_STORE_SAVE) {
+        if (!len || len > SHZ_WLAN_STORE_MAX)
+            return STATUS_INVALID_PARAMETER;
+        if (!writable)
+            return ST_IO_DEVICE_ERROR;
+    }
+    if (!(data = kmalloc(SHZ_WLAN_STORE_MAX)))
+        return STATUS_NO_MEMORY;
+    if (op == SHZ_WLAN_OP_STORE_SAVE) {
+        if (copy_from_user(p, data, buf, len))
+            st = STATUS_ACCESS_VIOLATION;
+        else if (sfsk_record_put(dir, STORE_NAME, data, (uint32_t)len, &seq))
+            st = ST_IO_DEVICE_ERROR;
+        else
+            st = put_returned(p, ret, 0);
+    } else {
+        rc = sfsk_record_get(dir, STORE_NAME, data, SHZ_WLAN_STORE_MAX, &got, &seq);
+        if (rc == SFS_ENOENT)
+            st = ST_NAME_NOT_FOUND;
+        else if (rc)
+            st = ST_IO_DEVICE_ERROR;
+        else if (len < got)
+            st = STATUS_BUFFER_TOO_SMALL;
+        else if (copy_to_user(p, buf, data, got))
+            st = STATUS_ACCESS_VIOLATION;
+        else
+            st = put_returned(p, ret, got);
+    }
+    memset(data, 0, SHZ_WLAN_STORE_MAX);                /* it holds keys */
+    kfree(data);
+    return st;
+}
+
 int32_t sys_ext_wlan(process_t *p, struct regs *r, uint32_t num, uint64_t op, uint64_t buf, uint64_t len, uint64_t ret)
 {
     uint8_t small[64], *in = small;
@@ -742,7 +829,7 @@ int32_t sys_ext_wlan(process_t *p, struct regs *r, uint32_t num, uint64_t op, ui
     (void)r;
     if (num != SHZ_WLAN_SYSCALL)
         return STATUS_INVALID_SYSTEM_SERVICE;
-    if (op < SHZ_WLAN_OP_INFO || op > SHZ_WLAN_OP_RADIO)
+    if (op < SHZ_WLAN_OP_INFO || op > SHZ_WLAN_OP_STORE_SAVE)
         return STATUS_INVALID_PARAMETER;
     if (net_ensure_init())                          /* probes the radio on first use */
         return STATUS_UNSUCCESSFUL;
@@ -791,6 +878,8 @@ int32_t sys_ext_wlan(process_t *p, struct regs *r, uint32_t num, uint64_t op, ui
         return st;
     if (op == SHZ_WLAN_OP_EVENT)
         return op_event(p, buf, len, ret);
+    if (op == SHZ_WLAN_OP_STORE_LOAD || op == SHZ_WLAN_OP_STORE_SAVE)
+        return op_store(p, (uint32_t)op, buf, len, ret);
 
     need = in_size((uint32_t)op);
     if (len < need || (need == 0 && op != SHZ_WLAN_OP_LEAVE))

@@ -872,6 +872,7 @@ static DWORD tcp_connect(hx_req *r, hx_conn *c, const char *host, unsigned short
     SOCKET s[CONNECT_MAX];
     unsigned n, started = 0, pending = 0, i, winner = CONNECT_MAX;
     ULONGLONG last_start = 0;
+    int next_now = 0;                                   /* an attempt failed: start the next address without waiting */
     DWORD err = HX_ERR_CANNOT_CONNECT;
     char ip[IPTEXT_MAX], name[256];
     size_t len = strlen(host);
@@ -896,7 +897,7 @@ static DWORD tcp_connect(hx_req *r, hx_conn *c, const char *host, unsigned short
         const ULONGLONG now = GetTickCount64();
         int ready;
         if (r->cancel) { err = HX_ERR_CANCELLED; break; }
-        if (started < n && (!pending || now - last_start >= CONNECT_STAGGER_MS)) {
+        if (started < n && (!pending || next_now || now - last_start >= CONNECT_STAGGER_MS)) {
             struct sockaddr_storage sa;
             const struct addrinfo *ai = order[started];
             u_long nonblock = 1;
@@ -914,6 +915,7 @@ static DWORD tcp_connect(hx_req *r, hx_conn *c, const char *host, unsigned short
                 else ++pending;
             }
             ++started;
+            next_now = 0;
             continue;
         }
         if (!pending) break;                            /* every address has failed */
@@ -928,7 +930,7 @@ static DWORD tcp_connect(hx_req *r, hx_conn *c, const char *host, unsigned short
             int so_err = 0, so_len = sizeof so_err;
             if (s[i] == INVALID_SOCKET || (!FD_ISSET(s[i], &writable) && !FD_ISSET(s[i], &failed))) continue;
             if (!getsockopt(s[i], SOL_SOCKET, SO_ERROR, (char *)&so_err, &so_len) && !so_err && FD_ISSET(s[i], &writable)) winner = i;
-            else { closesocket(s[i]); s[i] = INVALID_SOCKET; --pending; last_start = 0; }   /* try the next address now */
+            else { closesocket(s[i]); s[i] = INVALID_SOCKET; --pending; next_now = 1; }
         }
     }
     for (i = 0; i < started; ++i)

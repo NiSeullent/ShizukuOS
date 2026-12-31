@@ -24,6 +24,7 @@ void nic_get_mac(uint8_t mac[6]) { memset(mac, 0, 6); }
 unsigned nic_rx_drain(void (*cb)(const uint8_t *, uint32_t)) { (void)cb; return 0; }
 void nic_wlan_deliver(const uint8_t *frame, uint32_t len) { (void)frame; (void)len; }
 void nic_wlan_port_closed(void) { }
+int nic_radio_present(void) { return 0; }
 #else
 
 const nic_ops_t *const nic_wired_drivers[] = { &nic_ops_e1000, &nic_ops_igc, &nic_ops_rtl8168, &nic_ops_rtl8125,
@@ -153,14 +154,56 @@ static int try_radio(const pci_dev_t *d)
     return -1;
 }
 
-static void try_function(const pci_dev_t *d)
+/* Every PCI function in turn until `visit` returns non-zero; that value, else 0. */
+static int for_each_function(int (*visit)(const pci_dev_t *d))
+{
+    unsigned bus, dev, fn;
+    for (bus = 0; bus < 256; ++bus)
+        for (dev = 0; dev < 32; ++dev)
+            for (fn = 0; fn < 8; ++fn) {
+                pci_dev_t d = { .bus = (uint8_t)bus, .dev = (uint8_t)dev, .fn = (uint8_t)fn };
+                const uint32_t id = pci_cfg_read32(&d, 0);
+                uint32_t cls;
+                int r;
+                if ((id & 0xffff) == 0xffff) {
+                    if (!fn) break;
+                    continue;
+                }
+                d.vendor = (uint16_t)id;
+                d.device = (uint16_t)(id >> 16);
+                cls = pci_cfg_read32(&d, 8);
+                d.class_code = (uint8_t)(cls >> 24);
+                d.subclass = (uint8_t)(cls >> 16);
+                d.prog_if = (uint8_t)(cls >> 8);
+                d.irq_line = (uint8_t)pci_cfg_read32(&d, 0x3c);
+                r = visit(&d);
+                if (r)
+                    return r;
+                if (!fn && !(pci_cfg_read32(&d, 0x0c) >> 16 & 0x80))
+                    break;                          /* single-function device */
+            }
+    return 0;
+}
+
+static int matches_radio(const pci_dev_t *d)
+{
+    unsigned i;
+    for (i = 0; i < sizeof radios / sizeof radios[0]; ++i)
+        if (radios[i] && radios[i]->match(d))
+            return 1;
+    return 0;
+}
+
+int nic_radio_present(void) { return wlan_present() || for_each_function(matches_radio); }
+
+static int try_function(const pci_dev_t *d)
 {
     unsigned i;
     uint8_t mac[6];
     if (!wlan_present() && !try_radio(d))
-        return;
+        return wired && wlan_present();
     if (wired)
-        return;
+        return wlan_present();
     for (i = 0; i < nic_wired_driver_count; ++i) {
         const nic_ops_t *w = nic_wired_drivers[i];
         /* a driver holds one controller: never probe the one that carries the test radio again */
@@ -174,39 +217,16 @@ static void try_function(const pci_dev_t *d)
         wired = w;
         memcpy(wired_mac, mac, 6);
         pci_claim(d, w->name);
-        return;
+        return wlan_present();
     }
+    return 0;
 }
 
 int nic_probe_init(uint8_t mac[6])
 {
-    unsigned bus, dev, fn;
     if (wired || wlan_present())
         return 0;
-    for (bus = 0; bus < 256; ++bus)
-        for (dev = 0; dev < 32; ++dev)
-            for (fn = 0; fn < 8; ++fn) {
-                pci_dev_t d = { .bus = (uint8_t)bus, .dev = (uint8_t)dev, .fn = (uint8_t)fn };
-                const uint32_t id = pci_cfg_read32(&d, 0);
-                uint32_t cls;
-                if ((id & 0xffff) == 0xffff) {
-                    if (!fn) break;
-                    continue;
-                }
-                d.vendor = (uint16_t)id;
-                d.device = (uint16_t)(id >> 16);
-                cls = pci_cfg_read32(&d, 8);
-                d.class_code = (uint8_t)(cls >> 24);
-                d.subclass = (uint8_t)(cls >> 16);
-                d.prog_if = (uint8_t)(cls >> 8);
-                d.irq_line = (uint8_t)pci_cfg_read32(&d, 0x3c);
-                try_function(&d);
-                if (wired && wlan_present())
-                    goto done;
-                if (!fn && !(pci_cfg_read32(&d, 0x0c) >> 16 & 0x80))
-                    break;                          /* single-function device */
-            }
-done:
+    for_each_function(try_function);                /* stops once there is one of each kind */
     if (!wired && !wlan_present())
         return -1;
     use_wlan = !wired;

@@ -984,10 +984,15 @@ void net_timers(uint64_t now)
 /* A link that comes (back) up may be a different network, and the interface itself can change (wired <-> Wi-Fi): read
  * the MAC again, forget the lease, addresses, routers and neighbours, and start DHCP and router solicitation over. This
  * also restarts discovery after autonegotiation instead of waiting out the retransmission backoff. */
+static int link_watch;   /* set by net_ensure_init once it has started discovery: the net thread must not start it twice */
+
 static void net_link_update(void)
 {
-    const int up = nic_link_up();
+    int up;
     uint8_t mac[6];
+    if (!link_watch)
+        return;
+    up = nic_link_up();
     memcpy(mac, g_net.mac, 6);
     if (up)
         nic_get_mac(mac);
@@ -1085,6 +1090,7 @@ int net_ensure_init(void)
             nic_get_mac(g_net.mac);
             nd6_start();
             dhcp_start();
+            link_watch = 1;
             while (g_net.dhcp_state != DHCP_BOUND && nic_link_up() && net_now() - start < 8000)
                 net_sleep(20);
             if (g_net.dhcp_state != DHCP_BOUND)

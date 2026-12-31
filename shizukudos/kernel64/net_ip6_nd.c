@@ -48,7 +48,7 @@ static rdnss_t rdnss[RDNSS_N];
 static uint32_t link_mtu = NET_MTU, retrans_ms = RETRANS_MS, reachable_ms = REACHABLE_MS;
 static uint8_t cur_hop_limit = 64, iid_secret[16], started;
 static unsigned rs_count;
-static uint64_t rs_at;
+static uint64_t rs_at, mld_answered_at;
 
 static const ip6_t all_nodes = {{0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}};
 static const ip6_t all_routers = {{0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}};
@@ -237,6 +237,8 @@ void nd6_flush_neighbors(void)
         neigh_drop(&neigh[i]);
 }
 
+static router_t *router_find(const ip6_t *ip);
+
 static neigh_t *neigh_find(const ip6_t *ip)
 {
     unsigned i;
@@ -246,13 +248,21 @@ static neigh_t *neigh_find(const ip6_t *ip)
     return 0;
 }
 
+/* The least recently used entry is recycled. The (at most ROUTER_N, first come) default routers go last, so a flood of
+ * solicitations or advertisements from made-up addresses does not push the real router out of the cache. */
 static neigh_t *neigh_alloc(const ip6_t *ip)
 {
     neigh_t *best = 0;
     unsigned i;
+    int best_kept = 0;
     for (i = 0; i < NEIGH_N; ++i) {
+        int kept;
         if (!neigh[i].state) { best = &neigh[i]; break; }
-        if (!best || neigh[i].used < best->used) best = &neigh[i];
+        kept = router_find(&neigh[i].ip) != 0;
+        if (!best || kept < best_kept || (kept == best_kept && neigh[i].used < best->used)) {
+            best = &neigh[i];
+            best_kept = kept;
+        }
     }
     neigh_drop(best);
     best->ip = *ip;
@@ -806,6 +816,9 @@ void nd6_input(uint8_t type, uint8_t code, const ip6_t *src, const ip6_t *dst, u
         unsigned i;
         if (hlim != 1 || len < 24 || !ip6_is_linklocal(src))
             return;
+        if (mld_answered_at && net_now() - mld_answered_at < 1000)
+            return;                              /* each query draws one report per address: at most once a second */
+        mld_answered_at = net_now();
         for (i = 0; i < SHZ_IP6_MAX_ADDR; ++i)
             if (addrs[i].state && addrs[i].state != SHZ_IP6_DUPLICATE) {
                 const ip6_t g = solicited_node(&addrs[i].ip);
@@ -883,7 +896,8 @@ void nd6_timers(uint64_t now)
         }
     }
     /* Solicit routers until one answers (three probes 4 s apart, then ever more rarely, up to hourly). */
-    if (rs_at && now >= rs_at && !default_router() && linklocal_addr()) {
+    /* At least one even when an advertisement already arrived (RFC 4861 6.3.7). */
+    if (rs_at && now >= rs_at && (!rs_count || !default_router()) && linklocal_addr()) {
         uint64_t wait = RS_INTERVAL_MS;
         if (++rs_count > 3)
             wait = rs_count - 3 >= 10 ? RS_MAX_MS : (uint64_t)RS_INTERVAL_MS << (rs_count - 3);

@@ -6,11 +6,12 @@
  *   WlanGetProfileList WlanSetProfile WlanGetProfile WlanDeleteProfile WlanSetProfilePosition
  *   WlanConnect WlanDisconnect WlanQueryInterface WlanSetInterface
  *   WlanRegisterNotification WlanReasonCodeToString WlanAllocateMemory WlanFreeMemory
- * Every call is one request and one response on the service's pipe. Without a radio or without the service the calls
- * fail with ERROR_SERVICE_NOT_ACTIVE. WlanGetProfile never returns key material. See docs/WLAN_API.md. */
+ * Every call is one request and one reply on the service's port, shz.wlan. Without a radio or without the service the
+ * calls fail with ERROR_SERVICE_NOT_ACTIVE; sandboxed programs get ERROR_ACCESS_DENIED. WlanGetProfile never returns key material. See docs/WLAN_API.md. */
 #include <windows.h>
 #include <string.h>
 #include <wlanapi.h>
+#include "shzport.h"
 #include "../../../abi/shz_wlan.h"
 #include "wlan_ipc.h"
 #include "wlan_reason.h"
@@ -28,14 +29,15 @@ long NtShzWlan(ULONG op, void *buffer, ULONG length, ULONG *returned);
 #define NET_HAS_PROFILE 2u
 #define NET_FLAG_CONNECTED 1u          /* WLAN_AVAILABLE_NETWORK_CONNECTED */
 #define NET_FLAG_HAS_PROFILE 2u        /* WLAN_AVAILABLE_NETWORK_HAS_PROFILE */
-#define OPEN_WAIT_MS 10000u
+#define ST_NAME_NOT_FOUND ((NTSTATUS)0xC0000034)
+#define ST_DENIED ((NTSTATUS)0xC0000022)
 #define CLIENTS 64
 #define XML_MAX 8192
 
 static const GUID interface_guid = { 0x7a5c1f2e, 0x5a31, 0x4b8e, { 0x9d, 0x10, 0x53, 0x48, 0x5a, 0x57, 0x4c, 0x41 } };
 
 typedef struct {
-    HANDLE pipe, thread;
+    HANDLE port, thread;                 /* the receive right of this listener's notification port */
     DWORD thread_id;
     volatile LONG stop, refs;
     WLAN_NOTIFICATION_CALLBACK callback;
@@ -94,61 +96,60 @@ static DWORD check_interface(HANDLE h, const GUID *guid)
     return memcmp(guid, &interface_guid, sizeof *guid) ? ERROR_NOT_FOUND : ERROR_SUCCESS;
 }
 
-/* ------------------------------------------------------------------ the pipe */
-static DWORD service_open(HANDLE *out)
+/* ------------------------------------------------------------------ the port */
+/* One request. *response receives the payload (caller frees; a NUL follows it). `give`: a handle sent along. */
+static DWORD transact(uint32_t op, uint32_t arg, const void *in, uint32_t inlen, HANDLE give, uint8_t **response,
+                      uint32_t *len, uint32_t *reason)
 {
     shz_wlan_info info;
     ULONG returned = 0;
-    ULONGLONG end;
-    if (NtShzWlan(SHZ_WLAN_OP_INFO, &info, sizeof info, &returned)) return ERROR_SERVICE_NOT_ACTIVE;   /* no radio */
-    end = GetTickCount64() + OPEN_WAIT_MS;
-    for (;;) {
-        HANDLE h = CreateFileW(WLIPC_PIPE, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
-        if (h != INVALID_HANDLE_VALUE) {
-            DWORD mode = PIPE_READMODE_MESSAGE;
-            if (!SetNamedPipeHandleState(h, &mode, 0, 0)) { CloseHandle(h); return ERROR_SERVICE_NOT_ACTIVE; }
-            *out = h;
-            return ERROR_SUCCESS;
-        }
-        if (GetTickCount64() >= end) return ERROR_SERVICE_NOT_ACTIVE;       /* not running (or starting too slowly) */
-        Sleep(20);
-    }
-}
-
-/* One request on an open pipe. *response receives the payload (caller frees; a NUL follows it). */
-static DWORD transact(HANDLE pipe, uint32_t op, uint32_t arg, const void *in, uint32_t inlen, uint8_t **response,
-                      uint32_t *len, uint32_t *reason)
-{
+    shz_port_msg q, a;
+    LARGE_INTEGER timeout;
+    HANDLE port;
     uint8_t *buf;
     wlipc_hdr h;
-    DWORD got = 0, put = 0, r = ERROR_SERVICE_NOT_ACTIVE;
+    NTSTATUS st;
+    DWORD r = ERROR_SERVICE_NOT_ACTIVE;
     if (inlen > WLIPC_MAX - sizeof h) return ERROR_INVALID_PARAMETER;
+    if (NtShzWlan(SHZ_WLAN_OP_INFO, &info, sizeof info, &returned)) return ERROR_SERVICE_NOT_ACTIVE;   /* no radio */
+    st = NtShzPortOpen(&port, WLIPC_PORT, 0);
+    if (st < 0) return st == ST_DENIED ? ERROR_ACCESS_DENIED : ERROR_SERVICE_NOT_ACTIVE;
     buf = alloc(WLIPC_MAX + 1);
-    if (!buf) return ERROR_NOT_ENOUGH_MEMORY;
+    if (!buf) { CloseHandle(port); return ERROR_NOT_ENOUGH_MEMORY; }
     h.magic = WLIPC_MAGIC;
     h.op = op;
     h.length = inlen;
     h.arg = arg;
     memcpy(buf, &h, sizeof h);
     if (inlen) memcpy(buf + sizeof h, in, inlen);
-    if (WriteFile(pipe, buf, (DWORD)(sizeof h + inlen), &put, 0)) {
-        wipe(buf, sizeof h + inlen);                                    /* the request may carry a passphrase */
-        if (ReadFile(pipe, buf, WLIPC_MAX, &got, 0) && got >= sizeof h) {
-            memcpy(&h, buf, sizeof h);
-            if (h.magic == WLIPC_MAGIC && h.length == got - sizeof h) {
-                r = h.op;
-                if (reason) *reason = h.arg;
-                if (response && !r) {
-                    memmove(buf, buf + sizeof h, h.length);
-                    buf[h.length] = 0;
-                    *response = buf;
-                    *len = h.length;
-                    return r;
-                }
+    memset(&q, 0, sizeof q);
+    memset(&a, 0, sizeof a);
+    q.size = a.size = sizeof q;
+    q.type = op;
+    q.data = (uint64_t)(uintptr_t)buf;
+    q.data_length = (uint32_t)(sizeof h + inlen);
+    if (give) { q.handles[0] = (uint64_t)(uintptr_t)give; q.handle_count = 1; }
+    a.data = (uint64_t)(uintptr_t)buf;
+    a.data_capacity = WLIPC_MAX;
+    timeout.QuadPart = -(LONGLONG)WLIPC_TIMEOUT_MS * 10000;
+    st = NtShzPortCall(port, &q, &a, &timeout);                 /* the request is read before the reply is written */
+    CloseHandle(port);
+    if (!st && a.data_length >= sizeof h) {
+        memcpy(&h, buf, sizeof h);
+        if (h.magic == WLIPC_MAGIC && h.length == a.data_length - sizeof h) {
+            r = h.op;
+            if (reason) *reason = h.arg;
+            if (response && !r) {
+                memmove(buf, buf + sizeof h, h.length);
+                wipe(buf + h.length, sizeof h);
+                buf[h.length] = 0;
+                *response = buf;
+                *len = h.length;
+                return r;
             }
         }
     }
-    wipe(buf, WLIPC_MAX);
+    wipe(buf, WLIPC_MAX);                                       /* a request may carry a passphrase */
     release(buf);
     return r;
 }
@@ -156,11 +157,16 @@ static DWORD transact(HANDLE pipe, uint32_t op, uint32_t arg, const void *in, ui
 static DWORD call(uint32_t op, uint32_t arg, const void *in, uint32_t inlen, uint8_t **response, uint32_t *len,
                   uint32_t *reason)
 {
-    HANDLE pipe;
-    DWORD r = service_open(&pipe);
-    if (r) return r;
-    r = transact(pipe, op, arg, in, inlen, response, len, reason);
-    CloseHandle(pipe);
+    return transact(op, arg, in, inlen, 0, response, len, reason);
+}
+
+/* Is the service there (starting it if need be)? */
+static DWORD service_check(void)
+{
+    uint8_t *p = 0;
+    uint32_t n = 0;
+    const DWORD r = call(WLIPC_INFO, 0, 0, 0, &p, &n, 0);
+    release(p);
     return r;
 }
 
@@ -188,13 +194,11 @@ static void set_ssid(DOT11_SSID *d, const uint8_t *ssid, unsigned len)
 /* ------------------------------------------------------------------ open and close */
 DLLAPI DWORD WINAPI WlanOpenHandle(DWORD version, PVOID reserved, PDWORD negotiated, PHANDLE handle)
 {
-    HANDLE pipe;
     DWORD r;
     unsigned i;
     if (reserved || !negotiated || !handle || !version) return ERROR_INVALID_PARAMETER;
-    r = service_open(&pipe);
+    r = service_check();
     if (r) return r;
-    CloseHandle(pipe);
     EnterCriticalSection(&lock);
     for (i = 0; i < CLIENTS && clients[i].used; ++i) { }
     if (i == CLIENTS) {
@@ -213,7 +217,7 @@ DLLAPI DWORD WINAPI WlanOpenHandle(DWORD version, PVOID reserved, PDWORD negotia
 static void listener_release(listener *l)
 {
     if (InterlockedDecrement(&l->refs)) return;
-    CloseHandle(l->pipe);
+    CloseHandle(l->port);
     if (l->thread) CloseHandle(l->thread);
     release(l);
 }
@@ -659,12 +663,21 @@ static DWORD WINAPI listen_thread(LPVOID arg)
 {
     listener *l = arg;
     while (!l->stop) {
-        DWORD avail = 0, got = 0;
         wlipc_notify n;
-        if (!PeekNamedPipe(l->pipe, 0, 0, 0, &avail, 0)) break;            /* the service went away */
-        if (!avail) { Sleep(20); continue; }
-        if (!ReadFile(l->pipe, &n, sizeof n, &got, 0) || got != sizeof n) break;
-        if (!l->stop) deliver(l, &n);
+        shz_port_msg m;
+        LARGE_INTEGER wait;
+        uint32_t i;
+        memset(&m, 0, sizeof m);
+        m.size = sizeof m;
+        m.data = (uint64_t)(uintptr_t)&n;
+        m.data_capacity = sizeof n;
+        wait.QuadPart = -1000000;                               /* 100 ms, to see `stop` */
+        if (WaitForSingleObject(l->port, 100) != WAIT_OBJECT_0) continue;
+        wait.QuadPart = 0;
+        if (NtShzPortReceive(l->port, &m, &wait) != 0) continue;
+        for (i = 0; i < m.handle_count; ++i) CloseHandle((HANDLE)(uintptr_t)m.handles[i]);
+        if (m.reply) CloseHandle((HANDLE)(uintptr_t)m.reply);
+        else if (!l->stop && m.type == WLIPC_NOTIFY && m.data_length == sizeof n) deliver(l, &n);
     }
     listener_release(l);
     return 0;
@@ -683,19 +696,20 @@ DLLAPI DWORD WINAPI WlanRegisterNotification(HANDLE handle, DWORD source, BOOL i
     if (source != WLAN_NOTIFICATION_SOURCE_NONE) {
         if (!callback) return ERROR_INVALID_PARAMETER;
         if (!(l = alloc(sizeof *l))) return ERROR_NOT_ENOUGH_MEMORY;
-        r = service_open(&l->pipe);
-        if (!r) {
+        {
+            HANDLE send = 0;
             /* subscribed before this call returns: nothing that follows is missed */
-            r = transact(l->pipe, WLIPC_SUBSCRIBE, 0, 0, 0, 0, 0, 0);
-            if (r) CloseHandle(l->pipe);
+            if (NtShzPortCreate(&l->port, 0, &send, 0) < 0) { release(l); return ERROR_NOT_ENOUGH_MEMORY; }
+            r = transact(WLIPC_SUBSCRIBE, 0, 0, 0, send, 0, 0, 0);
+            CloseHandle(send);
         }
-        if (r) { release(l); return r; }
+        if (r) { CloseHandle(l->port); release(l); return r; }
         l->callback = callback;
         l->context = context;
         l->source = source;
         l->refs = 2;                                         /* the handle and the thread */
         l->thread = CreateThread(0, 0, listen_thread, l, CREATE_SUSPENDED, &l->thread_id);
-        if (!l->thread) { CloseHandle(l->pipe); release(l); return ERROR_NOT_ENOUGH_MEMORY; }
+        if (!l->thread) { CloseHandle(l->port); release(l); return ERROR_NOT_ENOUGH_MEMORY; }
     }
     EnterCriticalSection(&lock);
     c = lookup(handle);

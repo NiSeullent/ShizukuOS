@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * Service logic (see wlan_svc.h). */
 #include "wlan_svc.h"
+#include "../../../abi/shz_port.h"
 
 /* Win32 error values used in responses */
 #define E_OK 0u
@@ -399,7 +400,8 @@ static uint32_t profile_set(wl_svc *v, uint32_t overwrite, const uint8_t *in, ui
     if (p.key_omitted) {
         /* only the very same network keeps its key: a changed SSID or a weaker security needs the key again */
         const wl_net *o = k >= 0 ? &v->profiles[k].p.net : 0;
-        if (!o || o->security != p.net.security || o->ssid_len != p.net.ssid_len || memcmp(o->ssid, p.net.ssid, o->ssid_len)) {
+        if (!o || o->security != p.net.security || o->ssid_len != p.net.ssid_len || memcmp(o->ssid, p.net.ssid, o->ssid_len) ||
+            (p.net.transition && !o->transition)) {
             *reason = WL_REASON_INVALID_PROFILE;
             rc = E_BAD_PROFILE;
             goto out;
@@ -482,6 +484,18 @@ static uint32_t connect_request(wl_svc *v, const uint8_t *in, uint32_t len, uint
     wl_wipe(&tmp, sizeof tmp);
     if (k) { *reason = WL_REASON_PROFILE_NOT_COMPATIBLE; return E_BAD_PROFILE; }
     return E_OK;
+}
+
+int wl_svc_allowed(uint32_t opcode, uint32_t sender_flags, uint32_t sender_integrity)
+{
+    if (sender_flags & (SHZ_PORT_SENDER_SANDBOXED | SHZ_PORT_SENDER_UNKNOWN)) return 0;
+    switch (opcode) {
+    case WLIPC_INFO: case WLIPC_NETWORKS: case WLIPC_PROFILE_LIST: case WLIPC_PROFILE_GET:
+    case WLIPC_QUERY_CONNECTION: case WLIPC_SUBSCRIBE:
+        return 1;
+    default:
+        return sender_integrity >= 0x2000u;
+    }
 }
 
 uint32_t wl_svc_request(wl_svc *v, uint32_t opcode, uint32_t arg, const uint8_t *in, uint32_t inlen, uint8_t *out,

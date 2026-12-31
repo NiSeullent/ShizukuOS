@@ -66,19 +66,15 @@ static void copy_value(char *dst, size_t cap, const char *src, size_t n)
     dst[i] = 0;
 }
 
-/* The Wi-Fi service (win64/apps/shzwlan) runs when a radio exists. It starts with the production desktop and with an
- * autorun program, not with the self-test suite, whose T_WLAN.EXE drives the radio itself. Nobody waits for it.
- * shz.nowlansvc on the command line keeps it off. */
+/* The Wi-Fi service (win64/apps/shzwlan) is a shzlaunchd service (win64/services/wlan.ini, port shz.wlan) that starts on
+ * its first message: a program using wlanapi.dll, or this message, sent when a radio exists, with the production desktop
+ * and with an autorun program so that saved networks connect by themselves. Not with the self-test suite, whose
+ * T_WLAN.EXE drives the radio itself. Without a radio nothing is initialised or started here.
+ * shz.nowlansvc on the command line keeps the boot from starting it. */
 static void start_wlan_service(void)
 {
-    static const char image[] = "C:\\SHZ\\SYS64\\SHZWLAN.EXE";
-    process_t *p = 0;
-    thread_t *t = 0;
-    int32_t st;
-    if (k64_cmdline_has("shz.nowlansvc") || !fs_lookup(image) || net_ensure_init() || !wlan_present()) return;
-    st = ldr_create_process(0, image, "shzwlan.exe", "C:\\SHZ", &p, &t);
-    if (st) kprintf("K64 wlan: service start failed status=%x\n", (uint32_t)st);
-    else kprintf("K64 wlan: service started pid %d\n", p->pid);
+    if (k64_cmdline_has("shz.nowlansvc") || !nic_radio_present() || net_ensure_init() || !wlan_present()) return;
+    if (shz_port_kernel_poke("shz.wlan", 0)) kprintf("K64 wlan: no service port (shzlaunchd not running): not started\n");
 }
 
 /* Network time (win64/apps/w32tm): started with the desktop, because certificate checks depend on a correct clock. It waits
@@ -104,6 +100,7 @@ static int32_t launchd_prepare(process_t *p, void *unused)
 {
     (void)unused;
     shz_port_set_launchd((uint64_t)p->pid);
+    wlan_note_launchd(p);
     return STATUS_SUCCESS;
 }
 

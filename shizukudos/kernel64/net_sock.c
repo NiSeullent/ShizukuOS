@@ -656,7 +656,7 @@ static int32_t send_udp(process_t *p, sock_t *s, uint64_t buf, uint32_t len, uin
     uint16_t dport = s->rport;
     uint8_t small[1536], *tmp = small;
     int32_t st;
-    if (len > 65507)
+    if (len > 65527)                                        /* IPv6 limit; udp_emit applies the smaller IPv4 one */
         return NET_ERR(WSAEMSGSIZE);
     if (to) {
         uint16_t family = 0;

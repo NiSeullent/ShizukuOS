@@ -278,7 +278,11 @@ int main(void)
         else
             CHECK(wait_dhcp(30000, &in) && ping_gw(&in, 30, 32), "open network again: DHCP and ping");
         CHECK(wl(SHZ_WLAN_OP_LEAVE, 0, 0) == 0 && wl_state() == SHZ_WLAN_IDLE, "LEAVE");
-        CHECK(net_query_info(&in) && !(in.flags & 2), "link is down after LEAVE");
+        {   /* the stack's thread notices the change within its 10 ms tick, not inside the call */
+            unsigned t;
+            for (t = 0; t < 100 && net_query_info(&in) && (in.flags & 2); ++t) Sleep(10);
+            CHECK(net_query_info(&in) && !(in.flags & 2), "link is down after LEAVE");
+        }
         Sleep(200);
     }
 

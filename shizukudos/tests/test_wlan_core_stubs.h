@@ -11,7 +11,8 @@
 typedef struct { int unused; } pci_dev_t;
 typedef struct process process_t;
 typedef struct kobject { int refs; union { struct { process_t *p; } proc; } u; } kobject_t;
-struct process { int used, teardown, terminated; kobject_t *object; void *token; int admin; };
+struct process { int used, teardown, terminated; kobject_t *object; void *token; int admin;
+                 int pid; uint64_t saw_generation, parent_pid, parent_generation; const char *image; uint64_t image_base; };
 struct regs { int unused; };
 
 #define STATUS_SUCCESS ((int32_t)0)
@@ -51,4 +52,9 @@ static inline int copy_to_user(process_t *p, uint64_t uva, const void *src, uint
     memcpy((void *)(uintptr_t)uva, src, n);
     return 0;
 }
+
+/* the file system, as far as wlan_core.c looks at it */
+enum { FSB_RAM = 0, FSB_DISK = 1 };
+typedef struct { int is_dir, readonly, backing; } fsnode_t;
+fsnode_t *fs_lookup(const char *path);
 #endif

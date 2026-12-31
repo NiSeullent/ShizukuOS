@@ -489,6 +489,33 @@ static int32_t sys_reply(process_t *p, uint64_t handle, uint64_t msg_va)
     return st;
 }
 
+/* A message with no payload from the kernel itself: makes shzlaunchd start a start=demand service. The receiver sees
+ * sender_pid 0 and SHZ_PORT_SENDER_UNKNOWN. 0 = queued. */
+int shz_port_kernel_poke(const char *name, uint32_t type)
+{
+    char full[sizeof NAME_PREFIX + SHZ_PORT_NAME_MAX];
+    kobject_t *po;
+    pmsg_t *m;
+    size_t n = strlen(name);
+    int32_t st;
+    if (n > SHZ_PORT_NAME_MAX) return -1;
+    memcpy(full, NAME_PREFIX, sizeof NAME_PREFIX - 1);
+    memcpy(full + sizeof NAME_PREFIX - 1, name, n + 1);
+    po = ob_open_named(full);
+    if (!po) return -1;
+    m = po->type == OB_PORT ? kzalloc(sizeof *m) : 0;
+    st = -1;
+    if (m) {
+        m->head.size = sizeof m->head;
+        m->head.type = type;
+        m->head.sender_flags = SHZ_PORT_SENDER_UNKNOWN;
+        st = enqueue(po, m);
+        if (st) msg_free(m);
+    }
+    ob_deref(po);
+    return st ? -1 : 0;
+}
+
 int32_t ipc_port_syscall(process_t *p, struct regs *r, uint32_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
                          int *handled)
 {

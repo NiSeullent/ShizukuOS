@@ -633,6 +633,24 @@ class Cap:
         return bytes(out)
 
 
+def checksums6(frames):
+    """-> (packets checked, failures) for every unfragmented IPv6 upper-layer packet the guest sent."""
+    checked, bad = 0, []
+    for ts, f in frames:
+        if len(f) < 54 or f[12:14] != b"\x86\xdd" or f[6:12] != GUEST_MAC:
+            continue
+        plen, nxt = struct.unpack(">HB", f[18:21])
+        src, dst, p = f[22:38], f[38:54], f[54:54 + plen]
+        while nxt in (0, 60) and len(p) >= 8:          # hop-by-hop / destination options
+            nxt, p = p[0], p[(p[1] + 1) * 8:]
+        if nxt not in (6, 17, 58):
+            continue                                    # a fragment: covered by the reassembly checks of the receiver
+        checked += 1
+        if inet_csum(src + dst + struct.pack(">IxxxB", len(p), nxt) + p) != 0 or (nxt == 17 and p[6:8] == b"\0\0"):
+            bad.append((nxt, ts))
+    return checked, bad
+
+
 def dhcp_parse(payload):
     if len(payload) < 240 or payload[236:240] != b"\x63\x82\x53\x63":
         return None
@@ -660,7 +678,7 @@ NICS = {  # --nic (the QEMU -device model): the driver's boot line, the pci_clai
 }
 
 
-def focused_image(src, dst):
+def focused_image(src, dst, keep=("T_HELLO.EXE",), prefixes=("T_NET_",)):
     """Copy of the SHZARC01 archive `src` without the \\SHZ\\TESTS programs the network run does not look at."""
     raw = src.read_bytes()
     if raw[:8] != b"SHZARC01":
@@ -670,7 +688,7 @@ def focused_image(src, dst):
         path, off, size = struct.unpack_from("<120sQQ", raw, 16 + 136 * i)
         path = path.split(b"\0")[0].decode("ascii")
         m = re.match(r"\\SHZ\\TESTS\\(T_[^\\]*\.EXE)$", path)
-        if m and m.group(1) != "T_HELLO.EXE" and not m.group(1).startswith("T_NET_"):
+        if m and m.group(1) not in keep and not m.group(1).startswith(prefixes):
             continue
         files.append((path, raw[off:off + size]))
     header = 16 + 136 * len(files)
@@ -767,7 +785,7 @@ def verify(run, mode, ck, nic_name):
     boot_line, owner = NICS[nic_name]
     line = next((l for l in s.splitlines() if boot_line in l), "")
     ck.add(f"[{mode}] the guest bound {owner} to the {nic_name} device", bool(line), line[line.find("K64 net:"):] if line else "no driver line")
-    for app in ("T_NET_NIC.EXE", "T_NET_LOOP.EXE", "T_NET_WIRE.EXE", "T_NET_LOSSY.EXE"):
+    for app in ("T_NET_NIC.EXE", "T_NET_LOOP.EXE", "T_NET_CATALOG.EXE", "T_NET_IPV6.EXE", "T_NET_WIRE.EXE", "T_NET_LOSSY.EXE"):
         m = re.search(r"K64 win64 app: " + re.escape(app) + r" exit=(-?\d+) faulted=(\d)", s)
         fails = [l for l in guest_lines(s, app) if l.startswith("FAIL")]
         passes = [l for l in guest_lines(s, app) if l.startswith("PASS")]
@@ -782,6 +800,9 @@ def verify(run, mode, ck, nic_name):
     checked, bad = cap.checksums()
     ck.add(f"[{mode}] every IPv4/TCP/UDP/ICMP checksum in {checked} guest frames verifies with an independent implementation", checked > 100 and not bad,
            f"{len(bad)} bad" + (f": {bad[:3]}" if bad else ""))
+    checked6, bad6 = checksums6(cap.frames)
+    ck.add(f"[{mode}] every TCP/UDP/ICMPv6 checksum in {checked6} IPv6 packets from the guest verifies", checked6 > 0 and not bad6,
+           f"{len(bad6)} bad" + (f": {bad6[:3]}" if bad6 else ""))
     # ---- DHCP
     dh = []
     for p in cap.ip:

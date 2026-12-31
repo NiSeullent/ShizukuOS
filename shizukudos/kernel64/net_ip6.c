@@ -143,7 +143,7 @@ int32_t ip6_output(uint8_t next, const ip6_t *src, const ip6_t *dst, const uint8
         hlim = nd6_hop_limit();
     if (hbh_alert)
         hl += sizeof alert;
-    if (len > 65535 - 16)
+    if (len > 65535 - (hbh_alert ? sizeof alert : 0))     /* the 16-bit payload length (also after reassembly) */
         return NET_ERR(WSAEMSGSIZE);
     if (hl + len <= mtu) {
         build_header(pkt, hbh_alert ? 0 : next, hlim, &s, dst, hl - IP6_HLEN + len);

@@ -1,12 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * Protocol between wlanapi.dll (and nothing else) and the WLAN service, over the message mode named pipe WLIPC_PIPE.
- * One request message, one response message; after WLIPC_SUBSCRIBE the connection carries only wlipc_notify messages.
- * Strings are UTF-8 and NUL terminated. Local, same machine, same build: no versioning beyond the magic. */
+ * Protocol between wlanapi.dll (and nothing else) and the WLAN service, over the port WLIPC_PORT (docs/SERVICES.md).
+ * A request is a port call whose type is the WLIPC_* number and whose data is wlipc_hdr plus payload; the reply has the
+ * same shape. WLIPC_SUBSCRIBE carries the send right of a port of the client's own in handles[0]; the service then sends
+ * it WLIPC_NOTIFY messages (data: wlipc_notify). Who is asking comes from the sender fields the kernel fills in
+ * (wl_svc_allowed), never from the data. Strings are UTF-8 and NUL terminated. Local, same build: only the magic. */
 #ifndef SHZ_WLAN_IPC_H
 #define SHZ_WLAN_IPC_H
 #include <stdint.h>
 
-#define WLIPC_PIPE L"\\\\.\\pipe\\shzwlan"
+#define WLIPC_PORT "shz.wlan"
+#define WLIPC_NOTIFY 100u                /* port message type of a notification */
+#define WLIPC_TIMEOUT_MS 20000u          /* covers the service being started by the first request */
 #define WLIPC_MAGIC 0x314c4c57u          /* "WLL1" */
 #define WLIPC_MAX 65536u                 /* largest message, header included */
 #define WLIPC_NAME 256u
@@ -33,7 +37,7 @@ enum {
     WLIPC_QUERY_CONNECTION,              /* -> wlipc_connection */
     WLIPC_RADIO_SET,                     /* arg: on */
     WLIPC_AUTOCONF_SET,                  /* arg: enabled */
-    WLIPC_SUBSCRIBE                      /* -> ok, then wlipc_notify messages */
+    WLIPC_SUBSCRIBE                      /* handles[0] = notification port -> ok */
 };
 
 typedef struct {

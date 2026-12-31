@@ -239,7 +239,9 @@ static int rtl8168_probe(const pci_dev_t *d, uint8_t mac[6])
         rcr = 7u << 13 | 7u << 8;                       /* 8168b: FIFO threshold, unlimited burst */
     else
         rcr = 1u << 15 | 7u << 8;
-    w32(R_RCR, rcr | 0x08u | 0x02u);                    /* broadcast + our unicast */
+    w32(0x08, 0xffffffffu);                             /* MAR0-7: every multicast hash bucket (IPv6) */
+    w32(0x0c, 0xffffffffu);
+    w32(R_RCR, rcr | 0x08u | 0x04u | 0x02u);            /* broadcast, multicast, our unicast */
     tcr = 7u << 8 | 3u << 24 | (evl_up ? 1u << 7 : 0);  /* unlimited burst, standard inter-frame gap */
     w32(R_TCR, tcr);
     if (evl_up)

@@ -84,6 +84,8 @@ class Station:
                                        profile=data[56:].split(b"\0")[0].decode()))
             elif k == b"S":
                 self.stores.append(data)
+            elif k == b"A":
+                self.allowed = bool(data[0])
             elif k == b"P":
                 err, reason = struct.unpack("<II", data[:8])
                 self.response = (err, reason, data[8:])
@@ -640,6 +642,35 @@ def test_profile_store_and_requests():
         names = s.request(PROFILE_LIST)[2]
         assert len(names) == 256 and names.startswith(b"sae\0")
         s.close()
+
+
+def test_sender_policy():
+    s = Station([])
+    info, scan, networks, plist, pset, pget, pdelete, position, connect, disconnect, query, radio, autoconf = range(1, 14)
+    subscribe = 14
+    looking = (info, networks, plist, pget, query, subscribe)
+    changing = (scan, pset, pdelete, position, connect, disconnect, radio, autoconf)
+
+    def allowed(op, flags, integrity):
+        s.command(b"A", struct.pack("<III", op, flags, integrity))
+        return s.allowed
+
+    for op in looking + changing:
+        assert allowed(op, 0, 0x2000) and allowed(op, 2, 0x3000), op
+        assert not allowed(op, 1, 0x2000), ("sandboxed", op)
+        assert not allowed(op, 4, 0x2000), ("unknown sender", op)
+    assert all(allowed(op, 0, 0x1000) for op in looking)
+    assert not any(allowed(op, 0, 0x1000) for op in changing)
+    s.close()
+
+
+def test_keyless_update_cannot_add_the_wpa2_fallback():
+    s = Station([])
+    assert s.set_profile(profile(name="sae", auth="WPA3SAE", key="sae only password"))[0] == 0
+    xml = s.request(PROFILE_GET, 0, b"sae\0")[2].rstrip(b"\0").decode()
+    wider = xml.replace("</useOneX>", "</useOneX><transitionMode>true</transitionMode>")
+    assert wider != xml and s.set_profile(wider)[0] == 1206, "the kept passphrase would be used with WPA2"
+    s.close()
 
 
 def test_bad_profiles():

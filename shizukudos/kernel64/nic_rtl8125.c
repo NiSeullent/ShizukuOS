@@ -54,6 +54,7 @@ enum {
 #define RXCFG_ACCEPT_MASK 0x0000003fu
 #define RXCFG_INDIV 0x00000002u
 #define RXCFG_BROAD 0x00000008u
+#define RXCFG_MULTI 0x00000004u
 #define RXCFG_ENBDESCV1 0x01000000u
 #define EECMD_WRITECFG 0xc0u
 #define MCUCMD_FIFOS_EMPTY 0x30u
@@ -440,9 +441,9 @@ static void mac_config(void)
     (void)r16(R_CPLUSCMD);
     w16(R_RXMAXSIZE, (uint16_t)(RX_FRAME_MAX | (type == R25 || type == R25B ? 0 : 0x8000u)));
     clr8(R_PPSW, 0x08);                         /* open the receive data gate */
-    w32(R_MAR0, 0);
-    w32(R_MAR4, 0);
-    w32(R_RXCFG, r32(R_RXCFG) | RXCFG_INDIV | RXCFG_BROAD);
+    w32(R_MAR0, 0xffffffffu);                            /* every multicast hash bucket (IPv6) */
+    w32(R_MAR4, 0xffffffffu);
+    w32(R_RXCFG, r32(R_RXCFG) | RXCFG_INDIV | RXCFG_BROAD | RXCFG_MULTI);
     disable_aspm_clkreq();
     clr8(R_EECMD, EECMD_WRITECFG);
     nic_udelay(10);

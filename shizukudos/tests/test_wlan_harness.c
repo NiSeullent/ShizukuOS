@@ -6,6 +6,7 @@
  *   'E' u32 type, u32 flags, u16 freq, i8 rssi, frame          an event of the radio
  *   'T' u64 now_ms                                             time passes
  *   'R' u32 op, u32 arg, payload                               a request of wlanapi.dll
+ *   'A' u32 op, u32 sender_flags, u32 sender_integrity         may this sender ask that? -> 'A' u8
  * stdout, same framing, any number per command, then one 'D':
  *   'O' u32 op, data      a radio operation      'N' wlipc_notify      'P' u32 error, u32 reason, payload
  *   'S' the profile store                        'D' u32 sta_state */
@@ -100,6 +101,13 @@ int main(int argc, char **argv)
             h[0] = err;
             h[1] = reason;
             out('P', h, 8, rsp, n);
+        }
+        else if (kind == 'A' && len == 12) {
+            uint32_t a[3];
+            uint8_t ok;
+            memcpy(a, buf, 12);
+            ok = (uint8_t)wl_svc_allowed(a[0], a[1], a[2]);
+            out('A', &ok, 1, 0, 0);
         }
         free(buf);
         state = (uint32_t)svc.sta.state;

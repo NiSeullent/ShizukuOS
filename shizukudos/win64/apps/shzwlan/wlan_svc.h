@@ -7,7 +7,7 @@
 #include "wlan_profile.h"
 
 #define WL_PROFILES_MAX 32u
-#define WL_STORE_MAX (64u + WL_PROFILES_MAX * 2048u)
+#define WL_STORE_MAX 65536u                       /* SHZ_WLAN_STORE_MAX */
 
 typedef struct {
     void *ctx;
@@ -53,6 +53,11 @@ typedef struct {
 void wl_svc_init(wl_svc *v, const wl_svc_ops *ops, const wl_sta_ops *radio, const uint8_t mac[6], int radio_on, uint64_t now);
 void wl_svc_event(wl_svc *v, const shz_wlan_event *ev, uint64_t now);
 void wl_svc_tick(wl_svc *v, uint64_t now);
+/* May the sender of a request (the kernel's shz_port_msg sender fields) make it? Never a sandboxed program or one the
+ * account system does not vouch for. Looking is open to every other program; changing anything (connecting, profiles,
+ * radio) needs at least medium integrity, which is what signed-in users and system programs have. No request returns a
+ * saved key, whoever asks. */
+int wl_svc_allowed(uint32_t opcode, uint32_t sender_flags, uint32_t sender_integrity);
 /* One IPC request. Returns the Win32 error; *reason receives a WLAN_REASON_CODE; out/outlen the response payload. */
 uint32_t wl_svc_request(wl_svc *v, uint32_t opcode, uint32_t arg, const uint8_t *in, uint32_t inlen, uint8_t *out,
                         uint32_t cap, uint32_t *outlen, uint32_t *reason, const char *status_line, const char *driver,

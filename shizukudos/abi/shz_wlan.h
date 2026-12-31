@@ -9,7 +9,8 @@
  *
  * Every structure is little-endian, naturally aligned and starts with nothing but its own fields; `length` must be at
  * least the structure size. All ops except INFO require the caller to have opened the interface (one owner at a time,
- * released when the owner process exits) and to be an elevated or system token.
+ * released when the owner process exits) and to be the WLAN service (SHZWLAN.EXE of the system image, started by
+ * shzlaunchd), an elevated or system token, or any unrestricted program on a development boot without accounts.
  */
 #ifndef SHZ_WLAN_ABI_H
 #define SHZ_WLAN_ABI_H
@@ -30,8 +31,15 @@ enum {
     SHZ_WLAN_OP_SET_KEY = 9,   /* in: shz_wlan_key */
     SHZ_WLAN_OP_SET_PORT = 10, /* in: uint32_t authorized: 1 opens the data port (link up, DHCP starts) */
     SHZ_WLAN_OP_LEAVE = 11,    /* drop keys and association; link down */
-    SHZ_WLAN_OP_RADIO = 12     /* in: uint32_t on */
+    SHZ_WLAN_OP_RADIO = 12,    /* in: uint32_t on */
+    /* The service's saved profiles, one opaque record that the kernel keeps on the installed system volume in a directory
+     * no program can open (programs on an installed system cannot write files there themselves). Both need the interface
+     * to be open. STATUS_NOT_SUPPORTED: there is no installed volume, nothing persists. */
+    SHZ_WLAN_OP_STORE_LOAD = 13, /* out: the record; STATUS_OBJECT_NAME_NOT_FOUND when none was saved */
+    SHZ_WLAN_OP_STORE_SAVE = 14  /* in: the record (1 .. SHZ_WLAN_STORE_MAX bytes), replaced atomically */
 };
+#define SHZ_WLAN_STORE_MAX 65536u
+
 
 enum { SHZ_WLAN_DOWN = 0, SHZ_WLAN_IDLE, SHZ_WLAN_SCANNING, SHZ_WLAN_JOINED, SHZ_WLAN_ASSOCIATED, SHZ_WLAN_CONNECTED };
 

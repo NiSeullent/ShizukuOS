@@ -70,6 +70,8 @@ void wlan_set_status(const char *text);
 void wlan_attach(const wlan_ops_t *ops, const uint8_t mac[6]);   /* a radio probed successfully */
 void wlan_probe_failed(const char *driver);              /* a radio matched but did not start */
 int wlan_present(void);
+void wlan_note_launchd(const process_t *launchd);        /* autorun.c: who may start the WLAN service */
+int nic_radio_present(void);                             /* a radio is on the bus; does not initialise anything */
 int wlan_link_up(void);                                  /* port authorized */
 void wlan_get_mac(uint8_t mac[6]);
 int wlan_send_eth(const uint8_t *frame, uint32_t len);   /* net lock held */

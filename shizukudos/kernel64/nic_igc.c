@@ -48,6 +48,7 @@ enum {
 #define CTRL_EXT_DRV_LOAD 0x10000000u           /* tells the management firmware a host driver owns the port */
 #define RCTL_EN 0x00000002u
 #define RCTL_BAM 0x00008000u
+#define RCTL_MPE 0x00000010u                     /* every multicast frame: IPv6 neighbour discovery needs them */
 #define RCTL_SECRC 0x04000000u
 #define TCTL_EN 0x00000002u
 #define TCTL_PSP 0x00000008u
@@ -341,7 +342,7 @@ static int rings_start(void)
     wr(RDT, 0);
     if (queue_enable(RXDCTL, 8u | 8u << 8 | 1u << 16))
         return -1;
-    wr(RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);      /* unicast to RAR0 and broadcast */
+    wr(RCTL, RCTL_EN | RCTL_BAM | RCTL_MPE | RCTL_SECRC); /* unicast to RAR0, broadcast and multicast */
     wmb();
     wr(RDT, RX_N - 1);
     return 0;
