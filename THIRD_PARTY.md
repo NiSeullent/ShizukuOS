@@ -281,3 +281,12 @@ This work is based in part on the work of the Independent JPEG Group.
   (Copyright 1994 MIT Media Laboratory, provided without usage restrictions; the authors, Bill Gardner and Keith
   Martin, ask to be cited: <https://sound.media.mit.edu/resources/KEMAR.html>). The measurements are resampled to
   48 kHz; the source archive's SHA-256 is pinned in the script and the archive itself is not committed.
+
+## MIDI synthesizer
+
+- `shzsynth.dll` compiles [TinySoundFont](https://github.com/schellingb/TinySoundFont) (MIT, Bernhard Schelling),
+  pinned in `shizukudos/upstream/manifest.json`, unmodified.
+- `\SHZ\MEDIA\gm.sf2` is TimGM6mb.sf2 (Tim Brechbill, David Bolton; GPL version 2), taken unmodified from the pinned
+  [musescore-old](https://github.com/musescore/musescore-old) commit and checked by SHA-256. It is a data file packed
+  with its licence text, not linked into any program. Its author states that he made some of the samples and that the
+  others are public domain or GPL.
