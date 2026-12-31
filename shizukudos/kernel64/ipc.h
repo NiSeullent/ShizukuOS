@@ -216,6 +216,7 @@ int32_t ipc_port_syscall(process_t *p, struct regs *r, uint32_t num, uint64_t a1
 void port_handle_closed(kobject_t *o);
 void port_object_free(kobject_t *o);
 void shz_port_set_launchd(uint64_t pid);
+int shz_port_kernel_poke(const char *name, uint32_t type);   /* starts a demand service; 0 = queued */
 uint64_t shz_box_key(process_t *p);
 
 /* sections */

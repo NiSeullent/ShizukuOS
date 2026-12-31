@@ -298,7 +298,8 @@ static ihandle *new_request(ihandle *c, const char *verb, const char *target, co
         r->verb[i] = 0;
     }
     hb_str(&url, flags & INTERNET_FLAG_SECURE ? "https://" : "http://");
-    hb_str(&url, c->host);
+    if (c->host[0] != '[' && hx_ifind(c->host, ":")) { hb_str(&url, "["); hb_str(&url, c->host); hb_str(&url, "]"); }  /* IPv6 */
+    else hb_str(&url, c->host);
     if (c->port && !((flags & INTERNET_FLAG_SECURE) && c->port == 80)) { hb_str(&url, ":"); hb_uint(&url, c->port); }
     if (!target || *target != '/') hb_str(&url, "/");
     if (target) hb_str(&url, target);

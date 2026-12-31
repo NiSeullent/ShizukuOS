@@ -282,7 +282,8 @@ DLLAPI HINTERNET WINAPI WinHttpOpenRequest(HINTERNET conn, LPCWSTR verb, LPCWSTR
         r->rq->verb[i] = 0;
     }
     hb_str(&url, flags & WINHTTP_FLAG_SECURE ? "https://" : "http://");
-    hb_str(&url, c->host);
+    if (c->host[0] != '[' && hx_ifind(c->host, ":")) { hb_str(&url, "["); hb_str(&url, c->host); hb_str(&url, "]"); }  /* IPv6 */
+    else hb_str(&url, c->host);
     if (c->port) { hb_str(&url, ":"); hb_uint(&url, c->port); }
     if (!path || *path != '/') hb_str(&url, "/");
     if (path && *path) {

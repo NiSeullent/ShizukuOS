@@ -528,7 +528,11 @@
     "ZwShzPortReply": 525,
     "NtShzBluetooth": 526,
     "ZwShzBluetooth": 527,
-    "NtShzCamera": 528,
-    "ZwShzCamera": 529
+    "NtShzWlan": 528,
+    "ZwShzWlan": 529,
+    "NtSetSystemTime": 530,
+    "ZwSetSystemTime": 531,
+    "NtShzCamera": 532,
+    "ZwShzCamera": 533
   }
 }
