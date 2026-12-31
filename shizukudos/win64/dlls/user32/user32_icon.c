@@ -7,7 +7,7 @@
  * IDC_UPARROW, IDC_SIZENWSE, IDC_SIZENESW, IDC_SIZEWE, IDC_SIZENS, IDC_SIZEALL (= IDC_SIZE), IDC_NO, IDC_HAND,
  * IDC_APPSTARTING, IDC_HELP and icons IDI_APPLICATION (= IDI_WINLOGO), IDI_HAND, IDI_QUESTION, IDI_EXCLAMATION,
  * IDI_ASTERISK, each 32x32 with alpha 0 or 255, drawn from code and glyphs of the built-in font (our own artwork). Any other system identifier, and any
- * resource of a module, fails with ERROR_RESOURCE_NAME_NOT_FOUND: there is no resource loader.
+ * named system resource, fails with ERROR_RESOURCE_NAME_NOT_FOUND; module resources are loaded by user32_res.c.
  * CreateIconIndirect accepts a 32 bpp colour bitmap (its alpha channel is used when it is not all zero, otherwise the AND
  * mask decides transparency, as on Windows) or a colour-less (monochrome-style, double height) mask given as a 32 bpp bitmap
  * whose white pixels are the "1" bits. There is no pointing device yet, so no cursor is ever shown on screen; SetCursor only

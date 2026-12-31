@@ -1,5 +1,4 @@
 diff --git a/dlls/winecrt0/debug.c b/dlls/winecrt0/debug.c
-index a7bf864..e15bade 100644
 --- a/dlls/winecrt0/debug.c
 +++ b/dlls/winecrt0/debug.c
 @@ -25,6 +25,7 @@
@@ -10,7 +9,7 @@ index a7bf864..e15bade 100644
  #include "wine/debug.h"
  
  WINE_DECLARE_DEBUG_CHANNEL(pid);
-@@ -150,13 +151,33 @@ static void parse_options( const char *str )
+@@ -150,13 +151,35 @@
      free( options );
  }
  
@@ -34,10 +33,13 @@ index a7bf864..e15bade 100644
  /* initialize all options at startup */
  static void init_options(void)
  {
+-    char *wine_debug = getenv("WINEDEBUG");
 +    DWORD err = GetLastError();
-     char *wine_debug = getenv("WINEDEBUG");
++    char *wine_debug;
  
++    /* first: msvcrt links this file, and its own getenv traces, which comes back here */
      nb_debug_options = 0;
++    wine_debug = getenv("WINEDEBUG");
 +    if (!wine_debug) wine_debug = registry_options();
      if (wine_debug) parse_options( wine_debug );
 +    SetLastError( err );

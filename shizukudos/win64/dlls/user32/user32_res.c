@@ -2,12 +2,12 @@
  * user32: resources. The resource directory of a module is read the way the PE format defines it (IMAGE_DIRECTORY_ENTRY_RESOURCE
  * -> type -> name -> language), either in a loaded image (HINSTANCE = image base, NULL = the executable) or in an image
  * file read from disk (PrivateExtractIcons). On top of it: LoadString, icons and cursors from RT_GROUP_ICON/RT_ICON and
- * RT_GROUP_CURSOR/RT_CURSOR (DIB images of 1/4/8/24/32 bpp with AND mask or alpha; PNG-compressed entries are not decoded
- * and are skipped when choosing a size), CreateIconFromResource(Ex), LookupIconIdFromDirectory(Ex), .ico/.cur files for
+ * RT_GROUP_CURSOR/RT_CURSOR (DIB images of 1/4/8/24/32 bpp with AND mask or alpha, and PNG-compressed images), CreateIconFromResource(Ex), LookupIconIdFromDirectory(Ex), .ico/.cur files for
  * LoadImage(LR_LOADFROMFILE), bitmaps (RT_BITMAP, .bmp files). Language choice: neutral, then en-US, then the first. */
 #include "user32_int.h"
 
 HICON u32_icon_create_argb(uint32_t *argb, int w, int h, int cursor, int hx, int hy);   /* user32_icon.c, takes argb */
+uint32_t *u32_png_argb(const uint8_t *data, size_t size, int *w, int *h);                 /* user32_png.c */
 
 /* ---------------------------------------------------------------- the resource tree */
 typedef struct {
@@ -238,8 +238,8 @@ DLLAPI HICON WINAPI CreateIconFromResourceEx(PBYTE bits, DWORD size, BOOL icon, 
     (void)ver;
     if (!bits || size < 8) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
     if (!icon) { hx = ((const WORD *)bits)[0]; hy = ((const WORD *)bits)[1]; bits += 4; size -= 4; }
-    if (size >= 8 && bits[0] == 0x89 && bits[1] == 'P' && bits[2] == 'N' && bits[3] == 'G') { SetLastError(ERROR_NOT_SUPPORTED); return 0; }   /* PNG: no decoder */
-    a = dib_icon_argb(bits, size, &w, &h);
+    if (size >= 8 && bits[0] == 0x89 && bits[1] == 'P' && bits[2] == 'N' && bits[3] == 'G') a = u32_png_argb(bits, size, &w, &h);
+    else a = dib_icon_argb(bits, size, &w, &h);
     if (!a) { SetLastError(ERROR_INVALID_DATA); return 0; }
     if (!cx && (flags & LR_DEFAULTSIZE)) cx = u32_metric(icon ? SM_CXICON : SM_CXCURSOR);
     if (!cy && (flags & LR_DEFAULTSIZE)) cy = u32_metric(icon ? SM_CYICON : SM_CYCURSOR);
@@ -273,7 +273,6 @@ static int best_entry(const uint8_t *dir, int icon, int cx, int cy, int file)
         if (file) { const icofile_t *e = (const icofile_t *)(d + 1) + i; w = e->w ? e->w : 256; h = e->h ? e->h : 256; bpp = icon ? e->bpp : 32; }
         else if (icon) { const grpicon_t *e = (const grpicon_t *)(d + 1) + i; w = e->w ? e->w : 256; h = e->h ? e->h : 256; bpp = e->bpp; }
         else { const grpcur_t *e = (const grpcur_t *)(d + 1) + i; w = e->w; h = e->h2 / 2; bpp = e->bpp; }
-        if (w >= 256 && icon) continue;                                 /* 256 px entries are PNG compressed in practice */
         score = (long)(w >= cx ? w - cx : (cx - w) * 4) + (long)(h >= cy ? h - cy : (cy - h) * 4);
         score = score * 64 - bpp;
         if (best < 0 || score < best_score) { best = i; best_score = score; }
