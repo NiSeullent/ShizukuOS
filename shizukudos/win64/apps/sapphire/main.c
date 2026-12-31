@@ -1394,7 +1394,7 @@ static void paint(HWND hwnd)
         draw_toolbar(c.right);
         if (g_panel == P_EDIT) draw_edit_panel(c.right - PANEL_W, c.bottom - TOOL_H - STATUS_H);
         else if (g_panel == P_INFO) draw_info_panel(c.right - PANEL_W, c.bottom - TOOL_H - STATUS_H);
-        ak_rect(&g_cv, 0, top, c.right, STATUS_H, 0, ak_dark ? SHZ_DARK_SURFACE : 0xF6F7FAu);
+        ak_rect(&g_cv, 0, top, c.right, STATUS_H, 0, AK_PAL->surface);
         ak_rect(&g_cv, 0, top, c.right, 1, 0, AK_LINE);
         if (g_input_mode) {
             WCHAR line[PATH_CAP + 8] = L"경로: ";

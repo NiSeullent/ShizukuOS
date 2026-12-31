@@ -25,9 +25,12 @@ struct model {
     uint32_t selected_base;
     uint32_t cold_signature,delivered_signature;
     /* media written through WRITE DMA EXT (reads of these LBAs return the stored bytes) */
-    uint64_t written_lba[8]; uint8_t written[8][512]; unsigned nwritten,writes_done,flushes;
-    uint8_t pending_data[AHCI_SECTOR_BYTES * AHCI_MAX_SECTORS];
+    uint64_t written_lba[160]; uint8_t written[160][512]; unsigned nwritten,writes_done,flushes;
+    uint8_t pending_data[AHCI_SECTOR_BYTES * AHCI_LARGE_MAX_SECTORS];
+    unsigned max_sectors;       /* 0: the default arena; else what ahci_config.max_sectors asked for */
 };
+static unsigned limit_of(const struct model *m) { return m->max_sectors?m->max_sectors:AHCI_MAX_SECTORS; }
+static unsigned area_of(const struct model *m) { return limit_of(m)>AHCI_MAX_SECTORS?4096u:2048u; }
 static uint32_t u32(const uint8_t *p)
 { return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24); }
 static void w32(uint8_t *p,uint32_t v)
@@ -44,21 +47,21 @@ static void finish_command(struct model *m)
 {
     unsigned i,sector; uint32_t base=m->selected_base; int k;
     CHECK(m->allocation && m->pending);
-    if(m->opcode==0xec) memcpy(m->allocation+2048,m->identify,512);
+    if(m->opcode==0xec) memcpy(m->allocation+area_of(m),m->identify,512);
     else if(m->opcode==0x35) {
         /* The device consumes the DMA data when the command completes successfully. */
         if(!m->late_error && !m->short_transfer && !m->unplug) {
             for(sector=0;sector<m->count;++sector) {
                 k=stored(m,m->lba+sector);
-                if(k<0) { CHECK(m->nwritten<8); k=(int)m->nwritten++; m->written_lba[k]=m->lba+sector; }
+                if(k<0) { CHECK(m->nwritten<160); k=(int)m->nwritten++; m->written_lba[k]=m->lba+sector; }
                 memcpy(m->written[k],m->pending_data+sector*512u,512); ++m->writes_done;
             }
         }
     } else if(m->opcode==0xea) {
         if(!m->late_error && !m->unplug) ++m->flushes;
     } else for(sector=0;sector<m->count;++sector) {
-        if((k=stored(m,m->lba+sector))>=0) memcpy(m->allocation+2048+sector*512u,m->written[k],512);
-        else for(i=0;i<512;++i)m->allocation[2048+sector*512u+i]=pattern(m->lba+sector,i);
+        if((k=stored(m,m->lba+sector))>=0) memcpy(m->allocation+area_of(m)+sector*512u,m->written[k],512);
+        else for(i=0;i<512;++i)m->allocation[area_of(m)+sector*512u+i]=pattern(m->lba+sector,i);
     }
     w32(m->allocation+4,m->opcode==0xea?(m->short_transfer?512u:0u):m->short_transfer?256u:m->count*512u);
     m->regs[(base+CI)/4]=0;
@@ -107,9 +110,9 @@ static void issue_command(struct model *m,uint32_t value)
     CHECK(table_bus==m->bus+1280);
     if(table[2]!=0xea) {
         data_bus=(uint64_t)u32(table+128)|((uint64_t)u32(table+132)<<32);
-        CHECK(data_bus==m->bus+2048);
+        CHECK(data_bus==m->bus+area_of(m));
         const unsigned count=table[2]==0xec?1u:(unsigned)table[12];
-        CHECK(count>=1 && count<=AHCI_MAX_SECTORS);
+        CHECK(count>=1 && count<=limit_of(m));
         CHECK(u32(table+136)==0 && u32(table+140)==count*512u-1u);
     } else {
         for(i=128;i<144;++i) CHECK(table[i]==0);
@@ -119,10 +122,10 @@ static void issue_command(struct model *m,uint32_t value)
     m->count=m->opcode==0xea?0u:m->opcode==0xec?1u:(unsigned)table[12];
     for(i=0;i<3;++i) m->lba|=(uint64_t)table[4+i]<<(i*8);
     for(i=0;i<3;++i) m->lba|=(uint64_t)table[8+i]<<((i+3)*8);
-    if(m->opcode==0x25 || m->opcode==0x35) CHECK(table[7]==0x40 && table[12]>=1 && table[12]<=AHCI_MAX_SECTORS && table[13]==0);
+    if(m->opcode==0x25 || m->opcode==0x35) CHECK(table[7]==0x40 && table[12]>=1 && table[12]<=limit_of(m) && table[13]==0);
     else if(m->opcode==0xea) CHECK(m->lba==0 && table[7]==0x40 && table[12]==0 && table[13]==0);
     else CHECK(m->lba==0 && table[7]==0 && table[12]==0);
-    if(m->opcode==0x35) memcpy(m->pending_data,header+2048,m->count*512u); /* what the HBA fetches over DMA */
+    if(m->opcode==0x35) memcpy(m->pending_data,header+area_of(m),m->count*512u); /* what the HBA fetches over DMA */
     m->pending=1;++m->commands;m->cpu_sync=m->device_sync=0;
 }
 static int write32(void *opaque,uint32_t offset,uint32_t value)
@@ -167,14 +170,15 @@ static int write32(void *opaque,uint32_t offset,uint32_t value)
 static int allocate(void *opaque,size_t bytes,size_t alignment,uint64_t limit,struct ahci_dma *block)
 {
     struct model *m=opaque;
-    CHECK(!m->allocation && bytes==4096 && alignment==1024);
+    const size_t want=ahci_dma_bytes(limit_of(m));
+    CHECK(!m->allocation && bytes==want && alignment==1024);
     CHECK(limit==((m->regs[0]&0x80000000u)?UINT64_MAX:UINT32_MAX));
     if(failed(m))return 0;
-    m->allocation=aligned_alloc(4096,8192);CHECK(m->allocation!=NULL);
-    memset(m->allocation,0xa5,8192);++m->allocations;
-    block->cpu=m->allocation;block->bus=m->bus;block->bytes=4096;
+    m->allocation=aligned_alloc(4096,want+4096);CHECK(m->allocation!=NULL);   /* canaries after the arena */
+    memset(m->allocation,0xa5,want+4096);++m->allocations;
+    block->cpu=m->allocation;block->bus=m->bus;block->bytes=want;
     if(m->allocation_bad==1)++block->bus;
-    if(m->allocation_bad==2)block->bytes=4095;
+    if(m->allocation_bad==2)block->bytes=want-1;
     if(m->allocation_bad==3)block->cpu=m->allocation+1;
     return 1;
 }
@@ -188,7 +192,7 @@ static void release(void *opaque,struct ahci_dma *block)
 static int sync_dma(void *opaque,const struct ahci_dma *block,size_t offset,size_t bytes,int to_device)
 {
     struct model *m=opaque;
-    CHECK(block->cpu==m->allocation && offset<4096 && bytes<=4096-offset);
+    CHECK(block->cpu==m->allocation && offset<ahci_dma_bytes(limit_of(m)) && bytes<=ahci_dma_bytes(limit_of(m))-offset);
     CHECK(to_device==0 || to_device==1);++m->syncs;
     if(failed(m))return 0;
     if(to_device)++m->device_sync;else { CHECK(!m->pending);++m->cpu_sync; }
@@ -208,7 +212,7 @@ static struct ahci_ops callbacks(struct model *m)
 }
 static struct ahci_config config(void)
 {
-    const struct ahci_config cfg={0x010601,6,0x1000,AHCI_AUTO_PORT,1000000,1,0};return cfg;
+    const struct ahci_config cfg={0x010601,6,0x1000,AHCI_AUTO_PORT,1000000,1,0,0};return cfg;
 }
 static void reset(struct model *m)
 {
@@ -717,9 +721,45 @@ static void several_ports(void)
     CHECK(ahci_open_port(&a,&ops,&cfg)==AHCI_UNSUPPORTED && !m.commands);no_leaks(&m);
 }
 
+static void large_transfers(void)
+{
+    static struct model m; struct ahci_device a; struct ahci_ops ops; struct ahci_config cfg=config();
+    static uint8_t in[128*512+1], out[129*512+2];
+    unsigned i,which,total; int result; const uint64_t lba=UINT64_C(0x12340000);
+    for(i=0;i<sizeof in;++i) in[i]=(uint8_t)(i*7u+(i>>9));
+    memset(&a,0,sizeof(a));reset(&m);m.max_sectors=128;cfg.max_sectors=128;cfg.allow_write=1;ops=callbacks(&m);
+    CHECK(ahci_open(&a,&ops,&cfg)==AHCI_OK && a.max_sectors==128);
+    CHECK(ahci_write_sectors(&a,lba,128,in+1,128*512)==AHCI_OK);          /* unaligned caller buffers */
+    memset(out,0xa5,sizeof out);
+    CHECK(ahci_read_sectors(&a,lba,128,out+1,128*512)==AHCI_OK);
+    CHECK(!memcmp(out+1,in+1,128*512) && out[0]==0xa5 && out[1+128*512]==0xa5);
+    for(i=0;i<4096;++i) CHECK(m.allocation[ahci_dma_bytes(128)+i]==0xa5);
+    CHECK(m.commands==3);                                                   /* identify, one write, one read */
+    CHECK(ahci_read_sectors(&a,lba,129,out,129*512)==AHCI_INVALID);
+    CHECK(ahci_write_sectors(&a,lba,129,out,129*512)==AHCI_INVALID);
+    CHECK(ahci_read_sectors(&a,lba,128,(uint8_t *)a.dma.cpu+4096,128*512)==AHCI_INVALID);  /* its own arena */
+    CHECK(ahci_close(&a)==AHCI_OK);no_leaks(&m);
+    total=0;
+    reset(&m);m.max_sectors=128;ops=callbacks(&m);memset(&a,0,sizeof(a));
+    CHECK(ahci_open(&a,&ops,&cfg)==0 && ahci_write_sectors(&a,lba,128,in,128*512)==0 && ahci_close(&a)==0);
+    total=m.calls;no_leaks(&m);
+    for(which=1;which<=total;++which) {
+        memset(&a,0,sizeof(a));reset(&m);m.max_sectors=128;m.fault=which;ops=callbacks(&m);
+        result=ahci_open(&a,&ops,&cfg);
+        if(!result) result=ahci_write_sectors(&a,lba,128,in,128*512);
+        if(!result) result=ahci_close(&a);
+        CHECK(result!=AHCI_OK);
+        if(a.state==AHCI_RETAINED) { CHECK(m.allocation);CHECK(ahci_close(&a)==AHCI_OK); }
+        no_leaks(&m);
+    }
+    reset(&m);m.max_sectors=128;m.allocation_bad=2;ops=callbacks(&m);memset(&a,0,sizeof(a));
+    CHECK(ahci_open(&a,&ops,&cfg)!=AHCI_OK);no_leaks(&m);
+    cfg.max_sectors=3;reset(&m);ops=callbacks(&m);memset(&a,0,sizeof(a));CHECK(ahci_open(&a,&ops,&cfg)==AHCI_INVALID);
+    cfg.max_sectors=129;CHECK(ahci_open(&a,&ops,&cfg)==AHCI_INVALID && !m.calls);
+}
 int main(void)
 {
-    actual_identify_serial();
+    actual_identify_serial();large_transfers();
     success_and_bounds();callback_failures();command_errors();capability_and_dma_errors();identify_errors();
     write_read_flush();write_callback_failures();write_command_errors();
     sparse_ports_and_initial_state();

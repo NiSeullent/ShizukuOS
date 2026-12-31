@@ -12,6 +12,7 @@ import argparse
 from contextlib import ExitStack
 import json
 import shutil
+import struct
 import sys
 from pathlib import Path
 
@@ -106,6 +107,35 @@ def source_hashes():
     return {str(p.relative_to(REPO)): sha256_file(p) for p in sorted(paths)}
 
 
+def kaslr_relocations(elf):
+    """(offsets of 64-bit, offsets of sign-extended 32-bit) absolute addresses of the image in a kernel linked with
+    --emit-relocs, relative to the link base. Anything that could not be moved is an error."""
+    base = 0xFFFFFFFF80000000
+    shoff, = struct.unpack_from("<Q", elf, 0x28)
+    shentsize, shnum = struct.unpack_from("<HH", elf, 0x3a)
+    sections = [struct.unpack_from("<IIQQQQIIQQ", elf, shoff + i * shentsize) for i in range(shnum)]
+    absolute64, absolute32 = [], []
+    for _, kind, _, _, offset, size, link, info, _, entry in sections:
+        if kind != 4 or not sections[info][2] & 2:          # SHT_RELA of a loaded (SHF_ALLOC) section
+            continue
+        symtab = sections[link]
+        for at in range(offset, offset + size, entry):
+            where, rinfo, _ = struct.unpack_from("<QQq", elf, at)
+            rtype, symbol = rinfo & 0xffffffff, rinfo >> 32
+            _, sinfo, _, shndx, _, _ = struct.unpack_from("<IBBHQQ", elf, symtab[4] + symbol * symtab[9])
+            constant = shndx in (0, 0xfff1)                 # undefined weak or absolute: does not move with the image
+            if rtype in (2, 4, 24):                         # PC-relative: moves along, unless the target stays put
+                assert not constant or (shndx == 0 and sinfo >> 4 == 2), f"PC-relative constant at {where:#x}"
+            elif rtype in (1, 11):
+                if not constant:
+                    (absolute64 if rtype == 1 else absolute32).append(where - base)
+            elif rtype == 10:                               # zero-extended: only constants fit below 4 GiB
+                assert constant, f"unmovable 32-bit address at {where:#x}"
+            else:
+                assert rtype == 0, f"unsupported relocation type {rtype} at {where:#x}"
+    return sorted(absolute64), sorted(absolute32)
+
+
 def build_kernel(name, directory, cflags, nasm_fmt, ld_emul, out_name, extra_c=()):
     out = BUILD / name
     obj = out / "obj"
@@ -133,10 +163,26 @@ def build_kernel(name, directory, cflags, nasm_fmt, ld_emul, out_name, extra_c=(
         commands.append(cmd)
         objects.append(o)
     elf = out / f"{name}.elf"
+    script = SHZ / directory / "link.ld"
     link = ["ld", "-m", ld_emul, "-static", "-nostdlib", "-z", "max-page-size=4096", "-z", "noexecstack",
-            "--no-warn-rwx-segments", "-T", SHZ / directory / "link.ld", "-o", elf, *objects]
+            "--no-warn-rwx-segments", "-T", script, "-o", elf, *objects]
+    relocatable = ".kreloc" in script.read_text()
+    if relocatable:
+        link.insert(1, "--emit-relocs")
     run(link)
     commands.append(link)
+    if relocatable:                                  # KASLR: link again with the table of absolute addresses
+        table = kaslr_relocations(elf.read_bytes())
+        source, o = obj / "kreloc.gen.asm", obj / "kreloc.gen.o"
+        source.write_text("section .kreloc alloc noexec nowrite align=4\n" + f"dd {len(table[0])}, {len(table[1])}\n"
+                          + "".join(f"dd {offset}\n" for part in table for offset in part))
+        cmd = ["nasm", "-f", nasm_fmt, "-w+all", "-o", o, source]
+        run(cmd)
+        commands.append(cmd)
+        link = [*link, o]
+        run(link)
+        commands.append(link)
+        assert kaslr_relocations(elf.read_bytes()) == table, f"{name}: adding the relocation table moved a relocation"
     undefined = run(["nm", "-u", elf], capture=True).stdout.strip()
     assert not undefined, f"{name}: unresolved runtime dependencies:\n{undefined}"
     binary = out / out_name
