@@ -1218,8 +1218,8 @@ static void draw_edit_panel(int left, int height)
     y += 34;
     section(x, y, L"회전과 반전");
     y += 20;
-    small_button(x, y, 52, B_ROTL, L"↶ 90°", 0);
-    small_button(x + 54, y, 52, B_ROTR, L"↷ 90°", 0);
+    small_button(x, y, 52, B_ROTL, L"좌 90°", 0);
+    small_button(x + 54, y, 52, B_ROTR, L"우 90°", 0);
     small_button(x + 108, y, 52, B_FLIPH, L"좌우", 0);
     small_button(x + 162, y, 50, B_FLIPV, L"상하", 0);
     y += 34;
@@ -1458,16 +1458,34 @@ static void set_panel(int panel)
 static void draw_shape(int tool, int x0, int y0, int x1, int y1)
 {
     HPEN pen = CreatePen(PS_SOLID, g_penw, g_palette[g_color]);
-    HBRUSH fill = CreateSolidBrush(g_palette[g_color]);
     HGDIOBJ op, ob;
-    if (!pen || !fill) { if (pen) DeleteObject(pen); if (fill) DeleteObject(fill); say(L"그리기 도구를 만들지 못했습니다.", 0); return; }
+    if (!pen) { say(L"그리기 도구를 만들지 못했습니다.", 0); return; }
     op = SelectObject(g_mem, pen);
-    ob = SelectObject(g_mem, tool == T_FILL ? (HGDIOBJ)fill : GetStockObject(NULL_BRUSH));
+    ob = SelectObject(g_mem, GetStockObject(NULL_BRUSH));
     if (tool == T_LINE || tool == T_PEN) { MoveToEx(g_mem, x0, y0, 0); LineTo(g_mem, x1, y1); }
     else if (tool == T_ELLIPSE) Ellipse(g_mem, x0, y0, x1 + 1, y1 + 1);
     else Rectangle(g_mem, x0 < x1 ? x0 : x1, y0 < y1 ? y0 : y1, (x0 < x1 ? x1 : x0) + 1, (y0 < y1 ? y1 : y0) + 1);
     SelectObject(g_mem, ob); SelectObject(g_mem, op);    /* never leave our objects selected before deleting them */
-    DeleteObject(pen); DeleteObject(fill);
+    DeleteObject(pen);
+}
+
+static void flood_at(int x, int y)
+{
+    size_t n = (size_t)g_w * g_h, painted;
+    uint8_t *seen = sap_alloc(n);
+    uint32_t *stack = sap_alloc(n * 4);
+    COLORREF c = g_palette[g_color];
+    if (seen && stack) {
+        GdiFlush();
+        memset(seen, 0, n);
+        painted = sop_flood(g_bits, g_w, g_h, x, y,
+                            (uint32_t)(GetRValue(c) << 16 | GetGValue(c) << 8 | GetBValue(c)), 24, seen, stack);
+        say(L"채웠습니다. Ctrl+Z로 되돌립니다.", 0);
+        printf("SAPPHIRE EDIT op=fill pixels=%u\n", (unsigned)painted);
+    } else
+        say(L"메모리가 부족합니다.", 0);
+    sap_free(seen);
+    sap_free(stack);
 }
 
 static void command(int id)
@@ -1681,6 +1699,9 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             g_x0 = g_x1 = ix; g_y0 = g_y1 = iy;
             g_crop = 1; g_drag = 1;
             SetCapture(hwnd);
+        } else if (g_tool == T_FILL) {
+            adjust_commit();
+            if (ix >= 0 && iy >= 0 && ix < g_w && iy < g_h && edit_begin()) { flood_at(ix, iy); set_title(); }
         } else if (edit_begin()) {
             adjust_commit();
             g_drag = 1; g_x0 = g_x1 = ix; g_y0 = g_y1 = iy;

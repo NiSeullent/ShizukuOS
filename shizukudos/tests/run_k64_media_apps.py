@@ -62,7 +62,7 @@ SCENARIOS = {
             ("key", "right"), ("wait", r"OPENED path=D:\\PIC\\a2\.jpg format=jpeg width=360 height=600 .*orientation=6"),
             ("key", "ctrl+i"), ("wait", r"SAPPHIRE INFO exif=1 make=ShizukuCam model=Model One iso=200"),
             ("sleep", 2), ("shot", "exif"), ("key", "ctrl+i"),
-            ("key", "right"), ("wait", r"OPENED path=D:\\PIC\\a3\.gif"), ("wait", r"SAPPHIRE ANIMATION frames=3"),
+            ("key", "right"), ("wait", r"SAPPHIRE ANIMATION frames=3"), ("wait", r"OPENED path=D:\\PIC\\a3\.gif"),
             ("key", "right"), ("wait", r"OPENED path=D:\\PIC\\a10\.bmp format=bmp width=300 height=200 index=3"),
             ("key", "home"), ("wait", r"OPENED path=D:\\PIC\\a1\.png"),
             ("key", "equal"), ("wait", r"SAPPHIRE ZOOM permille=\d{4}"), ("key", "ctrl+0"), ("wait", r"ZOOM permille=0"),
@@ -92,6 +92,34 @@ def qcodes(combo):
     return [{"type": "qcode", "data": names.get(k, k)} for k in combo.split("+")]
 
 
+def mouse_move(q, dx, dy):
+    """Relative PS/2 movement in small packets; the guest maps one count to one pixel."""
+    while dx or dy:
+        sx, sy = max(-100, min(100, dx)), max(-100, min(100, dy))
+        q.call("input-send-event", {"events": [{"type": "rel", "data": {"axis": "x", "value": sx}},
+                                               {"type": "rel", "data": {"axis": "y", "value": sy}}]})
+        dx, dy = dx - sx, dy - sy
+        time.sleep(0.03)
+
+
+def mouse_button(q, down):
+    q.call("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": "left"}}]})
+    time.sleep(0.3)
+
+
+def mouse_drag(q, x1, y1, x2, y2):
+    """Screen coordinates: park in the top left corner first, so the position is known."""
+    mouse_move(q, -2000, -2000)
+    time.sleep(0.2)
+    mouse_move(q, x1, y1)
+    time.sleep(0.3)
+    mouse_button(q, True)
+    if (x2, y2) != (x1, y1):
+        mouse_move(q, x2 - x1, y2 - y1)
+        time.sleep(0.3)
+    mouse_button(q, False)
+
+
 def run(name, spec, args):
     out = Path(args.out) / name
     shutil.rmtree(out, ignore_errors=True)
@@ -111,12 +139,13 @@ def run(name, spec, args):
         serial = out / "serial.log"
         sock = work / "qmp.sock"
         cmd = [args.qemu, "-machine", "pc", "-accel", args.accel, "-cpu", "max", "-m", args.memory, "-nodefaults",
-               "-vga", "std", "-kernel", str(K64S / "boot.elf"), "-initrd", f"{K64S / 'KERNEL64S.BIN'},{WIN64 / 'WIN64.IMG'}",
+               "-vga", "std", "-display", "none", "-kernel", str(K64S / "boot.elf"), "-initrd", f"{K64S / 'KERNEL64S.BIN'},{WIN64 / 'WIN64.IMG'}",
                "-append", "shz.noapps shz.autorun=D:\\K64RUN.TXT",
                "-drive", f"file={disk},if=none,id=d0,format=raw", "-device", "ich9-ahci,id=ahci",
                "-device", "ide-hd,drive=d0,bus=ahci.0", "-serial", f"file:{serial}",
                "-qmp", f"unix:{sock},server=on,wait=off", "-no-reboot", *spec.get("qemu", [])]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        qlog = out / "qemu.log"
+        proc = subprocess.Popen(cmd, stdout=qlog.open("wb"), stderr=subprocess.STDOUT)
         result = {"scenario": name, "steps_done": 0, "steps": len(spec["steps"]), "passed": False, "shots": []}
         try:
             q = qemu.QMP(sock, timeout=20)
@@ -137,6 +166,9 @@ def run(name, spec, args):
                         time.sleep(0.2)
                 elif kind == "key":
                     q.call("send-key", {"keys": qcodes(value), "hold-time": 80})
+                    time.sleep(args.key_gap)
+                elif kind in ("click", "drag"):
+                    mouse_drag(q, value[0], value[1], *(value[2:] or value[:2]))
                     time.sleep(args.key_gap)
                 elif kind == "sleep":
                     time.sleep(value)
@@ -165,6 +197,25 @@ def run(name, spec, args):
         return result["passed"]
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+SCENARIOS["sapphire_mouse"] = dict(SCENARIOS["sapphire"], steps=[
+    ("wait", r"SAPPHIRE READY"), ("sleep", 3), ("key", "ctrl+e"), ("sleep", 3), ("shot", "panel"),
+    ("drag", (200, 250, 420, 500)), ("wait", r"SAPPHIRE EDIT op=draw"), ("sleep", 2), ("shot", "draw"),
+    ("click", (680, 524)), ("wait", r"SAPPHIRE EDIT op=resize w=160 h=100"),
+    ("key", "ctrl+z"), ("wait", r"SAPPHIRE UNDO w=640 h=400"), ("sleep", 2),
+    ("click", (848, 142)), ("sleep", 1), ("drag", (180, 260, 480, 520)),
+    ("sleep", 2), ("key", "ret"),
+    ("wait", r"SAPPHIRE EDIT op=crop"), ("sleep", 3), ("shot", "crop"), ("key", "ctrl+z"), ("wait", r"UNDO w=640 h=400"),
+    ("key", "g"), ("wait", r"SAPPHIRE EDIT op=gray"), ("key", "i"), ("wait", r"SAPPHIRE EDIT op=invert"),
+    ("key", "v"), ("wait", r"SAPPHIRE EDIT op=flipv"), ("sleep", 2),
+    ("click", (708, 142)), ("sleep", 1), ("drag", (150, 250, 300, 330)), ("wait", r"EDIT op=draw tool=1"),
+    ("click", (742, 142)), ("sleep", 1), ("drag", (120, 360, 260, 450)), ("wait", r"EDIT op=draw tool=2"),
+    ("click", (778, 142)), ("sleep", 1), ("drag", (380, 260, 520, 360)), ("wait", r"EDIT op=draw tool=3"),
+    ("click", (813, 142)), ("sleep", 1), ("click", (80, 230)), ("wait", r"EDIT op=fill pixels=\d{4,}"), ("sleep", 2),
+    ("drag", (766, 396, 800, 396)), ("sleep", 4), ("key", "ctrl+s"), ("wait", r"SAPPHIRE SAVED .*verified=1"),
+    ("sleep", 2), ("shot", "tools"),
+])
 
 
 def main():

@@ -33,6 +33,45 @@ static inline void sop_flip(uint32_t *px, int w, int h, int vertical)
         }
 }
 
+/* Paint the area connected (4 ways) to (x, y) whose channels are all within tol of the pixel there. seen (w*h bytes,
+ * zeroed) and stack (w*h entries) come from the caller; a pixel is pushed at most once. Returns the pixels painted. */
+static inline int sop_near(uint32_t a, uint32_t b, int tol)
+{
+    int k;
+    for (k = 0; k < 24; k += 8) {
+        int d = (int)((a >> k) & 255) - (int)((b >> k) & 255);
+        if (d > tol || d < -tol) return 0;
+    }
+    return 1;
+}
+
+static inline size_t sop_flood(uint32_t *px, int w, int h, int x, int y, uint32_t color, int tol,
+                               uint8_t *seen, uint32_t *stack)
+{
+    size_t top = 0, painted = 0;
+    uint32_t from;
+    if (x < 0 || y < 0 || x >= w || y >= h) return 0;
+    from = px[(size_t)y * w + x];
+    seen[(size_t)y * w + x] = 1;
+    stack[top++] = (uint32_t)((size_t)y * w + x);
+    while (top) {
+        uint32_t at = stack[--top];
+        int cx = (int)(at % (uint32_t)w), cy = (int)(at / (uint32_t)w), d;
+        px[at] = color;
+        ++painted;
+        for (d = 0; d < 4; ++d) {
+            int nx = cx + (d == 0) - (d == 1), ny = cy + (d == 2) - (d == 3);
+            size_t n;
+            if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+            n = (size_t)ny * w + nx;
+            if (seen[n] || !sop_near(px[n], from, tol)) continue;
+            seen[n] = 1;
+            stack[top++] = (uint32_t)n;
+        }
+    }
+    return painted;
+}
+
 /* The rectangle must lie inside the source. */
 static inline void sop_crop(const uint32_t *src, int w, int x, int y, int cw, int ch, uint32_t *dst)
 {

@@ -46,6 +46,21 @@ static void test_ops(void)
         sop_sharpen(big, out, 6, 4);
         for (i = 0; i < 24; ++i) assert(out[i] == 0x336699);
     }
+    {
+        /* a 7x5 ring of black on white: the fill stays inside, and filling with the same colour ends */
+        uint32_t *p = malloc(35 * 4), *st = malloc(35 * 4);
+        uint8_t *seen = calloc(35, 1);
+        int x, y;
+        for (y = 0; y < 5; ++y)
+            for (x = 0; x < 7; ++x) p[y * 7 + x] = (y == 0 || y == 4 || x == 0 || x == 6) ? 0 : 0xffffff;
+        assert(sop_flood(p, 7, 5, 3, 2, 0xff0000, 8, seen, st) == 15);
+        assert(p[0] == 0 && p[8] == 0xff0000 && p[2 * 7 + 5] == 0xff0000);
+        memset(seen, 0, 35);
+        assert(sop_flood(p, 7, 5, 0, 0, 0, 8, seen, st) == 20);
+        memset(seen, 0, 35);
+        assert(sop_flood(p, 7, 5, 7, 0, 1, 8, seen, st) == 0);
+        free(p); free(st); free(seen);
+    }
     for (w = 1; w < 12; ++w)                          /* every size pair, exact buffers so ASan sees an overrun */
         for (h = 1; h < 12; ++h) {
             uint32_t *a = malloc((size_t)w * h * 4), *b, *tmp;
