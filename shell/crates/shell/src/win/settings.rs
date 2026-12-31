@@ -22,6 +22,8 @@ pub struct Settings {
     pub animations: bool,
     pub clock_24h: bool,
     pub clock_date: bool,
+    /// Minutes without input before the screen locks; 0 never.
+    pub lock_after: u32,
 }
 
 impl Default for Settings {
@@ -38,6 +40,7 @@ impl Default for Settings {
             animations: true,
             clock_24h: true,
             clock_date: true,
+            lock_after: 10,
         }
     }
 }
@@ -66,6 +69,7 @@ fn parse(text: &str) -> Settings {
             "dock_autohide" => s.autohide = value == "true",
             "icon_size" => s.icon_size = value.parse().unwrap_or(s.icon_size).clamp(24.0, 128.0),
             "magnified_size" => s.magnified_size = value.parse().unwrap_or(s.magnified_size).clamp(24.0, 160.0),
+            "lock_after" => s.lock_after = value.parse().unwrap_or(s.lock_after),
             "wallpaper" if wallpaper_value(value) => s.wallpaper = value.into(),
             "transparency" => s.transparency = value != "false",
             "animations" => s.animations = value != "false",

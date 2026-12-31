@@ -21,7 +21,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey, VK_A,
-    VK_BACK, VK_CONTROL, VK_D, VK_DELETE, VK_DOWN, VK_E, VK_END, VK_ESCAPE, VK_HOME, VK_I, VK_LEFT, VK_LWIN, VK_MENU, VK_N,
+    VK_BACK, VK_CONTROL, VK_D, VK_DELETE, VK_DOWN, VK_E, VK_END, VK_ESCAPE, VK_HOME, VK_I, VK_L, VK_LEFT, VK_LWIN, VK_MENU, VK_N,
     VK_NEXT, VK_PRIOR, VK_R, VK_RETURN, VK_RIGHT, VK_RWIN, VK_S, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -59,6 +59,7 @@ const HK_SHOT: i32 = 17;
 const HK_OVERVIEW2: i32 = 18;
 const HK_RUN: i32 = 19;
 const HK_SNIP: i32 = 20;
+const HK_LOCK: i32 = 22;
 
 /// The snipping tool: PrtSc captures the whole screen, Win+Shift+S a dragged rectangle.
 const SNIP: &str = "C:\\SHZ\\SYS64\\SNIP.EXE";
@@ -98,6 +99,7 @@ const T_AUTOHIDE: u32 = 23;
 const T_OPEN: u32 = 24;
 const T_QUIT_DOCK: u32 = 25;
 const T_OVERVIEW: u32 = 26;
+const T_LOCK: u32 = 27;
 /// Window rows of a menu: T_WINDOW + index into `menu_windows`.
 const T_WINDOW: u32 = 1000;
 
@@ -183,6 +185,8 @@ pub struct Shell {
     /// Windows the "show desktop" action minimized.
     hidden_all: Vec<HWND>,
     win_pending: bool,
+    /// The idle time has passed and the lock was asked for.
+    idle_locked: bool,
     corner_armed: bool,
     last_frame: Option<Instant>,
     settings_msg: u32,
@@ -291,6 +295,7 @@ impl Shell {
             front: None,
             hidden_all: Vec::new(),
             win_pending: false,
+            idle_locked: false,
             corner_armed: true,
             last_frame: None,
             settings_msg: 0,
@@ -346,7 +351,7 @@ impl Shell {
 
     fn register_keys(&mut self) {
         let win = MOD_WIN | MOD_NOREPEAT;
-        let keys: [(i32, HOT_KEY_MODIFIERS, u16); 20] = [
+        let keys: [(i32, HOT_KEY_MODIFIERS, u16); 21] = [
             (HK_WIN, win, VK_LWIN.0),
             (HK_SEARCH, win, VK_SPACE.0),
             (HK_APPS, MOD_CONTROL | MOD_NOREPEAT, VK_ESCAPE.0),
@@ -366,6 +371,7 @@ impl Shell {
             (HK_SHOT, MOD_NOREPEAT, VK_SNAPSHOT.0),
             (HK_SNIP, win | MOD_SHIFT, VK_S.0),
             (HK_RUN, win, VK_R.0),
+            (HK_LOCK, win, VK_L.0),
             (HK_OVERVIEW2, MOD_CONTROL | MOD_NOREPEAT, VK_UP.0),
         ];
         let mut on = 0;
@@ -680,6 +686,7 @@ impl Shell {
                 MenuEntry::sep(),
                 MenuEntry::item(s.force_quit, T_TASKMGR).icon(Symbol::XCircle).shortcut("Ctrl+Shift+Esc"),
                 MenuEntry::sep(),
+                MenuEntry::item(s.lock, T_LOCK).shortcut("Win+L"),
                 MenuEntry::item(s.restart, T_RESTART).icon(Symbol::Restart),
                 MenuEntry::item(s.shut_down, T_SHUTDOWN).icon(Symbol::Power),
             ],
@@ -755,6 +762,7 @@ impl Shell {
             T_SETTINGS => self.launch_id("settings"),
             T_APPS => self.toggle_apps(),
             T_TASKMGR => self.launch_id("taskmgr"),
+            T_LOCK => self.lock(),
             T_RESTART => {
                 let e = vec![MenuEntry::item(s.restart_now, T_RESTART_NOW), MenuEntry::item(s.cancel, T_CANCEL)];
                 self.open_menu(e, Owner::Confirm, bar_at, false);
@@ -1038,6 +1046,23 @@ impl Shell {
         }
     }
 
+    fn lock(&mut self) {
+        self.dismiss();
+        if !sys::lock_screen() {
+            self.notify("화면 잠금", "화면을 잠글 수 없습니다", "로그인한 계정에서만 잠글 수 있습니다");
+        }
+    }
+
+    /// Locks once after `lock_after` minutes without input (settings.txt; 0 turns it off).
+    fn lock_when_idle(&mut self) {
+        let limit = self.settings.lock_after.saturating_mul(60_000);
+        let idle = limit != 0 && sys::idle_ms().is_some_and(|ms| ms >= limit);
+        if idle && !self.idle_locked {
+            sys::lock_screen();
+        }
+        self.idle_locked = idle;
+    }
+
     fn snip(&mut self, args: &str) {
         self.dismiss();
         if !sys::spawn(SNIP, args) {
@@ -1181,6 +1206,7 @@ impl Shell {
             HK_SHOT => self.snip("/full"),
             HK_SNIP => self.snip(""),
             HK_RUN => self.toggle_search(),
+            HK_LOCK => self.lock(),
             _ => {}
         }
     }
@@ -1193,6 +1219,7 @@ impl Shell {
                     self.settings.dark = self.settings.dark_now();
                     self.apply_look();
                 }
+                self.lock_when_idle();
                 self.refresh(false);
                 if self.center.is_some() {
                     self.center_s.dirty = true;

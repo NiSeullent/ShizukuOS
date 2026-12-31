@@ -224,8 +224,8 @@ def build_modules(gfx=None):
             has_main = any(re.search(r"\bDllMain\s*\(", s.read_text()) for s in src)
             base = DLL_BASE + DLL_STRIDE * len(order)
             dll = OUT / f"{name}.dll"
-            third = (__import__("runpy").run_path(str(W64 / "tools" / "mbedtls.py"))["build"](OUT, CC)
-                     if cfg.get("thirdparty") == "mbedtls" else {})     # pinned TLS engine (secur32)
+            third = (__import__("runpy").run_path(str(W64 / "tools" / f"{cfg['thirdparty']}.py"))["build"](OUT, CC)
+                     if cfg.get("thirdparty") else {})     # pinned inputs: TLS engine (secur32), synthesizer (shzsynth)
             cmd = [CC, *COMMON, "-DBUILDING_" + name.upper(), "-shared", "-nostdlib", f"-Wl,--entry,{'DllMain' if has_main else '0'}",
                    f"-Wl,--image-base,{base:#x}", "-Wl,--dynamicbase", "-Wl,--subsystem,console", "-Wl,--kill-at",
                    "-I", W64 / "include", "-I", d, *third.get("cflags", []), *includes, *src, *extra, *static,
@@ -318,7 +318,7 @@ def build_setup(module_libs=(), crt_obj=None):
 
 # windowed programs: no console is created for them
 GUI_APPS = {"editor", "games", "music", "calc", "paint", "taskmgr", "clock", "archive", "sysinfo", "charmap", "snake", "reversi",
-            "sudoku", "mediacenter", "player", "snip", "shzaudio"}
+            "sudoku", "mediacenter", "popion", "player", "snip", "shzaudio", "lock"}
 
 
 def build_sys_apps(module_libs=(), crt_obj=None):
