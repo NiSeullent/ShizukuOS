@@ -235,8 +235,8 @@ fn association(ext: &str) -> Option<(&'static str, &'static str)> {
     Some(match ext {
         "txt" | "md" | "log" | "ini" => ("EDITOR.EXE", ""),
         "png" | "bmp" | "ppm" | "jpg" | "jpeg" | "gif" | "webp" | "svg" => ("SAPPHIRE.EXE", ""),
-        "zip" => ("ARCHIVE.EXE", ""),
-        "mp3" | "wav" | "flac" | "ogg" | "opus" | "m4a" | "aac" | "wma" => ("MUSIC.EXE", ""),
+        "zip" | "iso" => ("ARCHIVE.EXE", ""),
+        "mp3" | "wav" | "flac" | "ogg" | "opus" | "m4a" | "aac" | "wma" | "m3u" | "m3u8" => ("MUSIC.EXE", ""),
         "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" | "mpg" | "mpeg" | "m4v" | "ts" => ("PLAYER.EXE", ""),
         "html" | "htm" => ("TERRASPHERE.EXE", ""),
         _ => return None,
