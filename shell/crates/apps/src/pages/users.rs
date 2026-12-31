@@ -9,12 +9,12 @@ impl PageSource for Users {
         PageInfo {
             id: "users",
             title: "사용자",
-            summary: "로그인한 계정을 보고 화면 잠금을 정합니다.",
+            summary: "계정과 암호, 화면 잠금을 관리합니다.",
             section: Section::Account,
             order: 1,
             color: 0xFF9500,
             icon: Icon::Users,
-            keywords: "계정 관리자 화면 잠금 자동 account user admin lock",
+            keywords: "계정 관리자 추가 삭제 암호 비밀번호 화면 잠금 자동 account user admin password lock",
         }
     }
 
@@ -35,6 +35,23 @@ impl PageSource for Users {
             ]),
             None => Group::new(vec![Row::info("사용자", "계정 정보를 읽을 수 없습니다")]),
         };
-        vec![account, lock]
+        let manage = Group::new(vec![
+            Row::button("users.password", "암호", "암호 바꾸기"),
+            Row::button("users.accounts", "사용자 계정", "계정 관리")
+                .note("계정을 추가하거나 지웁니다. 관리자 암호가 필요합니다."),
+        ]);
+        vec![account, manage, lock]
+    }
+
+    fn action(&mut self, id: &str, _: &str, _: &mut Values) -> Result<Option<String>, String> {
+        let argument = match id {
+            "users.password" => "--password",
+            "users.accounts" => "--accounts",
+            _ => return Err("알 수 없는 동작입니다.".to_string()),
+        };
+        if !machine::run(r"C:\SHZ\SYS64\LOCK.EXE", argument) {
+            return Err("계정 창을 열 수 없습니다.".to_string());
+        }
+        Ok(None)
     }
 }

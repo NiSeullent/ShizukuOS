@@ -99,6 +99,11 @@ pub fn set_volume(percent: u32, muted: bool) -> bool {
     sound(SND_OUTPUT_SET, Some(&input)).is_some()
 }
 
+/// Starts another program of the image.
+pub fn run(program: &str, arguments: &str) -> bool {
+    super::shell::run(program, arguments)
+}
+
 /// `shz_auth_reply` of abi/shz_auth.h.
 #[repr(C)]
 #[derive(Default)]
