@@ -31,6 +31,7 @@ void __attribute__((weak)) midi_process_teardown(process_t *p) { (void)p; }     
 void __attribute__((weak)) camera_process_teardown(process_t *p) { (void)p; }       /* stops its camera (camera.c) */
 void __attribute__((weak)) pad_process_teardown(process_t *p) { (void)p; }          /* stops its rumble (pad.c) */
 void __attribute__((weak)) setup_native_process_teardown(process_t *p) { (void)p; } /* no native service when not linked */
+void __attribute__((weak)) shz_box_process_teardown(process_t *p) { (void)p; }   /* ends and wipes a sandbox box (box.c) */
 static uint64_t next_cid = 4;       /* process and thread ids share one namespace (NT's client-id table): unique ids */
 static uint64_t alloc_client_id(void)
 {
@@ -302,6 +303,7 @@ void process_teardown(process_t *p)
     pad_process_teardown(p);
     setup_native_process_teardown(p);
     handles_close_all(p);
+    shz_box_process_teardown(p);                /* after the handles: a box's files can then be wiped */
     if (p->token) {                             /* the primary token (sysk32_sec.c) */
         kobject_t *tok = p->token;
         p->token = 0;

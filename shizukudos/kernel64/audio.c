@@ -421,6 +421,7 @@ int32_t sys_ext_audio(process_t *cur, struct regs *r, uint32_t num, uint64_t a1,
     if (a1 > 0xff || a3 > 0xffffffffull) return STATUS_INVALID_PARAMETER;
     out_len = (uint32_t)stack_arg(cur, r, 5);
     uret = (uint64_t)stack_arg(cur, r, 6);
+    if (a1 >= SHZ_SND_OP_MIDI_INFO && cur->box) return STATUS_ACCESS_DENIED;      /* a box gets no MIDI devices */
     if (a1 >= SHZ_SND_OP_MIDI_INFO)     /* its own lock: reads wait for input */
         return k64_midi_call(cur, (uint32_t)a1, a2, (uint32_t)a3, a4, out_len, uret);
     mutex_lock(&audio_lock);

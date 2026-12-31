@@ -1257,6 +1257,7 @@ static int32_t op_query(process_t *p, uint64_t cls, uint64_t buf, uint64_t len, 
 {
     int32_t st = 0;
     uint32_t ret = 0;
+    if (p->box && cls > 1) return STATUS_ACCESS_DENIED;       /* a box sees its adapter, not the host's connections */
     net_lock();
     switch (cls) {
     case 0: {

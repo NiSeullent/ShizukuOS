@@ -177,8 +177,8 @@ DLL_STRIDE = 0x01000000
 def discover_modules():
     """Extra system DLLs: every win64/dlls/<name>/ containing *.c builds <name>.dll (+ lib<name>.a) and is packed as
     \\SHZ\\SYS64\\<name>.dll. Exported functions are the DLLAPI-marked definitions. Optional module.json:
-    {"libs": ["advapi32"], "forwarders": ["Name = other.Name"], "description": "..."} lists other modules this one imports
-    from; "description" is the FileDescription of its version resource (default: "<name>.dll")."""
+    {"libs": ["advapi32"], "forwarders": ["Name = other.Name"], "description": "...", "suffix": ".drv"} lists other
+    modules this one imports from; "description" is the FileDescription of its version resource (default: "<name>.dll")."""
     root = W64 / "dlls"
     found = []
     for d in sorted(root.glob("*")) if root.is_dir() else []:
@@ -220,17 +220,18 @@ def build_modules(gfx=None):
                 static.append(gfx.crtshim())
             if extra or static:
                 includes += ["-D_UCRT", "-D__USE_MINGW_ANSI_STDIO=0"]
-            write_def(OUT / f"{name}.def", f"{name}.dll", names, cfg.get("forwarders", []), cfg.get("ordinals"))
+            image = name + cfg.get("suffix", ".dll")     # "suffix": ".drv" for winspool.drv
+            write_def(OUT / f"{name}.def", image, names, cfg.get("forwarders", []), cfg.get("ordinals"))
             has_main = any(re.search(r"\bDllMain\s*\(", s.read_text()) for s in src)
             base = DLL_BASE + DLL_STRIDE * len(order)
-            dll = OUT / f"{name}.dll"
+            dll = OUT / image
             third = (__import__("runpy").run_path(str(W64 / "tools" / f"{cfg['thirdparty']}.py"))["build"](OUT, CC)
                      if cfg.get("thirdparty") else {})     # pinned inputs: TLS engine (secur32), synthesizer (shzsynth)
             cmd = [CC, *COMMON, "-DBUILDING_" + name.upper(), "-shared", "-nostdlib", f"-Wl,--entry,{'DllMain' if has_main else '0'}",
                    f"-Wl,--image-base,{base:#x}", "-Wl,--dynamicbase", "-Wl,--subsystem,console", "-Wl,--kill-at",
                    "-I", W64 / "include", "-I", d, *third.get("cflags", []), *includes, *src, *extra, *static,
                    *third.get("libs", []), OUT / f"{name}.def",
-                   version_obj(f"{name}.dll", cfg.get("description", f"{name}.dll")), "-L", OUT,
+                   version_obj(image, cfg.get("description", image)), "-L", OUT,
                    *[f"-l{l}" for l in ["kernel32", "ntdll", *cfg.get("libs", [])]], "-lgcc", "-o", dll]
             run(cmd)
             run([DLLTOOL, "-d", OUT / f"{name}.def", "-l", OUT / f"lib{name}.a", "--kill-at"])
@@ -318,7 +319,7 @@ def build_setup(module_libs=(), crt_obj=None):
 
 # windowed programs: no console is created for them
 GUI_APPS = {"editor", "games", "music", "calc", "paint", "taskmgr", "clock", "archive", "sysinfo", "charmap", "snake", "reversi",
-            "sudoku", "mediacenter", "popion", "player", "snip", "shzaudio", "shzsndmgr", "lock", "camera"}
+            "sudoku", "mediacenter", "popion", "player", "snip", "shzaudio", "shzsndmgr", "lock", "camera", "sandbox"}
 
 
 def build_sys_apps(module_libs=(), crt_obj=None):
@@ -660,7 +661,8 @@ def main():
     overrides = {name for name in modules if f"\\SHZ\\SYS64\\{name}.dll".upper() in wine_paths}
     gfx_files, gfx_info = gfx.link_dlls()           # needs the ucrtbase and vcruntime140 import libraries
     media_files, media_info = load_media().build(OUT)    # shzmedia.dll (FFmpeg, dav1d); needs the module import libraries
-    runtime_libs = sorted(set(modules) | set(wine_info) | set(gfx_info) | {"shzmedia"})
+    # msvcrt is not on the programs' link path: its exports overlap ucrtbase's, and a program must use one runtime.
+    runtime_libs = sorted((set(modules) | set(wine_info) | set(gfx_info) | {"shzmedia"}) - {"msvcrt"})
     crt_obj, crt_cmd = build_crt()
     apps = build_apps(runtime_libs, crt_obj)
     setup_exe, _ = build_setup(runtime_libs, crt_obj)
@@ -672,7 +674,7 @@ def main():
     files = [("\\SHZ\\SYS64\\ntdll.dll", ntdll.read_bytes()), ("\\SHZ\\SYS64\\kernel32.dll", k32.read_bytes())]
     for name, m in sorted(modules.items()):
         if name not in overrides:
-            files.append((f"\\SHZ\\SYS64\\{name}.dll", m["dll"].read_bytes()))
+            files.append((f"\\SHZ\\SYS64\\{m['dll'].name}", m["dll"].read_bytes()))
     files += wine_files
     files += [entry for m in modules.values() for entry in m["image_files"]]     # TLS root bundle and notices
     files += gfx_files

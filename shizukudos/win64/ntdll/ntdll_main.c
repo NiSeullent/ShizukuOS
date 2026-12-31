@@ -714,24 +714,79 @@ static void run_tls_callbacks(void *base, int reason, void *reserved)
     }
 }
 
-/* Runs DLL_PROCESS_ATTACH (TLS callbacks first, then DllMain) for every module the loader marked. */
+static unsigned g_attach_depth;               /* initialisation loops on the stack; under the loader lock */
+
+static void attach_one(SHZ_LDR_ENTRY *e, void *reserved)
+{
+    e->Flags &= ~(SHZ_LDR_NEEDS_INIT | SHZ_LDR_AWAITING_TURN);
+    e->Flags |= SHZ_LDR_CALLBACK_ACTIVE;
+    run_tls_callbacks(e->DllBase, DLL_PROCESS_ATTACH, reserved);
+    e->Flags &= ~SHZ_LDR_CALLBACK_ACTIVE;
+    if (!call_dll_main(e, DLL_PROCESS_ATTACH, reserved)) {
+        ShzDebugLine("ntdll: DllMain(DLL_PROCESS_ATTACH) failed\n");
+        NtTerminateProcess(CURRENT_PROCESS, (NTSTATUS)0xC0000142);       /* STATUS_DLL_INIT_FAILED */
+    }
+}
+
+/* The loaded module whose base name is the NUL-terminated ASCII `name`, or 0. */
+static SHZ_LDR_ENTRY *entry_named(const char *name)
+{
+    LIST_ENTRY *head = &PEB_LDR(shz_peb())->InLoadOrderModuleList, *l;
+    for (l = head->Flink; l != head; l = l->Flink) {
+        SHZ_LDR_ENTRY *e = CONTAINING_RECORD(l, SHZ_LDR_ENTRY, InLoadOrderLinks);
+        unsigned i, n = e->BaseDllName.Length / 2u;
+        for (i = 0; i < n && name[i] && (e->BaseDllName.Buffer[i] | 0x20) == ((unsigned char)name[i] | 0x20); ++i) {}
+        if (i == n && !name[i]) return e;
+    }
+    return 0;
+}
+
+/* Initialises a module after the not yet initialised modules it imports. The flag is cleared before the imports are
+ * walked, so circular imports end. */
+static void attach_with_imports(SHZ_LDR_ENTRY *e, void *reserved, unsigned depth)
+{
+    const uint8_t *base = e->DllBase;
+    const IMAGE_NT_HEADERS64 *nt = (const IMAGE_NT_HEADERS64 *)(base + ((const IMAGE_DOS_HEADER *)base)->e_lfanew);
+    const IMAGE_DATA_DIRECTORY *dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    const IMAGE_IMPORT_DESCRIPTOR *d;
+    if (!(e->Flags & SHZ_LDR_NEEDS_INIT)) return;
+    e->Flags &= ~SHZ_LDR_NEEDS_INIT;
+    for (d = dir->VirtualAddress ? (const IMAGE_IMPORT_DESCRIPTOR *)(base + dir->VirtualAddress) : 0;
+         d && d->Name && depth < 32; ++d) {
+        const char *name = (const char *)(base + d->Name);
+        static const char crt[] = "api-ms-win-crt-";
+        SHZ_LDR_ENTRY *dep;
+        unsigned k;
+        for (k = 0; crt[k] && (name[k] | 0x20) == (crt[k] | 0x20); ++k) {}
+        dep = entry_named(crt[k] ? name : "ucrtbase.dll");                  /* the CRT API sets' host */
+        if (dep) attach_with_imports(dep, reserved, depth + 1);
+    }
+    attach_one(e, reserved);
+}
+
+/* Runs DLL_PROCESS_ATTACH (TLS callbacks first, then DllMain) for every module the loader marked, or DETACH.
+ * A DllMain may call LoadLibrary, which comes back here: the nested run initialises what that load added (after its
+ * pending imports) and leaves the other static imports to the loop already running, as Windows does. Running them
+ * then would start them before the DLL whose DllMain is still executing has finished. */
 static void run_init_routines(int reason, void *reserved, int executable_tls)
 {
     SHZ_PEB_LDR_DATA *ldr = PEB_LDR(shz_peb());
     LIST_ENTRY *head = &ldr->InInitializationOrderModuleList, *l;
-    for (l = head->Flink; l != head; l = l->Flink) {
-        SHZ_LDR_ENTRY *e = CONTAINING_RECORD(l, SHZ_LDR_ENTRY, InInitializationOrderLinks);
-        if (reason == DLL_PROCESS_ATTACH) {
-            if (!(e->Flags & SHZ_LDR_NEEDS_INIT)) continue;
-            e->Flags &= ~SHZ_LDR_NEEDS_INIT;
-            e->Flags |= SHZ_LDR_CALLBACK_ACTIVE;
-            run_tls_callbacks(e->DllBase, reason, reserved);
-            e->Flags &= ~SHZ_LDR_CALLBACK_ACTIVE;
-            if (!call_dll_main(e, reason, reserved)) {
-                ShzDebugLine("ntdll: DllMain(DLL_PROCESS_ATTACH) failed\n");
-                NtTerminateProcess(CURRENT_PROCESS, (NTSTATUS)0xC0000142);       /* STATUS_DLL_INIT_FAILED */
+    if (reason == DLL_PROCESS_ATTACH) {
+        const int nested = g_attach_depth != 0;
+        if (!nested)
+            for (l = head->Flink; l != head; l = l->Flink) {
+                SHZ_LDR_ENTRY *e = CONTAINING_RECORD(l, SHZ_LDR_ENTRY, InInitializationOrderLinks);
+                if (e->Flags & SHZ_LDR_NEEDS_INIT) e->Flags |= SHZ_LDR_AWAITING_TURN;
             }
+        ++g_attach_depth;
+        for (l = head->Flink; l != head; l = l->Flink) {
+            SHZ_LDR_ENTRY *e = CONTAINING_RECORD(l, SHZ_LDR_ENTRY, InInitializationOrderLinks);
+            if (!(e->Flags & SHZ_LDR_NEEDS_INIT)) continue;
+            if (!nested) attach_one(e, reserved);
+            else if (!(e->Flags & SHZ_LDR_AWAITING_TURN)) attach_with_imports(e, reserved, 0);
         }
+        --g_attach_depth;
     }
     if (reason == DLL_PROCESS_ATTACH && executable_tls) {    /* executable TLS callbacks run once at startup */
         run_tls_callbacks(PEB_IMAGE_BASE(shz_peb()), reason, reserved);

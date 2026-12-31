@@ -60,7 +60,7 @@ point's pings.
 
 ## API for the Settings app
 
-`NtShzFirewall(op, buffer, length, returned)`, syscall `0x96`, exported by ntdll. Structures and constants are in
+`NtShzFirewall(op, buffer, length, returned)`, syscall `0x97`, exported by ntdll. Structures and constants are in
 `shizukudos/abi/shz_fw.h`; `shizukudos/win64/apps/netsh/advfirewall.c` is a complete user of it.
 
 | op | buffer | notes |

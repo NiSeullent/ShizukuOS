@@ -116,6 +116,10 @@ static uint32_t g_buttons;                                  /* MK_ button bits p
 static shz_rect_t g_clip;
 static int g_clip_on;
 static uint64_t g_last_input_ms;
+static uint64_t g_human_ms;                                 /* the last event from a device, not SendInput */
+static int g_injecting;                                     /* inside SendInput: raw records have no device handle */
+static process_t *g_injector;                               /* who called SendInput */
+static struct { uint32_t pid; uint64_t at; } g_chosen;      /* what the person last clicked or hot-keyed */
 static uint32_t g_info;
 
 /* ---------------------------------------------------------------- pointer image cache */
@@ -129,8 +133,28 @@ static uint64_t sh_cookie = 1;                              /* cookie of the cur
 static shz_rect_t sh_rect;
 
 static uint64_t now_ms(void) { return shz_time_ns() / 1000000ull; }    /* the GetTickCount clock */
-static void note_input(void) { g_last_input_ms = now_ms(); }
+static void note_input(void)
+{
+    g_last_input_ms = now_ms();
+    if (!g_injecting) g_human_ms = g_last_input_ms;
+}
 void gin_note_input(void) { note_input(); }                /* gfx_lock held (pad.c) */
+
+/* How long the person has not touched a device (Sandbox locks itself after a while). SendInput does not count. */
+uint64_t gin_idle_ms(void) { return now_ms() - g_human_ms; }
+
+static void chosen(uint32_t pid)
+{
+    if (g_injecting) return;
+    g_chosen.pid = pid;
+    g_chosen.at = now_ms();
+}
+
+/* gfx_auth.h: the person just clicked this program, or the program that started it, or pressed its hot key. */
+int gin_user_chose(uint32_t pid, uint64_t parent_pid)
+{
+    return g_chosen.at && now_ms() - g_chosen.at < 3000 && (g_chosen.pid == pid || g_chosen.pid == parent_pid);
+}
 
 /* ---------------------------------------------------------------- i8042 (polling during setup, IRQ afterwards) */
 #ifdef SHZ_STANDALONE
@@ -443,8 +467,15 @@ static int hotkey_fire(uint8_t vk, int repeat)
         if (!h->used || h->vk != vk || (h->mods & 0xf) != mods) continue;
         for (k = 0; k < GFX_MAX_QUEUES; ++k)
             if (g_queues[k].used && g_queues[k].thread_id == h->thread_id) q = &g_queues[k];
-        if(!q || !g_fg_q || !gfx_auth_queue(q->proc,g_fg_q) || !gfx_auth_queue(q->proc,q))continue;
+        if(!q || !g_fg_q || !gfx_auth_queue(q->proc,q))continue;
+        if(!gfx_auth_queue(q->proc,g_fg_q)) {
+            /* A box or the Sandbox window is in front: the system keys the person presses still reach the shell. */
+            if(g_injecting || q->proc->box || !gfx_auth_queue_visible(q->proc,g_fg_q) ||
+               /* Win combinations, Alt+Tab, Alt+Esc, Alt+F4 */
+               !((h->mods & MOD_WIN) || ((h->mods & MOD_ALT) && (vk==0x09 || vk==0x1B || vk==0x73))))continue;
+        }
         if (repeat && (h->mods & MOD_NOREPEAT)) return 1;
+        chosen((uint32_t)q->proc->pid);
         gq_post(q, h->hwnd, WM_HOTKEY, (uint64_t)h->id, (int64_t)(mods | ((uint32_t)vk << 16)));
         return 1;
     }
@@ -635,6 +666,8 @@ static void post_mouse(uint32_t msg, uint32_t xbutton, uint32_t extra)
     gwin_t *w = mouse_target(&captured);
     shz_msg_t m;
     if (!w || !w->q) return;
+    if (g_injecting && !gfx_auth_queue(g_injector, w->q)) return;
+    if (msg != WM_MOUSEMOVE && msg != WM_LBUTTONUP && msg != WM_RBUTTONUP) chosen(w->pid);
     memset(&m, 0, sizeof m);
     m.hwnd = w->handle;
     m.message = msg;
@@ -655,6 +688,7 @@ static void post_wheel(uint32_t msg, int delta, uint32_t extra)
     shz_msg_t m;
     if (!w && q) w = wm_lookup(q->active);
     if (!w || !w->q) return;
+    if (g_injecting && !gfx_auth_queue(g_injector, w->q)) return;
     memset(&m, 0, sizeof m);
     m.hwnd = w->handle;
     m.message = msg;
@@ -1057,10 +1091,16 @@ int32_t gfx_syscall_input(process_t *cur, uint64_t arg)
     if (!q) { st = STATUS_NO_MEMORY; goto out; }
     in.out0 = in.out1 = 0;
     switch(in.op) {
-    case SHZ_IN_GETASYNCKEYSTATE:case SHZ_IN_GETCURSORPOS:case SHZ_IN_SETCURSORPOS:
-    case SHZ_IN_SENDINPUT:case SHZ_IN_CLIPCURSOR:case SHZ_IN_GETCLIPCURSOR:
-    case SHZ_IN_CURSORINFO:
+    case SHZ_IN_SETCURSORPOS:case SHZ_IN_SENDINPUT:case SHZ_IN_CLIPCURSOR:
+        /* A boxed program never synthesises input or moves or confines the pointer: it could click outside its box. */
+        if(cur->box || !gfx_auth_desktop(cur,1)){st=STATUS_ACCESS_DENIED;goto out;}
+        break;
+    case SHZ_IN_GETASYNCKEYSTATE:
         if(!gfx_auth_desktop(cur,1)){st=STATUS_ACCESS_DENIED;goto out;}
+        break;
+    case SHZ_IN_GETCURSORPOS:case SHZ_IN_GETCLIPCURSOR:case SHZ_IN_CURSORINFO:
+        /* Where the pointer is stays readable to the shell while a box window is in front. */
+        if(!gfx_auth_desktop(cur,cur->box!=0)){st=STATUS_ACCESS_DENIED;goto out;}
         break;
     case SHZ_IN_INFO:                   /* device presence is desktop metadata: no foreground window needed */
         if(!gfx_auth_desktop(cur,0)){st=STATUS_ACCESS_DENIED;goto out;}
@@ -1089,7 +1129,9 @@ int32_t gfx_syscall_input(process_t *cur, uint64_t arg)
         int i;
         if (gfx_lock_hides((uint32_t)cur->pid)) { st = STATUS_ACCESS_DENIED; break; }
         if (in.a && copy_from_user(cur, recs, in.buf, (uint64_t)in.a * sizeof recs[0])) { st = STATUS_ACCESS_VIOLATION; break; }
+        g_injector = cur;
         for (i = 0; i < in.a; ++i) inject(&recs[i]);
+        g_injector = 0;
         in.out0 = (uint64_t)in.a;
         break;
     }

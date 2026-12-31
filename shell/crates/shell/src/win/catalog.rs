@@ -23,6 +23,8 @@ const fn p(id: &'static str, name: &'static str, exe: &'static str, args: &'stat
 /// The shell's own image, which also runs the file manager and Settings.
 pub const SELF_EXE: &str = "C:\\SHZ\\SYS64\\SHZSHELL.EXE";
 
+const SANDBOX_EXE: &str = "C:\\SHZ\\SYS64\\SANDBOX.EXE";
+
 pub const ALL: &[Program] = &[
     p("files", "파일", SELF_EXE, "--files", "files explorer finder 탐색기 폴더 문서", true),
     p("browser", "Terrasphere", "C:\\SHZ\\SYS64\\TERRASPHERE.EXE", "", "browser web internet 브라우저 인터넷 웹", true),
@@ -49,11 +51,18 @@ pub const ALL: &[Program] = &[
     p("record", "화면 녹화", "C:\\SHZ\\SYS64\\SNIP.EXE", "/record", "record video gif 녹화 화면 동영상", false),
     p("sudoku", "스도쿠", "C:\\SHZ\\SYS64\\SUDOKU.EXE", "", "sudoku puzzle 퍼즐 게임", false),
     p("terminal", "터미널", "C:\\SHZ\\SYS64\\CMD.EXE", "", "terminal cmd console 명령 콘솔", false),
+    p("sandbox", "샌드박스", SANDBOX_EXE, "", "sandbox secure folder private 보안 폴더 비밀", false),
     p("settings", "설정", SELF_EXE, "--settings", "settings control 환경설정 테마", true),
 ];
 
+/// The Sandbox app writes this file when the person hides it; typing sandbox.exe in search still starts it.
+fn sandbox_hidden() -> bool {
+    std::env::var("APPDATA").is_ok_and(|dir| sys::exists(&format!("{dir}\\macRust\\sandbox-hidden")))
+}
+
 pub fn installed() -> Vec<Program> {
-    ALL.iter().copied().filter(|p| sys::exists(p.exe)).collect()
+    let hidden = sandbox_hidden();
+    ALL.iter().copied().filter(|p| sys::exists(p.exe) && !(hidden && p.exe == SANDBOX_EXE)).collect()
 }
 
 /// The catalogue entry a window's program belongs to.

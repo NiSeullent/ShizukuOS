@@ -2,7 +2,7 @@
  * Host firewall ABI between Kernel64 (kernel64/net_fw.c) and user space (netsh advfirewall, a Settings page).
  * Behaviour and defaults: docs/FIREWALL.md.
  *
- *   NtShzFirewall(op, void *buffer, ULONG length, PULONG returned)   (syscall 0x96; `returned` may be NULL)
+ *   NtShzFirewall(op, void *buffer, ULONG length, PULONG returned)   (syscall 0x97; `returned` may be NULL)
  *
  * The query operations are open to every unsandboxed program. SET_STATE, ADD_RULE and DELETE_RULE need an elevated
  * administrator or system token (any program on a development boot without accounts): STATUS_ACCESS_DENIED otherwise.
@@ -12,7 +12,7 @@
 #include <stdint.h>
 
 #define SHZ_FW_ABI_VERSION 1u
-#define SHZ_FW_SYSCALL 0x96u
+#define SHZ_FW_SYSCALL 0x97u
 #define SHZ_FW_MAX_RULES 64u
 #define SHZ_FW_NAME_MAX 64u             /* UTF-8 bytes including the NUL */
 #define SHZ_FW_PROGRAM_MAX 260u
