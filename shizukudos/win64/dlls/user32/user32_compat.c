@@ -8,6 +8,8 @@
  * before calling it. The "A" send functions convert the other way. Caret positions that edit controls report in characters
  * (EM_GETSEL and friends) are not converted to byte offsets. */
 #include "user32_int.h"
+#include <dde.h>
+#include <ddeml.h>
 
 /* ---------------------------------------------------------------- the set of ANSI window procedures */
 #define ANSI_PROCS 1024
@@ -423,12 +425,12 @@ DLLAPI HMENU WINAPI LoadMenuA(HINSTANCE inst, LPCSTR name) { WCHAR *c; const HME
 DLLAPI HBITMAP WINAPI LoadBitmapA(HINSTANCE inst, LPCSTR name) { WCHAR *c; const HBITMAP r = LoadBitmapW(inst, prop_name(name, &c)); unmem(c); return r; }
 DLLAPI HACCEL WINAPI LoadAcceleratorsA(HINSTANCE inst, LPCSTR name) { WCHAR *c; const HACCEL r = LoadAcceleratorsW(inst, prop_name(name, &c)); unmem(c); return r; }
 
-DLLAPI INT_PTR WINAPI CreateDialogParamA(HINSTANCE inst, LPCSTR name, HWND owner, DLGPROC proc, LPARAM init)
+DLLAPI HWND WINAPI CreateDialogParamA(HINSTANCE inst, LPCSTR name, HWND owner, DLGPROC proc, LPARAM init)
 {
     WCHAR *c;
     const HWND r = CreateDialogParamW(inst, prop_name(name, &c), owner, proc, init);
     unmem(c);
-    return (INT_PTR)r;
+    return r;
 }
 DLLAPI HWND WINAPI CreateDialogIndirectParamA(HINSTANCE inst, LPCDLGTEMPLATEA tpl, HWND owner, DLGPROC proc, LPARAM init)
 {

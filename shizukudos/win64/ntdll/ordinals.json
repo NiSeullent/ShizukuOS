@@ -525,6 +525,14 @@
     "NtShzPortReceive": 522,
     "ZwShzPortReceive": 523,
     "NtShzPortReply": 524,
-    "ZwShzPortReply": 525
+    "ZwShzPortReply": 525,
+    "RtlInitializeBitMap": 526,
+    "RtlSetBits": 527,
+    "RtlClearBits": 528,
+    "RtlAreBitsSet": 529,
+    "RtlAreBitsClear": 530,
+    "RtlTimeToSecondsSince1970": 531,
+    "RtlSecondsSince1970ToTime": 532,
+    "RtlCreateUnicodeStringFromAsciiz": 533
   }
 }

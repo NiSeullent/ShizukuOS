@@ -41,10 +41,18 @@ typedef struct bitmap {
     HANDLE section;                                        /* caller-owned section handle for DIBSECTION metadata */
     DWORD section_offset;
     DWORD masks[3];
+    int mono;                                               /* 1 bpp device-dependent bitmap (text/background colour rules) */
+    uint8_t *app; int app_bpp; size_t app_stride;           /* DIB sections that are not 32 bpp (gdi_dib.c) */
+    RGBQUAD *pal; int npal;                                 /* colour table of a DIB section of 8 bpp or less */
+    int app_big;
 } bitmap_t;
 
 typedef struct { LOGPEN lp; int ext; DWORD ext_style; } pen_t;
-typedef struct { LOGBRUSH lb; HBITMAP pattern; } brush_t;
+typedef struct {
+    LOGBRUSH lb; HBITMAP pattern;
+    uint32_t *pix; int pw, ph, pmono;                       /* pattern brush: its own top-down copy of the bitmap */
+} brush_t;
+typedef struct { int n, cap; PALETTEENTRY *e; } pal_t;
 typedef struct {
     LOGFONTW lf;
     int scale;                                              /* legacy 8x16-era integer scale 1..4 (16 * scale), kept for gdi_font_scale */
@@ -78,6 +86,8 @@ typedef struct dc {
     struct emfrec *emf;                                     /* CreateEnhMetaFile: the recording this DC feeds */
     struct dc *saved;                                       /* SaveDC stack */
     int dirty_valid; RECT dirty;                            /* window DC: not yet presented */
+    HPALETTE palette;                                       /* SelectPalette (no palette device: colours are exact) */
+    DWORD layout;
 } dc_t;
 
 #define GDI_DIRTY_RECTS 8
@@ -97,6 +107,17 @@ extern CRITICAL_SECTION g_gdi_lock;
 #define GDI_ENTER() EnterCriticalSection(&g_gdi_lock)
 #define GDI_LEAVE() LeaveCriticalSection(&g_gdi_lock)
 #define RET(x) do { GDI_LEAVE(); return (x); } while (0)
+
+/* DIB sections of other depths (gdi_dib.c) */
+void gdi_dib_load(bitmap_t *b);
+void gdi_dib_store(bitmap_t *b, const RECT *r);
+uint32_t gdi_fmt_get(const uint8_t *row, int bpp, int x, const RGBQUAD *pal, int npal, const DWORD *masks);
+void gdi_fmt_put(uint8_t *row, int bpp, int x, uint32_t px, const RGBQUAD *pal, int npal, const DWORD *masks);
+int gdi_nearest_index(const RGBQUAD *pal, int npal, uint32_t px);
+
+/* bitmaps and palettes */
+void gdi_default_colors(int bpp, RGBQUAD *out);
+HPALETTE gdi_stock_palette(void);
 
 /* memory */
 void *gdi_alloc(size_t n);                                  /* zeroed */
@@ -165,7 +186,8 @@ typedef struct {
     const rlist_t *clip;
     RECT dirty; int has_dirty;
     /* current brush, resolved */
-    int bkind;                                              /* 0 none, 1 solid, 2 hatch */
+    int bkind;                                              /* 0 none, 1 solid, 2 hatch, 3 pattern */
+    const brush_t *bpat;
     uint32_t bpix, bbg; int bhatch, bopaque;
     /* current pen, resolved */
     int pnull, pwidth, pstyle; uint32_t ppix;
@@ -179,6 +201,8 @@ int gdi_font_scale(dc_t *dc);
 void gdi_dc_defaults(dc_t *dc);
 
 /* shared rasteriser entry points (gdi_draw.c) */
+int gdi_ellipse_row(int l, int t, int r, int b, int y, int *xl, int *xr);
+int gdi_roundrect_row(int l, int t, int r, int b, int ew, int eh, int y, int *xl, int *xr);
 typedef void (*gdi_span_fn)(gctx_t *g, int x0, int x1, int y, void *ctx);
 void gdi_poly_fill(gctx_t *g, const POINT *pts, const int *counts, int nfig, int winding, gdi_span_fn fn, void *ctx);
 void gdi_span_pen(gctx_t *g, int x0, int x1, int y, void *ctx);

@@ -1,4 +1,1 @@
-{
-  "libs": ["advapi32"],
-  "description": "IMM32 input-layout registry metadata (composition engine unavailable)"
-}
+{"libs": ["advapi32"], "description": "IMM32 input-layout metadata and input-context calls (no IMM input method)"}

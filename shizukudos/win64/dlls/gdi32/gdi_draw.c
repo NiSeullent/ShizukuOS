@@ -86,6 +86,7 @@ int gctx_begin(gctx_t *g, dc_t *dc)
         c = dc->brush == g_stock[DC_BRUSH] ? dc->dcbrush : br->lb.lbColor;
         g->bkind = br->lb.lbStyle == BS_NULL ? 0 : br->lb.lbStyle == BS_HATCHED ? 2 : 1;
         g->bhatch = (int)br->lb.lbHatch;
+        if (br->pix) { g->bkind = 3; g->bpat = br; }
     } else {
         c = 0xffffff;
         g->bkind = 1;
@@ -107,7 +108,10 @@ static void mark(gctx_t *g, int x0, int y0, int x1, int y1)
 
 void gctx_end(gctx_t *g)
 {
-    if (g->has_dirty) gdi_dc_touch(g->dc, &g->dirty);
+    if (g->has_dirty) {
+        if (g->bm->app) gdi_dib_store(g->bm, &g->dirty);
+        gdi_dc_touch(g->dc, &g->dirty);
+    }
 }
 
 void gctx_span_rop2(gctx_t *g, int x0, int x1, int y, uint32_t v, int rop2)
@@ -127,11 +131,33 @@ void gctx_span_rop2(gctx_t *g, int x0, int x1, int y, uint32_t v, int rop2)
 
 void gctx_pixel(gctx_t *g, int x, int y, uint32_t v, int rop2) { gctx_span_rop2(g, x, x + 1, y, v, rop2); }
 
+/* A monochrome pattern takes the DC's text colour for 0 bits and its background colour for 1 bits. */
+static uint32_t pattern_pixel(const gctx_t *g, int x, int y)
+{
+    const brush_t *p = g->bpat;
+    const int px = ((x - g->dc->brush_org.x) % p->pw + p->pw) % p->pw, py = ((y - g->dc->brush_org.y) % p->ph + p->ph) % p->ph;
+    const uint32_t v = p->pix[(size_t)py * (size_t)p->pw + (size_t)px];
+    if (!p->pmono) return v;
+    return colorref_to_pixel(v & 0xffffff ? g->dc->bk_color : g->dc->text);
+}
+
 /* One device scanline of the current brush over [x0,x1). */
 void gctx_span_brush(gctx_t *g, int x0, int x1, int y)
 {
     int i;
     if (g->bkind == 1) { gctx_span_rop2(g, x0, x1, y, g->bpix, R2_COPYPEN); return; }
+    if (g->bkind == 3) {
+        for (i = 0; i < g->clip->n; ++i) {
+            const RECT *c = &g->clip->r[i];
+            int a = x0 > c->left ? x0 : c->left, b = x1 < c->right ? x1 : c->right, x;
+            uint32_t *row;
+            if (y < c->top || y >= c->bottom || a >= b) continue;
+            row = bm_px(g->bm, a, y);
+            for (x = a; x < b; ++x) row[x - a] = pattern_pixel(g, x, y);
+            mark(g, a, y, b, y + 1);
+        }
+        return;
+    }
     if (g->bkind != 2) return;
     for (i = 0; i < g->clip->n; ++i) {
         const RECT *c = &g->clip->r[i];
@@ -441,7 +467,7 @@ DLLAPI BOOL WINAPI Rectangle(HDC hdc, int l, int t, int r, int b)
 
 /* x extents of the ellipse inscribed in [l,r)x[t,b) on row y; returns 0 if the row misses it. A pixel belongs to the row when
  * its CENTRE lies inside the ellipse, computed in doubled coordinates so that the result is exactly mirror symmetric. */
-static int ellipse_row(int l, int t, int r, int b, int y, int *xl, int *xr)
+int gdi_ellipse_row(int l, int t, int r, int b, int y, int *xl, int *xr)
 {
     const int64_t A2 = r - l, B2 = b - t, cx2 = (int64_t)l + r;      /* doubled semi-axes and centre */
     const int64_t dy2 = 2 * (int64_t)(y - t) + 1 - B2;
@@ -452,6 +478,20 @@ static int ellipse_row(int l, int t, int r, int b, int y, int *xl, int *xr)
     if (dmax < 0) return 0;
     *xl = (int)((cx2 - dmax - 1) / 2);
     *xr = (int)((cx2 + dmax - 1) / 2) + 1;
+    return *xr > *xl;
+}
+
+/* x extents of row y of the rectangle [l,r)x[t,b) with corners rounded by quarters of an ew x eh ellipse. */
+int gdi_roundrect_row(int l, int t, int r, int b, int ew, int eh, int y, int *xl, int *xr)
+{
+    int cl, cr;
+    if (y < t || y >= b || r <= l) return 0;
+    *xl = l; *xr = r;
+    if (ew < 2 || eh < 2) return 1;
+    if (y < t + eh / 2) { if (!gdi_ellipse_row(l, t, l + ew, t + eh, y, &cl, &cr)) return 0; }
+    else if (y >= b - eh / 2) { if (!gdi_ellipse_row(l, b - eh, l + ew, b, y, &cl, &cr)) return 0; }
+    else return 1;
+    *xl = cl; *xr = r - (cl - l);
     return *xr > *xl;
 }
 
@@ -471,8 +511,8 @@ DLLAPI BOOL WINAPI Ellipse(HDC hdc, int l, int t, int r, int b)
     pw = g.pnull ? 0 : g.pwidth;
     for (y = t; y < b; ++y) {
         int ol, or_, il, ir;
-        if (!ellipse_row(l, t, r, b, y, &ol, &or_)) continue;
-        if (pw && ellipse_row(l + pw, t + pw, r - pw, b - pw, y, &il, &ir) && il > ol && ir < or_) {
+        if (!gdi_ellipse_row(l, t, r, b, y, &ol, &or_)) continue;
+        if (pw && gdi_ellipse_row(l + pw, t + pw, r - pw, b - pw, y, &il, &ir) && il > ol && ir < or_) {
             gctx_span_rop2(&g, ol, il, y, g.ppix, dc->rop2);
             gctx_span_rop2(&g, ir, or_, y, g.ppix, dc->rop2);
             gctx_span_brush(&g, il, ir, y);
@@ -545,6 +585,7 @@ static uint32_t brush_pixel(gctx_t *g, int x, int y, int *draw)
         return 0;
     }
     if (g->bkind == 0) { *draw = 0; return 0; }
+    if (g->bkind == 3) return pattern_pixel(g, x, y);
     return g->bpix;
 }
 
@@ -669,6 +710,32 @@ static void rop_rect(gctx_t *g, const blit_t *b)
     if (xmap && xmap != xmap_stack) gdi_free(xmap);
 }
 
+/* BitBlt between monochrome and colour bitmaps, as GDI defines it: a monochrome source takes the destination DC's text
+ * colour for its 0 bits and background colour for its 1 bits; a colour source turns white where it has the source DC's
+ * background colour and black everywhere else. Returns a converted copy of the whole source. */
+static bitmap_t *mono_convert(const bitmap_t *src, int to_mono, const dc_t *d, const dc_t *s)
+{
+    bitmap_t *c = gdi_alloc(sizeof *c);
+    int x, y;
+    if (!c) return 0;
+    *c = *src;
+    c->app = 0; c->pal = 0; c->section_view = 0; c->mono = to_mono;
+    c->bits = gdi_alloc_pixels((uint64_t)src->w * (uint64_t)src->h, &c->big);
+    if (!c->bits) { gdi_free(c); return 0; }
+    for (y = 0; y < src->h; ++y) {
+        const uint32_t *in = bm_px(src, 0, y);
+        uint32_t *out = bm_px(c, 0, y);
+        if (to_mono) {
+            const uint32_t bk = colorref_to_pixel(s ? s->bk_color : 0xffffff);
+            for (x = 0; x < src->w; ++x) out[x] = (in[x] & 0xffffff) == bk ? 0xffffff : 0;
+        } else {
+            const uint32_t zero = colorref_to_pixel(d->text), one = colorref_to_pixel(d->bk_color);
+            for (x = 0; x < src->w; ++x) out[x] = in[x] & 0xffffff ? one : zero;
+        }
+    }
+    return c;
+}
+
 static BOOL do_blit(dc_t *dst, int dx, int dy, int dw, int dh, dc_t *src, int sx, int sy, int sw, int sh, DWORD rop)
 {
     gctx_t g;
@@ -700,6 +767,13 @@ static BOOL do_blit(dc_t *dst, int dx, int dy, int dw, int dh, dc_t *src, int sx
             b.src = tmp;
         } else {
             b.src = raw;
+        }
+        if (b.src->mono != g.bm->mono) {
+            bitmap_t *conv = mono_convert(b.src, g.bm->mono, dst, src);
+            if (tmp) { gdi_free_pixels(tmp->bits, (uint64_t)tmp->w * (uint64_t)tmp->h, tmp->big); gdi_free(tmp); }
+            if (!conv) return FALSE;
+            tmp = conv;
+            b.src = conv;
         }
         if (sw < 0) { sx += sw; sw = -sw; b.flipx ^= 1; }
         if (sh < 0) { sy += sh; sh = -sh; b.flipy ^= 1; }
@@ -1044,53 +1118,129 @@ DLLAPI int WINAPI SetDIBits(HDC hdc, HBITMAP hbm, UINT start, UINT lines, const 
 {
     bitmap_t *b;
     dib_t d;
+    RECT changed;
     int x, y, n = 0;
     (void)hdc;
     GDI_ENTER();
     b = gdi_obj_get((HGDIOBJ)hbm, OBJ_BITMAP, 0);
     if (!b || usage != DIB_RGB_COLORS || !dib_open(&d, bmi, bits)) { SetLastError(ERROR_INVALID_PARAMETER); RET(0); }
+    changed.left = 0; changed.right = d.w < b->w ? d.w : b->w; changed.top = b->h; changed.bottom = 0;
     for (y = 0; y < (int)lines && (int)(start + (UINT)y) < d.ha; ++y) {
         const int ytop = d.topdown ? (int)start + y : d.ha - 1 - ((int)start + y);
-        if (ytop >= b->h) continue;
-        for (x = 0; x < d.w && x < b->w; ++x) *bm_px(b, x, ytop) = dib_px(&d, x, d.topdown ? (int)start + y : d.ha - 1 - ((int)start + y));
+        if (ytop < 0 || ytop >= b->h) continue;
+        for (x = 0; x < d.w && x < b->w; ++x) *bm_px(b, x, ytop) = dib_px(&d, x, ytop);
+        if (ytop < changed.top) changed.top = ytop;
+        if (ytop >= changed.bottom) changed.bottom = ytop + 1;
         ++n;
     }
+    if (n && b->app) gdi_dib_store(b, &changed);
     RET(n);
+}
+
+/* The colour table and masks GetDIBits returns behind the header for a given output depth. */
+static void dib_describe(const bitmap_t *b, BITMAPINFO *bmi, UINT usage)
+{
+    const int bpp = bmi->bmiHeader.biBitCount;
+    uint8_t *tab = (uint8_t *)bmi + bmi->bmiHeader.biSize;
+    if (bpp <= 8) {
+        RGBQUAD q[256];
+        const int n = 1 << bpp;
+        int i;
+        if (b->app_bpp == bpp && b->pal) memcpy(q, b->pal, (size_t)n * sizeof *q);
+        else gdi_default_colors(bpp, q);
+        if (usage == DIB_PAL_COLORS) { for (i = 0; i < n; ++i) ((WORD *)tab)[i] = (WORD)i; }
+        else memcpy(tab, q, (size_t)n * sizeof *q);
+        bmi->bmiHeader.biClrUsed = 0;
+    } else if (bmi->bmiHeader.biCompression == BI_BITFIELDS && (bpp == 16 || bpp == 32)) {
+        DWORD *m = (DWORD *)tab;
+        m[0] = bpp == 16 ? 0x7c00 : 0x00ff0000;
+        m[1] = bpp == 16 ? 0x03e0 : 0x0000ff00;
+        m[2] = bpp == 16 ? 0x001f : 0x000000ff;
+    }
 }
 
 DLLAPI int WINAPI GetDIBits(HDC hdc, HBITMAP hbm, UINT start, UINT lines, LPVOID bits, LPBITMAPINFO bmi, UINT usage)
 {
     bitmap_t *b;
-    int y, n = 0;
+    int y, n = 0, bpp;
     size_t stride;
+    DWORD masks[3] = {0, 0, 0};
+    RGBQUAD q[256];
     (void)hdc;
     GDI_ENTER();
     b = gdi_obj_get((HGDIOBJ)hbm, OBJ_BITMAP, 0);
-    if (!b || !bmi || usage != DIB_RGB_COLORS || bmi->bmiHeader.biSize < sizeof(BITMAPINFOHEADER)) { SetLastError(ERROR_INVALID_PARAMETER); RET(0); }
+    if (!b || !bmi || (usage != DIB_RGB_COLORS && usage != DIB_PAL_COLORS) || bmi->bmiHeader.biSize < sizeof(BITMAPINFOHEADER)) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        RET(0);
+    }
+    bpp = bmi->bmiHeader.biBitCount;
     if (!bits) {                                                    /* query: describe the bitmap as a DIB */
         BITMAPINFOHEADER *h = &bmi->bmiHeader;
-        if (h->biBitCount == 0) h->biBitCount = 32;
+        const int fill = bpp == 0;
+        if (fill) { bpp = b->app ? b->app_bpp : 32; h->biBitCount = (WORD)bpp; h->biCompression = bpp == 16 || bpp == 32 ? BI_BITFIELDS : BI_RGB; }
         h->biWidth = b->w;
         h->biHeight = h->biHeight < 0 ? -b->h : b->h;
         h->biPlanes = 1;
-        h->biCompression = BI_RGB;
-        h->biSizeImage = (DWORD)(((size_t)b->w * h->biBitCount + 31) / 32 * 4 * (size_t)b->h);
+        h->biSizeImage = (DWORD)(((size_t)b->w * (size_t)bpp + 31) / 32 * 4 * (size_t)b->h);
+        if (!fill) dib_describe(b, bmi, usage);
         RET(b->h);
     }
-    if (bmi->bmiHeader.biBitCount != 32 && bmi->bmiHeader.biBitCount != 24) { SetLastError(ERROR_NOT_SUPPORTED); RET(0); }
-    if (bmi->bmiHeader.biCompression != BI_RGB) { SetLastError(ERROR_NOT_SUPPORTED); RET(0); }
-    stride = ((size_t)b->w * bmi->bmiHeader.biBitCount + 31) / 32 * 4;
+    if (bpp != 1 && bpp != 4 && bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32) { SetLastError(ERROR_INVALID_PARAMETER); RET(0); }
+    if (bmi->bmiHeader.biCompression != BI_RGB && (bmi->bmiHeader.biCompression != BI_BITFIELDS || (bpp != 16 && bpp != 32))) {
+        SetLastError(ERROR_NOT_SUPPORTED);
+        RET(0);
+    }
+    if (b->app) gdi_dib_load(b);
+    dib_describe(b, bmi, usage);
+    if (bpp <= 8) {
+        if (b->app_bpp == bpp && b->pal) memcpy(q, b->pal, ((size_t)1 << bpp) * sizeof *q);
+        else gdi_default_colors(bpp, q);
+    } else if (bmi->bmiHeader.biCompression == BI_BITFIELDS) memcpy(masks, (uint8_t *)bmi + bmi->bmiHeader.biSize, sizeof masks);
+    stride = ((size_t)b->w * (size_t)bpp + 31) / 32 * 4;
     for (y = 0; y < (int)lines && (int)(start + (UINT)y) < b->h; ++y) {
-        const int srow = bmi->bmiHeader.biHeight < 0 ? (int)start + y : b->h - 1 - ((int)start + y);
-        const int top = b->topdown ? srow : b->h - 1 - srow;
+        const int top = bmi->bmiHeader.biHeight < 0 ? (int)start + y : b->h - 1 - ((int)start + y);
         uint8_t *dst = (uint8_t *)bits + (size_t)y * stride;
+        const uint32_t *src = bm_px(b, 0, top);
         int x;
-        for (x = 0; x < b->w; ++x) {
-            const uint32_t p = b->bits[(size_t)top * (size_t)b->w + (size_t)x];
-            if (bmi->bmiHeader.biBitCount == 32) ((uint32_t *)dst)[x] = p;
-            else { dst[x * 3] = (uint8_t)p; dst[x * 3 + 1] = (uint8_t)(p >> 8); dst[x * 3 + 2] = (uint8_t)(p >> 16); }
-        }
+        if (bpp == 32 && bmi->bmiHeader.biCompression == BI_RGB) memcpy(dst, src, (size_t)b->w * 4);
+        else for (x = 0; x < b->w; ++x) gdi_fmt_put(dst, bpp, x, src[x], q, bpp <= 8 ? 1 << bpp : 0, masks);
         ++n;
     }
     RET(n);
+}
+
+/* ---------------------------------------------------------------- rounded rectangles */
+DLLAPI BOOL WINAPI RoundRect(HDC hdc, int l, int t, int r, int b, int ew, int eh)
+{
+    dc_t *dc;
+    gctx_t g;
+    int y, pw;
+    GDI_ENTER();
+    dc = gdi_dc_get(hdc);
+    if (!dc) { SetLastError(ERROR_INVALID_HANDLE); RET(FALSE); }
+    l = dc_lx(dc, l); r = dc_lx(dc, r); t = dc_ly(dc, t); b = dc_ly(dc, b);
+    if (l > r) { int s = l; l = r; r = s; }
+    if (t > b) { int s = t; t = b; b = s; }
+    ew = ew < 0 ? -ew : ew; eh = eh < 0 ? -eh : eh;
+    if (ew > r - l) ew = r - l;
+    if (eh > b - t) eh = b - t;
+    if (gdi_path_recording(dc)) RET(gdi_path_rect_dev(dc, l, t, r, b, 0));   /* a path keeps the square corners */
+    if (!gctx_begin(&g, dc)) RET(TRUE);
+    pw = g.pnull ? 0 : g.pwidth;
+    for (y = t; y < b; ++y) {
+        int ol, or_, il, ir;
+        if (!gdi_roundrect_row(l, t, r, b, ew, eh, y, &ol, &or_)) continue;
+        if (pw && gdi_roundrect_row(l + pw, t + pw, r - pw, b - pw, ew > 2 * pw ? ew - 2 * pw : 0, eh > 2 * pw ? eh - 2 * pw : 0,
+                                    y, &il, &ir) && il >= ol && ir <= or_) {
+            gctx_span_rop2(&g, ol, il, y, g.ppix, dc->rop2);
+            gctx_span_rop2(&g, ir, or_, y, g.ppix, dc->rop2);
+            gctx_span_brush(&g, il, ir, y);
+        } else if (pw) {
+            gctx_span_rop2(&g, ol, or_, y, g.ppix, dc->rop2);
+        } else {
+            gctx_span_brush(&g, ol, or_, y);
+        }
+    }
+    gctx_end(&g);
+    RET(TRUE);
 }

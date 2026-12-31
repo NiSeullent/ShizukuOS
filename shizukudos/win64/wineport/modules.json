@@ -580,7 +580,6 @@
   },
   {
    "name": "comctl32",
-   "disabled": "WIP: Wine comctl32 v6 compiles; link needs more user32/gdi32/imm32/usp10 functions",
    "dir": "dlls/comctl32_v6",
    "spec": "comctl32_v6.spec",
    "makedep": true,
@@ -596,12 +595,16 @@
     "shlwapi"
    ],
    "static": [
-    "uuid"
+    "uuid",
+    "musl"
    ],
    "delay_imports": [
     "winmm",
     "uxtheme",
     "oleacc"
+   ],
+   "shizuku_sources": [
+    "shims/usp10_simple.c"
    ]
   },
   {
@@ -1120,8 +1123,36 @@
   },
   {
    "name": "msvcrt",
-   "disabled": "WIP: compiles; link needs a few more kernel32/ntdll/user32 functions",
    "makedep": true,
+   "own_crt": true,
+   "forwards": {
+    "_setjmp": "vcruntime140.__intrinsic_setjmp",
+    "_setjmpex": "vcruntime140.__intrinsic_setjmpex",
+    "setjmp": "vcruntime140.__intrinsic_setjmp",
+    "longjmp": "vcruntime140.longjmp"
+   },
+   "shizuku_sources": [
+    "shims/msvcrt_ucrtcalls.c"
+   ],
+   "defines": [
+    "-D_MSVCR_VER=0",
+    "-U_UCRT"
+   ],
+   "exclude_sources": {
+    "crt_gccmain.c": "Wine's makedep marks it implib: it belongs to the import library, not to the DLL",
+    "crt_main.c": "Wine's makedep marks it implib: it belongs to the import library, not to the DLL",
+    "crt_winmain.c": "Wine's makedep marks it implib: it belongs to the import library, not to the DLL",
+    "crt_wmain.c": "Wine's makedep marks it implib: it belongs to the import library, not to the DLL",
+    "crt_wwinmain.c": "Wine's makedep marks it implib: it belongs to the import library, not to the DLL",
+    "iob.c": "Wine's makedep marks it implib: it belongs to the import library, not to the DLL",
+    "mathf.c": "Wine's makedep marks it implib: it belongs to the import library, not to the DLL",
+    "onexit.c": "Wine's makedep marks it implib: it belongs to the import library, not to the DLL",
+    "sincos.c": "Wine's makedep marks it implib: it belongs to the import library, not to the DLL"
+   },
+   "delay_imports": [
+    "advapi32",
+    "user32"
+   ],
    "link": [
     "ntdll"
    ],
@@ -1131,7 +1162,6 @@
   },
   {
    "name": "comdlg32",
-   "disabled": "WIP: compiles; link needs winspool.drv and more user32/gdi32/kernel32 functions",
    "makedep": true,
    "link": [
     "shell32",

@@ -171,6 +171,9 @@ DLLAPI HBRUSH WINAPI CreateBrushIndirect(const LOGBRUSH *lb)
 {
     HBRUSH h;
     if (!lb) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    if (lb->lbStyle == BS_PATTERN || lb->lbStyle == BS_PATTERN8X8) return CreatePatternBrush((HBITMAP)lb->lbHatch);
+    if (lb->lbStyle == BS_DIBPATTERNPT) return CreateDIBPatternBrushPt((const void *)lb->lbHatch, (UINT)lb->lbColor);
+    if (lb->lbStyle == BS_DIBPATTERN || lb->lbStyle == BS_DIBPATTERN8X8) return CreateDIBPatternBrush((HGLOBAL)lb->lbHatch, (UINT)lb->lbColor);
     if (lb->lbStyle != BS_SOLID && lb->lbStyle != BS_NULL && lb->lbStyle != BS_HATCHED) {
         SetLastError(ERROR_NOT_SUPPORTED);
         return 0;
@@ -285,6 +288,10 @@ static void make_stock(void)
         if (p) { obj_slot(p)->stock = 1; g_stock[DC_PEN] = p; }
     }
     {
+        HPALETTE pal = gdi_stock_palette();
+        if (pal) { obj_slot(pal)->stock = 1; g_stock[DEFAULT_PALETTE] = pal; }
+    }
+    {
         static const int fonts[] = { OEM_FIXED_FONT, ANSI_FIXED_FONT, ANSI_VAR_FONT, SYSTEM_FONT, DEVICE_DEFAULT_FONT,
                                      SYSTEM_FIXED_FONT, DEFAULT_GUI_FONT };
         LOGFONTW lf;
@@ -324,9 +331,65 @@ static BOOL bitmap_destroy(bitmap_t *b)
         /* The section handle belongs to the caller. The bitmap owns only this
          * view, which may start before the pixel pointer at an interior offset. */
         if (!UnmapViewOfFile(b->section_view)) return FALSE;
-    } else gdi_free_pixels(b->bits, (uint64_t)b->w * (uint64_t)b->h, b->big);
+        if (b->app) gdi_free_pixels(b->bits, (uint64_t)b->w * (uint64_t)b->h, b->big);   /* the 32 bpp copy is ours */
+    } else {
+        gdi_free_pixels(b->bits, (uint64_t)b->w * (uint64_t)b->h, b->big);
+        if (b->app) gdi_free_pixels((uint32_t *)b->app, (b->app_stride * (size_t)b->h + 3) / 4, b->app_big);
+    }
+    gdi_free(b->pal);
     gdi_free(b);
     return TRUE;
+}
+
+/* A colour table for bitmaps that need one and were not given one: black/white, the 16 VGA colours, or the 20 system
+ * colours plus a 6x6x6 cube and greys for 8 bpp. */
+void gdi_default_colors(int bpp, RGBQUAD *out)
+{
+    static const uint32_t vga[16] = { 0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0x808080,
+                                      0xc0c0c0, 0xff0000, 0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff };
+    int i, n = 1 << bpp;
+    for (i = 0; i < n; ++i) {
+        uint32_t c;
+        if (bpp == 1) c = i ? 0xffffff : 0;
+        else if (bpp == 4 || i < 16) c = vga[i & 15];
+        else if (i < 232) {
+            const int k = i - 16;
+            c = (uint32_t)((k / 36) * 51) << 16 | (uint32_t)((k / 6 % 6) * 51) << 8 | (uint32_t)((k % 6) * 51);
+        } else c = (uint32_t)((i - 232) * 10 + 8) * 0x010101;
+        out[i].rgbRed = (BYTE)(c >> 16); out[i].rgbGreen = (BYTE)(c >> 8); out[i].rgbBlue = (BYTE)c; out[i].rgbReserved = 0;
+    }
+}
+
+/* Gives a bitmap an application-format buffer beside its 32 bpp one (gdi_dib.c). `mapped` is the caller's section
+ * view, NULL to allocate. */
+static int bitmap_add_app(bitmap_t *b, int bpp, size_t stride, uint8_t *mapped)
+{
+    b->app_bpp = bpp;
+    b->app_stride = stride;
+    if (mapped) b->app = mapped;
+    else b->app = (uint8_t *)gdi_alloc_pixels((stride * (size_t)b->h + 3) / 4, &b->app_big);
+    if (!b->app) return 0;
+    if (bpp <= 8) {
+        b->npal = 1 << bpp;
+        b->pal = gdi_alloc((size_t)b->npal * sizeof *b->pal);
+        if (!b->pal) return 0;
+        gdi_default_colors(bpp, b->pal);
+    }
+    return 1;
+}
+
+/* A device-dependent bitmap of 1 to 24 bpp: rows are top-down and WORD aligned, as CreateBitmap takes them. */
+static bitmap_t *ddb_create(int w, int h, int bpp, const void *bits)
+{
+    bitmap_t *b = bitmap_create(w, h, 1);
+    const size_t stride = (((size_t)w * (size_t)bpp + 15) / 16) * 2;
+    if (!b) return 0;
+    if (!bitmap_add_app(b, bpp, stride, 0)) { bitmap_destroy(b); SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+    b->mono = bpp == 1;
+    if (bits) memcpy(b->app, bits, stride * (size_t)h);
+    else memset(b->app, 0, stride * (size_t)h);
+    gdi_dib_load(b);
+    return b;
 }
 
 DLLAPI HBITMAP WINAPI CreateBitmap(int w, int h, UINT planes, UINT bpp, const VOID *bits)
@@ -334,12 +397,20 @@ DLLAPI HBITMAP WINAPI CreateBitmap(int w, int h, UINT planes, UINT bpp, const VO
     bitmap_t *b;
     HGDIOBJ hb;
     int y;
-    if (planes != 1 || (bpp != 32 && bpp != 0)) { SetLastError(ERROR_NOT_SUPPORTED); return 0; }     /* only 32 bpp exists */
+    if (!w || !h) { w = h = 1; bpp = 1; planes = 1; bits = 0; }
+    if (!bpp) bpp = 32;
+    if (planes != 1 || (bpp != 1 && bpp != 4 && bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32)) {
+        SetLastError(ERROR_NOT_SUPPORTED);
+        return 0;
+    }
     GDI_ENTER();
-    b = bitmap_create(w, h, 1);
+    if (bpp != 32) b = ddb_create(w, h, (int)bpp, bits);
+    else {
+        b = bitmap_create(w, h, 1);
+        if (b && bits)
+            for (y = 0; y < h; ++y) memcpy(b->bits + (size_t)y * (size_t)w, (const uint8_t *)bits + (size_t)y * (size_t)w * 4, (size_t)w * 4);
+    }
     if (!b) RET(0);
-    if (bits)
-        for (y = 0; y < h; ++y) memcpy(b->bits + (size_t)y * (size_t)w, (const uint8_t *)bits + (size_t)y * (size_t)w * 4, (size_t)w * 4);
     hb = gdi_obj_new(OBJ_BITMAP, b, 0);
     if (!hb) bitmap_destroy(b);
     RET((HBITMAP)hb);
@@ -347,11 +418,15 @@ DLLAPI HBITMAP WINAPI CreateBitmap(int w, int h, UINT planes, UINT bpp, const VO
 
 DLLAPI HBITMAP WINAPI CreateCompatibleBitmap(HDC hdc, int w, int h)
 {
-    bitmap_t *b;
+    bitmap_t *b, *sel = 0;
     HGDIOBJ hb;
-    (void)hdc;
+    dc_t *dc;
+    if (!w || !h) return CreateBitmap(1, 1, 1, 1, 0);
     GDI_ENTER();
-    b = bitmap_create(w, h, 1);
+    dc = hdc ? gdi_obj_get((HGDIOBJ)hdc, OBJ_DC, 0) : 0;
+    if (dc && dc->memdc) sel = gdi_obj_get((HGDIOBJ)dc->hbmp, OBJ_BITMAP, 0);
+    /* a memory DC holding a monochrome bitmap makes monochrome ones; the stock 1x1 bitmap stays a colour one here */
+    b = sel && sel->mono ? ddb_create(w, h, 1, 0) : bitmap_create(w, h, 1);
     if (!b) RET(0);
     hb = gdi_obj_new(OBJ_BITMAP, b, 0);
     if (!hb) bitmap_destroy(b);
@@ -364,50 +439,88 @@ DLLAPI HBITMAP WINAPI CreateDIBSection(HDC hdc, const BITMAPINFO *bmi, UINT usag
     HGDIOBJ hb;
     shz_dib_layout_t layout;
     DWORD masks[3] = {0, 0, 0};
-    (void)hdc;
+    int bpp, direct;
+    size_t stride, app_bytes;
     if (ppv) *ppv = NULL;
-    if (!ppv || !bmi || bmi->bmiHeader.biSize < sizeof(BITMAPINFOHEADER) || usage != DIB_RGB_COLORS) {
+    if (!ppv || !bmi || bmi->bmiHeader.biSize < sizeof(BITMAPINFOHEADER) || (usage != DIB_RGB_COLORS && usage != DIB_PAL_COLORS)) {
         SetLastError(ERROR_INVALID_PARAMETER);
         return 0;
     }
-    if (bmi->bmiHeader.biBitCount != 32 || bmi->bmiHeader.biPlanes != 1 ||
-        (bmi->bmiHeader.biCompression != BI_RGB && bmi->bmiHeader.biCompression != BI_BITFIELDS)) {
-        SetLastError(ERROR_NOT_SUPPORTED);                                                      /* 32 bpp RGB only */
+    bpp = bmi->bmiHeader.biBitCount;
+    if ((bpp != 1 && bpp != 4 && bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32) || bmi->bmiHeader.biPlanes != 1 ||
+        (bmi->bmiHeader.biCompression != BI_RGB &&
+         (bmi->bmiHeader.biCompression != BI_BITFIELDS || (bpp != 16 && bpp != 32)))) {
+        SetLastError(ERROR_NOT_SUPPORTED);                                              /* uncompressed formats only */
         return 0;
     }
+    direct = bpp == 32;
     if (bmi->bmiHeader.biCompression == BI_BITFIELDS) {
         /* V4/V5 masks occupy the same offset as the three masks following a
          * BITMAPINFOHEADER; they are part of the extended header itself. */
         const DWORD *m = (const DWORD *)((const uint8_t *)bmi + sizeof(BITMAPINFOHEADER));
-        if (m[0] != 0x00ff0000 || m[1] != 0x0000ff00 || m[2] != 0x000000ff) { SetLastError(ERROR_NOT_SUPPORTED); return 0; }
         memcpy(masks, m, sizeof masks);
-    }
+        if (!masks[0] || !masks[1] || !masks[2]) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+        if (m[0] != 0x00ff0000 || m[1] != 0x0000ff00 || m[2] != 0x000000ff) direct = 0;
+    } else if (bpp == 16) { masks[0] = 0x7c00; masks[1] = 0x03e0; masks[2] = 0x001f; }
     if (!shz_dib_layout(bmi->bmiHeader.biWidth, bmi->bmiHeader.biHeight, section != NULL, offset, &layout)) {
         SetLastError(ERROR_INVALID_PARAMETER);
         return 0;
     }
+    stride = (((size_t)layout.width * (size_t)bpp + 31) / 32) * 4;
+    app_bytes = stride * (size_t)layout.height;
+    layout.view_bytes = app_bytes + layout.delta;
     GDI_ENTER();
     if (section) {
+        uint8_t *view;
         b = gdi_alloc(sizeof *b);
         if (!b) RET(0);
         /* Original mapping/lifetime adaptation after reviewing Wine11
          * win32u/dib.c and ReactOS9dc3ca win32ss/gdi/ntgdi/dibobj.c.
          * The real section provider enforces size, handle and write access. */
-        b->section_view = MapViewOfFile(section, FILE_MAP_WRITE, 0, layout.map_offset, (SIZE_T)layout.view_bytes);
-        if (!b->section_view) { gdi_free(b); RET(0); }
+        view = MapViewOfFile(section, FILE_MAP_WRITE, 0, layout.map_offset, (SIZE_T)layout.view_bytes);
+        if (!view) { gdi_free(b); RET(0); }
         b->w = layout.width; b->h = layout.height; b->topdown = layout.topdown;
-        b->bits = (uint32_t *)((uint8_t *)b->section_view + layout.delta);
         b->section = section;
         b->section_offset = offset;
-    } else b = bitmap_create(layout.width, layout.height, layout.topdown);
+        if (direct) b->bits = (uint32_t *)(view + layout.delta);
+        else {
+            b->bits = gdi_alloc_pixels((uint64_t)b->w * (uint64_t)b->h, &b->big);
+            if (!b->bits || !bitmap_add_app(b, bpp, stride, view + layout.delta)) {
+                gdi_free_pixels(b->bits, (uint64_t)b->w * (uint64_t)b->h, b->big);
+                UnmapViewOfFile(view); gdi_free(b->pal); gdi_free(b);
+                SetLastError(ERROR_NOT_ENOUGH_MEMORY); RET(0);
+            }
+        }
+        b->section_view = view;
+    } else {
+        b = bitmap_create(layout.width, layout.height, layout.topdown);
+        if (b && !direct) {
+            if (!bitmap_add_app(b, bpp, stride, 0)) { bitmap_destroy(b); SetLastError(ERROR_NOT_ENOUGH_MEMORY); RET(0); }
+            memset(b->app, 0, app_bytes);
+        }
+    }
     if (!b) RET(0);
     b->is_dib = 1;
     b->bih = bmi->bmiHeader;
-    b->bih.biSizeImage = (DWORD)layout.pixel_bytes;
+    b->bih.biSizeImage = (DWORD)app_bytes;
     memcpy(b->masks, masks, sizeof masks);
+    if (b->pal) {
+        const uint8_t *tab = (const uint8_t *)bmi + bmi->bmiHeader.biSize;
+        const int n = bmi->bmiHeader.biClrUsed && bmi->bmiHeader.biClrUsed < (DWORD)b->npal ? (int)bmi->bmiHeader.biClrUsed : b->npal;
+        int i;
+        if (usage == DIB_RGB_COLORS) memcpy(b->pal, tab, (size_t)n * sizeof(RGBQUAD));
+        else {
+            dc_t *dc = gdi_obj_get((HGDIOBJ)hdc, OBJ_DC, 0);
+            const pal_t *lp = gdi_obj_get((HGDIOBJ)(dc && dc->palette ? dc->palette : g_stock[DEFAULT_PALETTE]), OBJ_PAL, 0);
+            for (i = 0; lp && i < n; ++i) {
+                const int k = ((const WORD *)tab)[i] % lp->n;
+                b->pal[i].rgbRed = lp->e[k].peRed; b->pal[i].rgbGreen = lp->e[k].peGreen; b->pal[i].rgbBlue = lp->e[k].peBlue;
+            }
+        }
+    }
     hb = gdi_obj_new(OBJ_BITMAP, b, 0);
     if (!hb) { bitmap_destroy(b); RET(0); }
-    if (ppv) *ppv = b->bits;
+    if (ppv) *ppv = b->app ? (void *)b->app : (void *)b->bits;
     gdi_render_trace_dib(b,(HBITMAP)hb);
     RET((HBITMAP)hb);
 }
@@ -439,6 +552,8 @@ void gdi_dc_defaults(dc_t *dc)
     dc->xf.eM11 = dc->xf.eM22 = 1.0f;
     dc->xf.eM12 = dc->xf.eM21 = dc->xf.eDx = dc->xf.eDy = 0.0f;
     dc->xf_dx = dc->xf_dy = 0;
+    dc->palette = (HPALETTE)g_stock[DEFAULT_PALETTE];
+    dc->layout = 0;
     dc->arcdir = AD_COUNTERCLOCKWISE;
     dc->miter = 10.0f;
 }
@@ -529,6 +644,7 @@ static void dc_restore_from(dc_t *dc, dc_t *snap)
     dc->dcpen = snap->dcpen; dc->dcbrush = snap->dcbrush;
     dc->xf = snap->xf; dc->xf_dx = snap->xf_dx; dc->xf_dy = snap->xf_dy;
     dc->arcdir = snap->arcdir; dc->miter = snap->miter;
+    dc->palette = snap->palette; dc->layout = snap->layout;
     gdi_path_free(dc->path);
     dc->path = snap->path; dc->path_open = snap->path_open;
     snap->path = 0;
@@ -626,6 +742,7 @@ DLLAPI HGDIOBJ WINAPI GetCurrentObject(HDC hdc, UINT type)
     case OBJ_BRUSH: r = dc->brush; break;
     case OBJ_FONT: r = dc->font; break;
     case OBJ_BITMAP: r = (HGDIOBJ)dc->hbmp; break;
+    case OBJ_PAL: r = (HGDIOBJ)(dc->palette ? dc->palette : g_stock[DEFAULT_PALETTE]); break;
     default: SetLastError(ERROR_INVALID_PARAMETER);
     }
     RET(r);
@@ -647,7 +764,9 @@ DLLAPI BOOL WINAPI DeleteObject(HGDIOBJ h)
         break;
     }
     case OBJ_REGION: { rgn_t *r = p; rl_free(&r->rl); gdi_free(r); break; }
-    case OBJ_BRUSH: case OBJ_PEN: case OBJ_EXTPEN: case OBJ_FONT: gdi_free(p); break;
+    case OBJ_BRUSH: gdi_free(((brush_t *)p)->pix); gdi_free(p); break;
+    case OBJ_PAL: gdi_free(((pal_t *)p)->e); gdi_free(p); break;
+    case OBJ_PEN: case OBJ_EXTPEN: case OBJ_FONT: gdi_free(p); break;
     default: SetLastError(ERROR_INVALID_PARAMETER); RET(FALSE);
     }
     gdi_obj_free(h);
@@ -674,12 +793,22 @@ DLLAPI int WINAPI GetObjectW(HANDLE h, int cb, LPVOID buf)
     case OBJ_PEN: n = sizeof(LOGPEN); if (buf && cb >= n) memcpy(buf, &((pen_t *)p)->lp, (size_t)n); else if (buf) n = 0; break;
     case OBJ_BRUSH: n = sizeof(LOGBRUSH); if (buf && cb >= n) memcpy(buf, &((brush_t *)p)->lb, (size_t)n); else if (buf) n = 0; break;
     case OBJ_FONT: n = sizeof(LOGFONTW); if (buf && cb >= n) memcpy(buf, &((font_t *)p)->lf, (size_t)n); else if (buf) n = 0; break;
+    case OBJ_PAL: {
+        const WORD count = (WORD)((pal_t *)p)->n;
+        n = sizeof count;
+        if (buf && cb >= n) memcpy(buf, &count, sizeof count); else if (buf) n = 0;
+        break;
+    }
     case OBJ_BITMAP: {
         bitmap_t *b = p;
         DIBSECTION ds;
         memset(&ds, 0, sizeof ds);
         ds.dsBm.bmWidth = b->w; ds.dsBm.bmHeight = b->h; ds.dsBm.bmWidthBytes = b->w * 4; ds.dsBm.bmPlanes = 1;
         ds.dsBm.bmBitsPixel = 32; ds.dsBm.bmBits = b->is_dib ? b->bits : 0;
+        if (b->app) {
+            ds.dsBm.bmWidthBytes = (LONG)b->app_stride; ds.dsBm.bmBitsPixel = (WORD)b->app_bpp;
+            ds.dsBm.bmBits = b->is_dib ? b->app : 0;
+        }
         if (b->is_dib && cb >= (int)sizeof ds) {
             ds.dsBmih = b->bih;
             memcpy(ds.dsBitfields, b->masks, sizeof b->masks);

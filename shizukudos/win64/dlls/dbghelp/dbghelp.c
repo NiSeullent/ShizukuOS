@@ -1197,3 +1197,13 @@ DLLAPI LPAPI_VERSION WINAPI ImagehlpApiVersionEx(LPAPI_VERSION app)
     (void)app;
     return ImagehlpApiVersion();
 }
+
+PIMAGE_NT_HEADERS WINAPI ImageNtHeader(PVOID base);
+DLLAPI PIMAGE_NT_HEADERS WINAPI ImageNtHeader(PVOID base)
+{
+    const IMAGE_DOS_HEADER *dos = base;
+    PIMAGE_NT_HEADERS nt;
+    if (!base || dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0 || dos->e_lfanew > 0x10000000) return 0;
+    nt = (PIMAGE_NT_HEADERS)((BYTE *)base + dos->e_lfanew);
+    return nt->Signature == IMAGE_NT_SIGNATURE ? nt : 0;
+}
