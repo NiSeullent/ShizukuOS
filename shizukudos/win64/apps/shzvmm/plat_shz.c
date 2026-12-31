@@ -92,13 +92,21 @@ static int transfer(plat_file *f, uint64_t off, void *buf, uint32_t n, int write
 {
     LARGE_INTEGER at;
     at.QuadPart = (LONGLONG)off;
-    if (!SetFilePointerEx(f->h, at, 0, FILE_BEGIN)) return -1;
+    if (!SetFilePointerEx(f->h, at, 0, FILE_BEGIN)) {
+        plat_log("vmm: seek to %llu failed, error %u", (unsigned long long)off, (unsigned)GetLastError());
+        return -1;
+    }
     uint8_t *p = buf;
     while (n) {
         DWORD done = 0;
         const BOOL ok = write ? WriteFile(f->h, p, n, &done, 0) : ReadFile(f->h, p, n, &done, 0);
         if (!ok || !done) {
-            if (write) plat_log("vmm: write of %u bytes failed, error %u", (unsigned)n, (unsigned)GetLastError());
+            static unsigned reported;
+            if (reported < 8) {
+                ++reported;
+                plat_log("vmm: %s of %u bytes at %llu failed, error %u", write ? "write" : "read", (unsigned)n,
+                         (unsigned long long)off, (unsigned)GetLastError());
+            }
             return -1;
         }
         p += done;
