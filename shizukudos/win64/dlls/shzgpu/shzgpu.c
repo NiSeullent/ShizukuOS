@@ -116,3 +116,61 @@ DLLAPI int32_t __stdcall ShzGpuUpload(uint32_t ctx, uint32_t res, uint32_t x, ui
     t.data_len = w;
     return NtShzGpuTransfer(&t);
 }
+
+DLLAPI int32_t __stdcall ShzGpuCreateResource2(shz_gpu_res2_t *r)
+{
+    if (!r) return STATUS_INVALID_PARAMETER;
+    r->size = sizeof *r;
+    return NtShzGpuResourceCreate2(r);
+}
+
+DLLAPI int32_t __stdcall ShzGpuTransfer2(shz_gpu_xfer2_t *x)
+{
+    if (!x) return STATUS_INVALID_PARAMETER;
+    x->size = sizeof *x;
+    return NtShzGpuTransfer2(x);
+}
+
+DLLAPI int32_t __stdcall ShzGpuSubmit2(uint32_t ctx, const uint32_t *stream, uint32_t dwords, uint32_t flags,
+                                       uint64_t *fence)
+{
+    shz_gpu_submit2_t s;
+    int32_t st;
+    if (!stream || !dwords) return STATUS_INVALID_PARAMETER;
+    s.size = sizeof s;
+    s.ctx = ctx;
+    s.flags = flags;
+    s.pad = 0;
+    s.stream = (uint64_t)(uintptr_t)stream;
+    s.bytes = (uint64_t)dwords * 4u;
+    s.fence = 0;
+    st = NtShzGpuSubmit2(&s);
+    if (fence) *fence = s.fence;
+    return st;
+}
+
+DLLAPI int32_t __stdcall ShzGpuWaitFence(uint64_t fence, uint64_t timeout_ms)
+{
+    shz_gpu_fence_t f;
+    f.size = sizeof f;
+    f.wait = 1;
+    f.fence = fence;
+    f.timeout_ms = timeout_ms;
+    f.signaled = 0;
+    return NtShzGpuFence(&f);
+}
+
+DLLAPI int32_t __stdcall ShzGpuSignaledFence(uint64_t *signaled)
+{
+    shz_gpu_fence_t f;
+    int32_t st;
+    if (!signaled) return STATUS_INVALID_PARAMETER;
+    f.size = sizeof f;
+    f.wait = 0;
+    f.fence = 0;
+    f.timeout_ms = 0;
+    f.signaled = 0;
+    st = NtShzGpuFence(&f);
+    *signaled = f.signaled;
+    return st;
+}
