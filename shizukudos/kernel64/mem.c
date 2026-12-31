@@ -34,6 +34,14 @@ static uint8_t page_map[MAX_PAGES / 8];
 /* Unavailable bits include firmware/initrd reservations. Only allocation APIs
  * set these live provenance bits; a reserved frame can never be freed. */
 static uint8_t page_allocated[MAX_PAGES / 8];
+/* Identical frames mapped by several processes (copy-on-write image pages). An indexed frame is only ever mapped read-only
+ * into user space: whoever wants to write it takes a private copy, or claims it when it is the last mapping.
+ * frames == 0 (table not allocated) switches sharing off. */
+struct share_frame { uint32_t next, hash; uint16_t extra; uint8_t indexed, unused; };   /* next: frame index + 1 */
+#define SHARE_BUCKETS 16384u
+static struct share_frame *frames;
+static uint32_t *share_bucket;
+static uint64_t shared_extra;                   /* mappings that would each have needed a frame of their own */
 static shz_mem_lock_t pmm_lock,heap_lock;
 static uint64_t pmm_pages, pmm_free_pages, pmm_hint;
 static uint64_t kpml4;
@@ -70,6 +78,17 @@ done:
     shz_mem_lock_leave(&pmm_lock,guard);return owned;
 }
 
+/* pmm_lock held. */
+static void share_unindex(uint64_t i)
+{
+    uint32_t *link = &share_bucket[frames[i].hash % SHARE_BUCKETS];
+    while (*link && *link != (uint32_t)i + 1)
+        link = &frames[*link - 1].next;
+    KASSERT(*link);
+    *link = frames[i].next;
+    __atomic_store_n(&frames[i].indexed, 0, __ATOMIC_RELEASE);
+}
+
 uint64_t pmm_alloc(void)
 {
     uint64_t n, i;const shz_mem_guard_t guard=shz_mem_lock_enter(&pmm_lock);
@@ -97,10 +116,96 @@ void pmm_free(uint64_t pa)
     KASSERT(pa >= PMM_BASE && !(pa & 0xfff));
     i = (pa - PMM_BASE) / PAGE_SIZE;
     KASSERT(i < pmm_pages && bit_get(i) && allocation_get(i)); /* live allocation only */
+    if (frames && frames[i].extra) {                           /* other mappings remain */
+        --frames[i].extra;
+        --shared_extra;
+        shz_mem_lock_leave(&pmm_lock,guard);
+        return;
+    }
+    if (frames && frames[i].indexed)
+        share_unindex(i);
     bit_clr(i);
     allocation_clear(i);
     ++pmm_free_pages;
     shz_mem_lock_leave(&pmm_lock,guard);
+}
+
+/* ---------------------------------------------------------------- shared frames */
+static int share_index_of(uint64_t pa, uint64_t *i)
+{
+    if (!frames || pa < PMM_BASE || (pa & 0xfff) || (pa - PMM_BASE) / PAGE_SIZE >= pmm_pages)
+        return 0;
+    *i = (pa - PMM_BASE) / PAGE_SIZE;
+    return 1;
+}
+
+int pmm_frame_cow(uint64_t pa)
+{
+    uint64_t i;
+    return share_index_of(pa, &i) && __atomic_load_n(&frames[i].indexed, __ATOMIC_ACQUIRE);
+}
+
+unsigned pmm_frame_sharers(uint64_t pa)
+{
+    uint64_t i;
+    return share_index_of(pa, &i) ? 1u + __atomic_load_n(&frames[i].extra, __ATOMIC_RELAXED) : 1u;
+}
+
+uint64_t pmm_shared_saved(void) { return __atomic_load_n(&shared_extra, __ATOMIC_RELAXED); }
+
+/* `pa` holds content its one mapping no longer writes. Returns an indexed frame with the same bytes, with one more mapping
+ * counted (the caller maps it instead and frees `pa`), or `pa` itself, now indexed. */
+uint64_t pmm_share_frame(uint64_t pa)
+{
+    uint64_t i, k, h = 0xcbf29ce484222325ull;
+    const uint64_t *w;
+    uint32_t j, hash, b;
+    if (!share_index_of(pa, &i))
+        return pa;
+    w = (const uint64_t *)p2v(pa);
+    for (j = 0; j < PAGE_SIZE / 8; ++j)
+        h = (h ^ w[j]) * 0x100000001b3ull;
+    hash = (uint32_t)(h ^ (h >> 32));
+    b = hash % SHARE_BUCKETS;
+    const shz_mem_guard_t guard = shz_mem_lock_enter(&pmm_lock);
+    KASSERT(guard.valid);
+    KASSERT(bit_get(i) && allocation_get(i));
+    if (!frames[i].indexed) {
+        for (j = share_bucket[b]; j; j = frames[j - 1].next) {
+            k = j - 1;
+            if (frames[k].hash == hash && frames[k].extra < 0xffff &&
+                !memcmp((const void *)p2v(PMM_BASE + k * PAGE_SIZE), w, PAGE_SIZE)) {
+                ++frames[k].extra;
+                ++shared_extra;
+                shz_mem_lock_leave(&pmm_lock, guard);
+                return PMM_BASE + k * PAGE_SIZE;
+            }
+        }
+        frames[i].hash = hash;
+        frames[i].next = share_bucket[b];
+        share_bucket[b] = (uint32_t)i + 1;
+        __atomic_store_n(&frames[i].indexed, 1, __ATOMIC_RELEASE);
+    }
+    shz_mem_lock_leave(&pmm_lock, guard);
+    return pa;
+}
+
+/* The caller, holding a mapping of `pa`, wants to write. 1: the frame is (now) its own, map it writable. 0: others map it
+ * too; copy it and pmm_free() this mapping's reference. */
+int pmm_claim_frame(uint64_t pa)
+{
+    uint64_t i;
+    int mine = 1;
+    if (!share_index_of(pa, &i))
+        return 1;
+    const shz_mem_guard_t guard = shz_mem_lock_enter(&pmm_lock);
+    KASSERT(guard.valid);
+    if (frames[i].extra)
+        mine = 0;
+    else if (frames[i].indexed)
+        share_unindex(i);
+    shz_mem_lock_leave(&pmm_lock, guard);
+    return mine;
 }
 
 /* A run of n physically contiguous zeroed pages (kernel stacks, the scheduler's thread table), searched top-down so the runs stay
@@ -194,6 +299,8 @@ int vm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
     uint64_t *pte = walk(pml4, va, 1, flags & PT_U);
     if (!pte)
         return -1;
+    if ((flags & PT_U) && pmm_frame_cow(pa & 0x000ffffffffff000ull))
+        flags &= ~PT_W;                         /* a shared frame is written only after it has been copied or claimed */
     *pte = (pa & 0x000ffffffffff000ull) | (flags & (PT_W | PT_U | PT_NX | PT_PWT | PT_PCD)) | PT_P;
     invlpg(va);
     return 0;
@@ -216,6 +323,8 @@ int vm_protect(uint64_t pml4, uint64_t va, uint64_t flags)
     uint64_t *pte = walk(pml4, va, 0, 0);
     if (!pte || !(*pte & PT_P))
         return -1;
+    if ((flags & PT_U) && pmm_frame_cow(*pte & 0x000ffffffffff000ull))
+        flags &= ~PT_W;
     *pte = (*pte & 0x000ffffffffff000ull) | (flags & (PT_W | PT_U | PT_NX)) | PT_P;
     invlpg(va);
     return 0;
@@ -535,6 +644,17 @@ void mem_init(const shz_bootinfo_t *bi)
     phys_base_va = DIRECT_MAP;
     k64_kaslr_retire_loader_alias();
     heap_init();
+    {   /* Sharing bookkeeping, one entry per allocatable frame; without it (tiny machines) nothing is shared. */
+        const unsigned n = (unsigned)((pmm_pages * sizeof *frames + PAGE_SIZE - 1) / PAGE_SIZE);
+        const uint64_t table = pmm_alloc_contig(n), heads = pmm_alloc_contig(SHARE_BUCKETS * 4 / PAGE_SIZE);
+        if (table && heads) {
+            share_bucket = (uint32_t *)p2v(heads);
+            frames = (struct share_frame *)p2v(table);
+        } else {
+            if (table) pmm_free_contig(table, n);
+            if (heads) pmm_free_contig(heads, SHARE_BUCKETS * 4 / PAGE_SIZE);
+        }
+    }
     /* Probe the top of RAM through the direct map (exercises page directories beyond 1 GiB on big guests). */
     {
         volatile uint64_t *top = (volatile uint64_t *)p2v(ram_top - PAGE_SIZE);
