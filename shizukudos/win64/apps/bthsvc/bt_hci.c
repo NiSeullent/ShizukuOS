@@ -752,6 +752,7 @@ void bt_tick(struct bt_stack *s)
     }
     bt_le_tick(s);
     bt_l2cap_tick(s);
+    bt_a2dp_tick(s);
 }
 
 void bt_get_adapter(const struct bt_stack *s, struct bt_adapter_info *out)
