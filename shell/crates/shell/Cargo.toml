@@ -1,0 +1,37 @@
+[package]
+name = "shz-shell"
+description = "The ShizukuOS desktop: wallpaper, menu bar, Dock, launcher, search, Control Center, window overview"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "shzshell"
+path = "src/main.rs"
+
+[dependencies]
+macrust-ui = { path = "../ui" }
+shz-apps = { path = "../apps" }
+zune-jpeg = "0.4"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62.2"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_System_DataExchange",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Shutdown",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+]
