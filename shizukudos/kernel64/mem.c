@@ -30,10 +30,12 @@ static uint64_t hole_gpa[SHZ_MEMHOLES_MAX], hole_end[SHZ_MEMHOLES_MAX];
 static unsigned hole_count;
 #endif
 
-static uint8_t page_map[MAX_PAGES / 8];
-/* Unavailable bits include firmware/initrd reservations. Only allocation APIs
- * set these live provenance bits; a reserved frame can never be freed. */
-static uint8_t page_allocated[MAX_PAGES / 8];
+/* One bit per allocatable frame. The two maps live in reserved frames of the page allocator's own range, sized for the RAM
+ * that is there: as static arrays for 4 GiB they took 256 KiB of the 4 MiB the image and its bss must fit in (link.ld).
+ * page_map: unavailable, which includes firmware/initrd reservations and the maps themselves. page_allocated: set only by
+ * the allocation APIs, so a reserved frame can never be freed. */
+static uint8_t *page_map, *page_allocated;
+static uint64_t map_bytes;                      /* of each map, a whole number of pages */
 /* Identical frames mapped by several processes (copy-on-write image pages). An indexed frame is only ever mapped read-only
  * into user space: whoever wants to write it takes a private copy, or claims it when it is the last mapping.
  * frames == 0 (table not allocated) switches sharing off. */
@@ -574,6 +576,24 @@ static void map_kernel_image(uint64_t pml4)
     }
 }
 
+/* The first run of `n` frames of the allocator's range, from its bottom, that the boot mapping reaches and that holds
+ * neither the initial RAM image nor a firmware hole. */
+static uint64_t map_place(const shz_bootinfo_t *bi, uint64_t n)
+{
+    uint64_t first = 0, i;
+    for (i = 0; i < pmm_pages && PMM_BASE + (i + 1) * PAGE_SIZE <= (1ull << 30); ++i) {
+        const uint64_t pa = PMM_BASE + i * PAGE_SIZE;
+        int taken = bi->initrd_size && pa < bi->initrd_gpa + bi->initrd_size && bi->initrd_gpa < pa + PAGE_SIZE;
+#ifdef SHZ_STANDALONE
+        for (unsigned h = 0; h < hole_count; ++h)
+            taken |= pa < hole_end[h] && hole_gpa[h] < pa + PAGE_SIZE;
+#endif
+        if (taken) first = i + 1;
+        else if (i + 1 - first == n) return first;
+    }
+    kpanic("no room for the page allocator's maps");
+}
+
 void mem_init(const shz_bootinfo_t *bi)
 {
     uint64_t off, first_initrd_page, last_initrd_page, i;
@@ -583,8 +603,37 @@ void mem_init(const shz_bootinfo_t *bi)
     KASSERT(ram_top > (16ull << 20) && ram_top <= MAX_PAGES * PAGE_SIZE && !(ram_top & 0x1fffff));
     pmm_pages = (ram_top - PMM_BASE) / PAGE_SIZE;
     pmm_free_pages = pmm_pages;
-    memset(page_map, 0, sizeof page_map);
-    memset(page_allocated,0,sizeof page_allocated);
+#ifdef SHZ_STANDALONE
+    {   /* Firmware ranges that are not RAM (standalone/memholes.h: e.g. OVMF's S3 ACPI NVS at 8 MiB), written by the
+         * Multiboot stub or by the UEFI boot manager's direct boot; both refuse holes below the heap window or over
+         * the initrd. Read through the boot mapping (physical memory below 1 GiB at K64_VIRT_BASE). */
+        const shz_memholes_t *h = (const shz_memholes_t *)(K64_VIRT_BASE + SHZ_MEMHOLES_GPA);
+        if (h->magic == SHZ_MEMHOLES_MAGIC && h->count <= SHZ_MEMHOLES_MAX && h->check == shz_memholes_sum(h)) {
+            uint64_t heap_fenced = 0;
+            for (c = 0; c < h->count; ++c) {
+                const uint64_t a = h->hole[c].gpa, z = h->hole[c].gpa + h->hole[c].size;
+                KASSERT(a >= HEAP_PA && z > a && !(a & 0xfff) && !(z & 0xfff));
+                hole_gpa[hole_count] = a;
+                hole_end[hole_count++] = z;
+                if (a < PMM_BASE)
+                    heap_fenced += (z < PMM_BASE ? z : PMM_BASE) - a;
+            }
+            if (h->count)
+                kprintf("K64: %u firmware memory hole(s), kept out of the page allocator; %u KiB of the heap fenced off\n",
+                        h->count, (uint32_t)(heap_fenced >> 10));
+        }
+    }
+#endif
+    map_bytes = ((pmm_pages + 7) / 8 + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+    const uint64_t map_pages = 2 * map_bytes / PAGE_SIZE;
+    const uint64_t map_first = map_place(bi, map_pages), map_pa = PMM_BASE + map_first * PAGE_SIZE;
+    page_map = (uint8_t *)p2v(map_pa);                              /* through the boot mapping, for now */
+    page_allocated = page_map + map_bytes;
+    memset(page_map, 0, 2 * map_bytes);
+    for (i = map_first; i < map_first + map_pages; ++i) {
+        bit_set(i);
+        --pmm_free_pages;
+    }
     if (bi->initrd_size) {                      /* keep the initial RAM image out of the allocator */
         first_initrd_page = (bi->initrd_gpa - PMM_BASE) / PAGE_SIZE;
         last_initrd_page = (bi->initrd_gpa + bi->initrd_size - 1 - PMM_BASE) / PAGE_SIZE;
@@ -594,34 +643,14 @@ void mem_init(const shz_bootinfo_t *bi)
         }
     }
 #ifdef SHZ_STANDALONE
-    {   /* Firmware ranges that are not RAM (standalone/memholes.h: e.g. OVMF's S3 ACPI NVS at 8 MiB), written by the
-         * Multiboot stub or by the UEFI boot manager's direct boot; both refuse holes below the heap window or over
-         * the initrd. Read through the boot mapping (physical memory below 1 GiB at K64_VIRT_BASE). */
-        const shz_memholes_t *h = (const shz_memholes_t *)(K64_VIRT_BASE + SHZ_MEMHOLES_GPA);
-        if (h->magic == SHZ_MEMHOLES_MAGIC && h->count <= SHZ_MEMHOLES_MAX && h->check == shz_memholes_sum(h)) {
-            const uint64_t before = pmm_free_pages;
-            uint64_t heap_fenced = 0;
-            for (c = 0; c < h->count; ++c) {
-                const uint64_t a = h->hole[c].gpa, z = h->hole[c].gpa + h->hole[c].size;
-                KASSERT(a >= HEAP_PA && z > a && !(a & 0xfff) && !(z & 0xfff));
-                hole_gpa[hole_count] = a;
-                hole_end[hole_count++] = z;
-                if (a < PMM_BASE)
-                    heap_fenced += (z < PMM_BASE ? z : PMM_BASE) - a;
-                for (off = a > PMM_BASE ? a : PMM_BASE; off < z && off < ram_top; off += PAGE_SIZE) {
-                    i = (off - PMM_BASE) / PAGE_SIZE;
-                    if (!bit_get(i)) {
-                        bit_set(i);
-                        --pmm_free_pages;
-                    }
-                }
+    for (c = 0; c < hole_count; ++c)
+        for (off = hole_gpa[c] > PMM_BASE ? hole_gpa[c] : PMM_BASE; off < hole_end[c] && off < ram_top; off += PAGE_SIZE) {
+            i = (off - PMM_BASE) / PAGE_SIZE;
+            if (!bit_get(i)) {
+                bit_set(i);
+                --pmm_free_pages;
             }
-            if (h->count)
-                kprintf("K64: %u firmware memory hole(s): %u page(s) kept out of the page allocator, "
-                        "%u KiB of the heap fenced off\n", h->count, (uint32_t)(before - pmm_free_pages),
-                        (uint32_t)(heap_fenced >> 10));
         }
-    }
 #endif
     /* Build the final tables while still running on the Supervisor's boot mapping, through
      * which physical memory below 1 GiB is reachable at K64_VIRT_BASE (phys_base_va). */
@@ -642,6 +671,8 @@ void mem_init(const shz_bootinfo_t *bi)
     KASSERT(walk(kpml4, NTDRV_VA_BASE, 1, 0));
     write_cr3(kpml4);
     phys_base_va = DIRECT_MAP;
+    page_map = (uint8_t *)p2v(map_pa);          /* the boot mapping of low memory is gone */
+    page_allocated = page_map + map_bytes;
     k64_kaslr_retire_loader_alias();
     heap_init();
     {   /* Sharing bookkeeping, one entry per allocatable frame; without it (tiny machines) nothing is shared. */
