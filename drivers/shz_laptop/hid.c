@@ -91,6 +91,7 @@ int shz_hid_parse_report(const uint8_t *p,size_t n,struct shz_hid_layout *out) {
                 if(value==1) {
                     app=0;
                     if(usage==0x000d0005u){l.touchpad=1;app=2;}
+                    if(usage==0x000d0004u){l.touchscreen=1;app=2;}
                     if(usage==0x00010002u){l.pointer=1;app=1;}
                     if(usage==0x00010004u || usage==0x00010005u || usage==0x00010008u)l.gamepad=1;
                     if(usage==0x00010006u || usage==0x00010007u)l.keyboard=1;
@@ -230,5 +231,5 @@ int shz_hid_pointer(const struct shz_hid_layout *l,const uint8_t *p,size_t n,str
     }
     if(expected>=0 && expected!=result.count)return SHZ_UNSUPPORTED; /* No partial-frame aggregation yet. */
     if(!result.count && app!=2)return SHZ_UNSUPPORTED;
-    *out=result;return SHZ_DRIVER_OK;
+    shz_copy(out,&result,sizeof(result));return SHZ_DRIVER_OK;
 }
