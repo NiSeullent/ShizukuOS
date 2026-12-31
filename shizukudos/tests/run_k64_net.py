@@ -720,6 +720,8 @@ def qemu_cmd(args, out, mode):
                 "-netdev", "dgram,id=B,local.type=inet,local.host=127.0.0.1,local.port=20003,remote.type=inet,remote.host=127.0.0.1,remote.port=20004",
                 "-netdev", user,
                 "-netdev", "hubport,id=hb,hubid=1,netdev=B", "-netdev", "hubport,id=hu,hubid=1,netdev=u0"]
+    if mode == "lossy":                        # raw stack conformance (echo replies, resets and unreachables for injected
+        cmd += ["-append", "shz.nofirewall"]   # probes): the firewall's silence would hide it (tests/run_k64_fw.py covers it)
     if args.behind_root_port:                  # the NIC moves to bus 1, as PCIe adapters are on real machines
         at = next(i for i, a in enumerate(cmd) if a.startswith(f"{nic},netdev="))
         cmd[at] += ",bus=rp0"

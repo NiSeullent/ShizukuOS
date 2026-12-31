@@ -531,6 +531,8 @@
     "NtShzWlan": 528,
     "ZwShzWlan": 529,
     "NtSetSystemTime": 530,
-    "ZwSetSystemTime": 531
+    "ZwSetSystemTime": 531,
+    "NtShzFirewall": 532,
+    "ZwShzFirewall": 533
   }
 }
