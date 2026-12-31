@@ -26,6 +26,7 @@ void __attribute__((weak)) ipc_process_terminating(process_t *p) { (void)p; }   
 void __attribute__((weak)) sched_user_report(void) {}                              /* sched.c */
 void __attribute__((weak)) ipc_process_teardown(process_t *p) { (void)p; }         /* IRPs, views, job accounting */
 void __attribute__((weak)) audio_process_teardown(process_t *p) { (void)p; }        /* stops an owned audio stream (audio.c) */
+void __attribute__((weak)) bt_process_teardown(process_t *p) { (void)p; }           /* releases the radio's input devices (bthci.c) */
 void __attribute__((weak)) pad_process_teardown(process_t *p) { (void)p; }          /* stops its rumble (pad.c) */
 void __attribute__((weak)) setup_native_process_teardown(process_t *p) { (void)p; } /* no native service when not linked */
 void __attribute__((weak)) shz_box_process_teardown(process_t *p) { (void)p; }   /* ends and wipes a sandbox box (box.c) */
@@ -294,6 +295,7 @@ void process_teardown(process_t *p)
     irq_restore(f);
     ipc_process_teardown(p);
     audio_process_teardown(p);                  /* DMA stopped before the owner slot or address space is reused */
+    bt_process_teardown(p);
     pad_process_teardown(p);
     setup_native_process_teardown(p);
     handles_close_all(p);

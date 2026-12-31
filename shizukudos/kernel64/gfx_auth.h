@@ -46,10 +46,11 @@ static inline int gfx_auth_window(process_t *cur,const gwin_t *w)
 static inline int gfx_auth_screen_window(const gwin_t *w)
 {
     process_t *fg;
-    if(!g_fg_q || !gfx_auth_live(g_fg_q->proc,g_fg_q) || !w || !w->used || w->destroying)return 0;
+    if(!g_fg_q || !gfx_auth_live(g_fg_q->proc,g_fg_q) || !w || !w->used || w->destroying ||
+       !w->q || gfx_lock_hides(w->pid))return 0;
     fg=g_fg_q->proc;
-    if(w==wm_desktop())return w->q && gfx_auth_queue_visible(w->q->proc,g_fg_q);
-    return w->q && w->pid==w->q->pid && w->q->thread && w->tid==(uint32_t)w->q->thread->tid &&
+    if(w==wm_desktop())return gfx_auth_queue_visible(w->q->proc,g_fg_q);
+    return w->pid==w->q->pid && w->q->thread && w->tid==(uint32_t)w->q->thread->tid &&
         gfx_auth_queue_visible(fg,w->q) && gfx_auth_queue_visible(w->q->proc,g_fg_q);
 }
 /* The person at the machine just clicked this program (or pressed its hot key), or a program it started: it may take
@@ -57,7 +58,7 @@ static inline int gfx_auth_screen_window(const gwin_t *w)
 int gin_user_chose(uint32_t pid,uint64_t parent_pid);
 static inline int gfx_auth_activate(process_t *cur,const gwin_t *w)
 {
-    if(!gfx_auth_window(cur,w))return 0;
+    if(!gfx_auth_window(cur,w)||gfx_lock_hides(w->pid))return 0;
     if(!g_fg_q || gfx_auth_queue(cur,g_fg_q))return 1;
     if(w->pid==(uint32_t)cur->pid && !cur->box && gfx_auth_queue_visible(cur,g_fg_q) && gin_user_chose(w->pid,cur->parent_pid))
         return 1;

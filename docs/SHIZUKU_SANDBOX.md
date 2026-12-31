@@ -13,7 +13,7 @@ offered and shown once. After unlocking:
 * **앱**: bundled programs run inside the box.
 * **파일**: import (copy or move), export, open, delete. Files a box program writes appear here.
 * **설정**: network on/off (off by default), shared clipboard (private by default), lock on minimise, auto-lock
-  (30 s, 1 min default, 5 min, never), hide from the app list and search (from the next sign-in; typing
+  (30 s, 1 min default, 5 min, never; it also locks when the screen is locked), hide from the app list and search (from the next sign-in; typing
   `sandbox.exe` in search still opens it), change password, new recovery key, delete the Sandbox.
 * **일회용**: a box with no vault. Everything in it is gone when it closes.
 

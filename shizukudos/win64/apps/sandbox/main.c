@@ -60,7 +60,7 @@ static WCHAR titles[SHZ_BOX_MAX_PIDS][48];
 static HWND tops[SHZ_BOX_MAX_PIDS];
 static const WCHAR *message;            /* the line under the fields, or the banner */
 static int message_bad;
-static int busy, failures, selected = -1, scroll, ticks, save_failed;
+static int busy, failures, selected = -1, scroll, ticks, save_failed, screen_locked;
 static DWORD wait_until;
 
 /* ---------------------------------------------------------------- small helpers */
@@ -132,6 +132,7 @@ static int box_info(uint64_t *idle_ms)
     ZeroMemory(tops, sizeof tops);
     ZeroMemory(titles, sizeof titles);
     EnumWindows(find_window, 0);
+    screen_locked = (r.flags & SHZ_BOXF_SCREEN_LOCKED) != 0;
     if (idle_ms) *idle_ms = r.idle_ms;
     return 1;
 }
@@ -836,7 +837,11 @@ static void tick(void)
     box_info(&idle);
     if (vlt && state != S_RECOVERY) {
         s = vault_get_settings(vlt);
-        if (s.autolock_seconds && idle >= (uint64_t)s.autolock_seconds * 1000 && !save_failed) { lock(0); return; }
+        /* The screen lock locks this too; so does being left alone. */
+        if (!save_failed && (screen_locked || (s.autolock_seconds && idle >= (uint64_t)s.autolock_seconds * 1000))) {
+            lock(0);
+            return;
+        }
         if (ticks % 3 == 0) save();
     } else if (ticks % 3 == 0)
         store_sync(NULL, home);

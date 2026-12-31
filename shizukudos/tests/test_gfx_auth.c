@@ -37,6 +37,7 @@ void thread_wake(thread_t *t){(void)t;}
 void thread_block_current(void){abort();}
 int current_thread_must_die(void){return 0;}
 int k64_cmdline_has(const char *s){(void)s;return 0;}
+int32_t k64_pad_syscall(process_t *cur,shz_input_t *in){(void)cur;(void)in;return STATUS_NOT_SUPPORTED;}
 void kprintf(const char *format,...){(void)format;}
 void gfx_fb_present(int x,int y,int w,int h){(void)x;(void)y;(void)w;(void)h;}
 void gfx_text(uint32_t *p,int stride,int w,int h,int x,int y,const uint16_t *s,unsigned n,uint32_t rgb,int a,int b,int c,int d)
@@ -54,6 +55,8 @@ int shz_auth_process_access(process_t *a,process_t *b)
     unsigned i,j;for(i=0;i<4 && people+i!=a;i++){}for(j=0;j<4 && people+j!=b;j++){}
     return i<4 && j<4 && shz_subject_access(subjects+i,subjects+j);
 }
+/* No box compartments here: what is visible is what is accessible. */
+int shz_auth_process_visible(process_t *a,process_t *b){return shz_auth_process_access(a,b);}
 int shz_auth_gui_take_entry(process_t *p)
 {unsigned i;for(i=0;i<4;i++)if(people+i==p){if(entries[i]){entries[i]=0;++takes;return 1;}return 0;}return 0;}
 static void setup(void)

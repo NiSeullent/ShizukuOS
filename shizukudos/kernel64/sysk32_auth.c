@@ -11,6 +11,7 @@
 #include "saw.h"
 #include "setup_native_sys.h"
 #include "box.h"
+#include "lockscreen.h"
 #include "../abi/shz_auth.h"
 #include "../accounts/kdf.h"
 #include "../accounts/sha256.h"
@@ -788,6 +789,63 @@ uint32_t shz_auth_trusted_env(process_t *p,uint16_t env[512]) {
     return profile_env(path,env);
 }
 #include "auth_firstboot.h"
+#define LOCK_IMAGE "C:\\SHZ\\SYS64\\LOCK.EXE"
+/* The lock screen runs as the locked account at a higher integrity level, so the account's other programs cannot open,
+ * inject into or end it. It carries no role. */
+int32_t shz_auth_launch_lock(const shz_subject *who,const char *command,process_t **child,thread_t **thread) {
+    const fsnode_t *origin=fs_lookup(LOCK_IMAGE);shz_subject s=*who;ldr_create_ex_t ex;char cwd[48];uint16_t env[512];int32_t st;
+    if(!origin||origin->is_dir||!origin->readonly||origin->backing!=FSB_RAM)return STATUS_OBJECT_NAME_NOT_FOUND;
+    s.integrity=0x3000;s.roles=0;
+    st=make_profile(s.uid,cwd);if(st)return st;
+    memset(&ex,0,sizeof ex);ex.suspended=1;ex.prepare=prepare_subject;ex.prepare_ctx=&s;ex.trusted_image=origin;
+    ex.env=env;ex.env_chars=profile_env(cwd,env);
+    st=ldr_create_process_ex(0,LOCK_IMAGE,command,cwd,&ex,child,thread);
+    if(!st){const uint64_t f=irq_save();binding *b=find(*child,0);if(b)b->gui_entry=1;irq_restore(f);}
+    return st;
+}
+/* SHZ_AUTH_LOCK, UNLOCK and PASSWORD: the signed-in caller's own session and account. */
+static int32_t lock_syscall(process_t *p,uint64_t op,uint64_t input,uint64_t bytes,uint64_t output) {
+    shz_auth_secret sec;shz_auth_reply reply;shz_subject who=subject(p);shz_account saved;char name[32];
+    int32_t st;unsigned i,found;
+    if(!shz_auth_desktop_data_allowed(p))return STATUS_ACCESS_DENIED;
+    if(op==SHZ_AUTH_LOCK) {
+        if(input||bytes!=sizeof reply)return STATUS_INVALID_PARAMETER;
+        mutex_lock(&authority_lock);
+        for(found=0,i=0;i<authority.count;i++)if(authority.accounts[i].uid==who.uid){memcpy(name,authority.accounts[i].name,32);found=1;}
+        mutex_unlock(&authority_lock);
+        if(!found)return STATUS_ACCESS_DENIED;
+        st=k64_lock_engage(&who,name);if(st)return st;
+        memset(&reply,0,sizeof reply);reply.version=1;reply.subject=who;
+        return copy_to_user(p,output,&reply,sizeof reply)?STATUS_ACCESS_VIOLATION:0;
+    }
+    if(bytes!=sizeof sec)return STATUS_INVALID_PARAMETER;
+    if(copy_from_user(p,&sec,input,sizeof sec))return STATUS_ACCESS_VIOLATION;
+    if(sec.version!=1||sec.reserved||sec.current_bytes>128||sec.next_bytes>128) {st=STATUS_INVALID_PARAMETER;goto done;}
+    if(op==SHZ_AUTH_UNLOCK) {
+        if(!k64_lock_pid()||(uint32_t)p->pid!=k64_lock_pid()) {st=STATUS_ACCESS_DENIED;goto done;}
+        mutex_lock(&authority_lock);
+        st=auth_status(shz_account_check(&authority,who.uid,sec.current,sec.current_bytes,ticks_now()));
+        mutex_unlock(&authority_lock);
+        if(!st)k64_lock_release();
+    } else {
+        mutex_lock(&authority_lock);
+        for(i=0;i<authority.count&&authority.accounts[i].uid!=who.uid;i++){}
+        if(sealed||i>=authority.count)st=STATUS_ACCESS_DENIED;
+        else {
+            saved=authority.accounts[i];
+            st=auth_status(shz_account_set_password(&authority,who.uid,sec.current,sec.current_bytes,
+                                                    sec.next,sec.next_bytes,ticks_now()));
+            if(!st) {
+                st=store_persist_locked();
+                if(st&&!sealed)authority.accounts[i]=saved;   /* the store still holds the old one */
+            }
+            shz_secret_clear(&saved,sizeof saved);
+        }
+        mutex_unlock(&authority_lock);
+    }
+done:
+    shz_secret_clear(&sec,sizeof sec);return st;
+}
 static int terminated(const void *ptr,size_t n) {const char *s=ptr;while(n--)if(!*s++)return 1;return 0;}
 int32_t shz_auth_syscall(process_t *p,uint64_t op,uint64_t input,uint64_t bytes,uint64_t output) {
     shz_auth_request req;shz_auth_reply reply;shz_subject who,s;int32_t st=0;int grant=0,broker=0,broker_lease=0;binding *broker_binding=0;const fsnode_t *origin=0;
@@ -802,6 +860,7 @@ int32_t shz_auth_syscall(process_t *p,uint64_t op,uint64_t input,uint64_t bytes,
         mutex_lock(&authority_lock);reply.accounts=authority.count;mutex_unlock(&authority_lock);
         return copy_to_user(p,output,&reply,sizeof reply)?STATUS_ACCESS_VIOLATION:0;
     }
+    if(op>=SHZ_AUTH_LOCK&&op<=SHZ_AUTH_PASSWORD)return lock_syscall(p,op,input,bytes,output);
     if(op<SHZ_AUTH_REGISTER||op>SHZ_AUTH_SANDBOX_LAUNCH||bytes!=sizeof req)return STATUS_INVALID_PARAMETER;
     memset(&req,0,sizeof req);
     if(copy_from_user(p,&req,input,sizeof req)){st=STATUS_ACCESS_VIOLATION;goto done;}

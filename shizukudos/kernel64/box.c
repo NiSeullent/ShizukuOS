@@ -10,6 +10,7 @@
  */
 #include "box.h"
 #include "fs.h"
+#include "lockscreen.h"
 #include "../abi/shz_box.h"
 
 #define BOX_MAX 4
@@ -34,6 +35,7 @@ __attribute__((weak)) int32_t reg_box_hive_create(uint32_t key) { (void)key; ret
 __attribute__((weak)) void reg_box_hive_destroy(uint32_t key) { (void)key; }
 __attribute__((weak)) void gclip_box_clear(uint32_t key) { (void)key; }
 __attribute__((weak)) uint64_t gin_idle_ms(void) { return 0; }
+__attribute__((weak)) int k64_lock_active(void) { return 0; }
 __attribute__((weak)) int gfx_box_raise(process_t *target) { (void)target; return 0; }
 __attribute__((weak)) void shz_auth_gui_grant(process_t *p) { (void)p; }
 
@@ -475,7 +477,7 @@ int32_t sys_ext_box(process_t *cur, uint64_t arg, uint64_t bytes)
         case SHZ_BOX_INFO:
             memset(req->pids, 0, sizeof req->pids);
             req->count = members(b->key, 0, req->pids, SHZ_BOX_MAX_PIDS);
-            req->flags = b->flags;
+            req->flags = b->flags | (k64_lock_active() ? SHZ_BOXF_SCREEN_LOCKED : 0);
             req->idle_ms = gin_idle_ms();
             memcpy(req->root, b->root_path, sizeof req->root);
             st = STATUS_SUCCESS;

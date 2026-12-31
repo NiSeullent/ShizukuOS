@@ -19,6 +19,7 @@ enum { SHZ_BOX_CREATE = 1,      /* out: box, root */
 #define SHZ_BOXF_NET 1u         /* programs in the box may use the network */
 #define SHZ_BOXF_CLIPBOARD 2u   /* programs in the box share the outside clipboard (default: a private one) */
 #define SHZ_BOXF_ALL 3u
+#define SHZ_BOXF_SCREEN_LOCKED 0x100u   /* out, INFO only: the screen is locked, so the owner should lock too */
 
 #define SHZ_BOX_MAX_PIDS 16u
 
