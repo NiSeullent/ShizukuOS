@@ -18,6 +18,7 @@ of it takes about half an hour on four cores and is kept. Outputs:
     gpu3d/gpu3d.json         pins, sizes and hashes
 """
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -116,6 +117,7 @@ def build_llvm():
         "LLVM_INCLUDE_UTILS": "OFF", "LLVM_BUILD_TOOLS": "OFF", "LLVM_BUILD_UTILS": "OFF",
         "LLVM_ENABLE_ASSERTIONS": "OFF",
         "CMAKE_EXE_LINKER_FLAGS": "-lbcrypt",   # libshzwkcompat's CryptGenRandom, linked into llvm-tblgen
+        "LLVM_INCLUDE_TOOLS": "OFF", "CMAKE_SHARED_LINKER_FLAGS": "-lbcrypt",   # only the libraries are needed
     }
     run(["cmake", "-G", "Ninja", "-S", src / "llvm", "-B", build, *[f"-D{k}={v}" for k, v in defs.items()]],
         env=tc_env(), timeout=1800)
@@ -129,7 +131,16 @@ def cross_file():
     """Meson cross file for the clang/mingw-w64 toolchain. C++ runtime and unwinder are linked statically, so the
     graphics DLLs need nothing but the system DLLs of the image."""
     path = WORK / "shizuku-cross.ini"
-    static = "['-static', '-static-libstdc++']"
+    # The toolchain file only searches the sysroot; the LLVM we built lives beside it.
+    toolchain = WORK / "shizuku-toolchain.cmake"
+    toolchain.write_text(f"include({TC}/toolchain.cmake)\nlist(APPEND CMAKE_FIND_ROOT_PATH {LLVM_PREFIX})\n")
+    # Meson's "threads" dependency adds -pthread for any clang; this toolchain has no winpthreads (libc++ and Mesa use
+    # Win32 threads), so an empty libpthread.a satisfies the flag.
+    shim = WORK / "shim"
+    if not (shim / "libpthread.a").exists():
+        shim.mkdir(parents=True, exist_ok=True)
+        run([shutil.which("llvm-ar") or host_llvm_tool("llvm-ar"), "rcs", shim / "libpthread.a"])
+    static = f"['-static', '-static-libstdc++', '-L{shim}', '-lbcrypt', '-Wl,--gc-sections']"  # bcrypt: the toolchain's CryptGenRandom shim; drop unused LLVM code
     path.write_text(f"""[binaries]
 c = '{TC}/bin/{TRIPLE}-clang'
 cpp = '{TC}/bin/{TRIPLE}-clang++'
@@ -143,7 +154,7 @@ cmake = 'cmake'
 
 [properties]
 needs_exe_wrapper = true
-cmake_toolchain_file = '{TC}/toolchain.cmake'
+cmake_toolchain_file = '{toolchain}'
 
 [built-in options]
 c_link_args = {static}
@@ -158,12 +169,33 @@ endian = 'little'
     return path
 
 
+MESON_VERSION = "1.9.1"         # Mesa 26 needs meson >= 1.5; distributions ship older ones
+
+
+def meson_exe():
+    venv = WORK / "meson-venv"
+    exe = venv / "bin" / "meson"
+    if not exe.exists():
+        run([sys.executable, "-m", "venv", venv], timeout=600)
+        run([venv / "bin" / "pip", "install", "--quiet", f"meson=={MESON_VERSION}", "mako", "pyyaml", "packaging"],
+            timeout=1200)
+    # Meson passes "unknown version" (from the empty llvm-config suffix) to CMake's find_package, which rejects it, so
+    # a cross build can never find LLVM through CMake. Keep only real version numbers.
+    for dev in (venv / "lib").glob("python*/site-packages/mesonbuild/dependencies/dev.py"):
+        text = dev.read_text()
+        old = "return sorted(llvm_requested_versions, key="
+        new = "return sorted([v for v in llvm_requested_versions if v[:1].isdigit()], key="
+        if old in text:
+            dev.write_text(text.replace(old, new))
+    return exe
+
+
 def meson(source, build, options):
     env = tc_env()
     if build.exists() and not (build / "build.ninja").exists():
         shutil.rmtree(build)
     if not build.exists():
-        run(["meson", "setup", "--cross-file", cross_file(), "--buildtype", "release", *options, build, source],
+        run([meson_exe(), "setup", "--cross-file", cross_file(), "--buildtype", "release", *options, build, source],
             env=env, timeout=1800)
     run(["ninja", "-C", build, "-j", JOBS], env=env, timeout=14400)
 
@@ -189,7 +221,7 @@ def build_loader():
 
 
 def build_mesa():
-    """opengl32.dll (+ libgallium_wgl.dll) with llvmpipe, and lavapipe (vulkan_lvp.dll)."""
+    """opengl32.dll and libgallium_wgl.dll: llvmpipe (OpenGL) and lavapipe (Vulkan, patches/mesa)."""
     build_llvm()
     source = patched("mesa")
     headers = source / "subprojects" / "DirectX-Headers-1.0"
@@ -218,7 +250,83 @@ def build_vkd3d():
     meson(patched("vkd3d-proton"), WORK / "vkd3d-build", ["-Denable_tests=false", "-Denable_extras=false"])
 
 
-STEPS = {"llvm": build_llvm, "loader": build_loader, "mesa": build_mesa, "dxvk": build_dxvk, "vkd3d": build_vkd3d}
+def build_tests():
+    """The sample programs (gpu3d/tests): each renders a known scene and checks the pixels it read back."""
+    gen = WORK / "tests-gen"
+    gen.mkdir(parents=True, exist_ok=True)
+    (OUT / "tests").mkdir(parents=True, exist_ok=True)
+    src = HERE / "tests"
+    for shader, name in (("vk_tri.vert", "vk_tri_vert"), ("vk_tri.frag", "vk_tri_frag"), ("vk_fill.comp", "vk_fill_comp")):
+        run([shutil.which("glslangValidator"), "-V", "--target-env", "vulkan1.3", "--vn", name, "-o", gen / f"{name}.h",
+             src / shader])
+    cc = TC / "bin" / f"{TRIPLE}-clang"
+    common = ["-O2", "-Wall", "-Werror", "-Wno-unused-function", "-static", "-I", src, "-I", gen]
+    gl_inc = ["-isystem", fetch("mesa") / "include" / "GL" / ".."]
+    vk_inc = ["-isystem", vulkan_headers() / "include"]
+    programs = {
+        "gl_test": [*gl_inc, "-lopengl32", "-lgdi32", "-luser32"],
+        "vk_test": [*vk_inc, WORK / "loader-build" / "loader" / "libvulkan-1.dll.a", "-lgdi32", "-luser32"],
+        "d3d9_test": ["-ld3d9", "-lgdi32", "-luser32"],
+        "d3d11_test": ["-ld3d11", "-ld3dcompiler_47", "-ldxgi", "-ldxguid", "-lgdi32", "-luser32"],
+        "d3d12_test": ["-ld3d12", "-ld3dcompiler_47", "-ldxgi", "-ldxguid", "-lgdi32", "-luser32"],
+    }
+    for name, extra in programs.items():
+        source = src / f"{name}.c"
+        if source.exists():
+            run([cc, *common, source, *extra, "-o", OUT / "tests" / f"{name}.exe"], env=tc_env())
+
+
+# (file in the work tree, name in the image)
+PRODUCTS = [
+    ("loader-build/loader/vulkan-1.dll", "vulkan-1.dll"),
+    ("mesa-build/src/gallium/targets/libgl-gdi/opengl32.dll", "opengl32.dll"),
+    ("mesa-build/src/gallium/targets/wgl/libgallium_wgl.dll", "libgallium_wgl.dll"),
+    ("dxvk-build/src/dxgi/dxgi.dll", "dxgi.dll"),
+    ("dxvk-build/src/d3d8/d3d8.dll", "d3d8.dll"),
+    ("dxvk-build/src/d3d9/d3d9.dll", "d3d9.dll"),
+    ("dxvk-build/src/d3d10/d3d10core.dll", "d3d10core.dll"),
+    ("dxvk-build/src/d3d11/d3d11.dll", "d3d11.dll"),
+    ("vkd3d-build/libs/d3d12/d3d12.dll", "d3d12.dll"),
+    ("vkd3d-build/libs/d3d12core/d3d12core.dll", "d3d12core.dll"),
+]
+
+
+def dist():
+    """Collect the built DLLs (stripped), the software driver manifest and the licences into OUT."""
+    bin_dir = OUT / "bin"
+    if bin_dir.exists():
+        shutil.rmtree(bin_dir)
+    bin_dir.mkdir(parents=True)
+    strip = shutil.which("llvm-strip") or host_llvm_tool("llvm-strip")
+    files = {}
+    for relative, name in PRODUCTS:
+        source = WORK / relative
+        if source.exists():
+            run([strip, "--strip-all", "-o", bin_dir / name, source])
+            files[name] = {"bytes": (bin_dir / name).stat().st_size, "sha256": shzlib.sha256_file(bin_dir / name)}
+    if "libgallium_wgl.dll" in files:      # lavapipe is inside it (patches/mesa)
+        (bin_dir / "shzvk_lvp.json").write_text(json.dumps({"file_format_version": "1.0.1", "ICD": {
+            "library_path": ".\\libgallium_wgl.dll", "api_version": "1.4.0"}}, indent=1) + "\n")
+    manifest = shzlib.load_manifest()["upstreams"]
+    licences = OUT / "licenses"
+    if licences.exists():
+        shutil.rmtree(licences)
+    for name in ("mesa", "llvm-project-core", "vulkan-loader", "vulkan-headers", "directx-headers", "dxvk",
+                 "vkd3d-proton"):
+        for relative in manifest[name]["license_files"]:
+            path = UPSTREAM / name / relative
+            if path.is_file():
+                (licences / name).mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, licences / name / path.name)
+    (OUT / "gpu3d.json").write_text(json.dumps({
+        "upstreams": {n: manifest[n]["commit"] for n in ("mesa", "llvm-project-core", "vulkan-loader", "dxvk",
+                                                         "vkd3d-proton")},
+        "files": files}, indent=1) + "\n")
+    print(json.dumps(files, indent=1))
+
+
+STEPS = {"llvm": build_llvm, "loader": build_loader, "mesa": build_mesa, "dxvk": build_dxvk, "vkd3d": build_vkd3d,
+         "tests": build_tests, "dist": dist}
 
 
 def main():

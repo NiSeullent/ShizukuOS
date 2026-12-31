@@ -363,3 +363,60 @@ DLLAPI BOOL WINAPI VerQueryValueW(LPCVOID block, LPCWSTR sub, LPVOID *out_buf, P
     SetLastError(ERROR_SUCCESS);
     return TRUE;
 }
+
+/* ---------------------------------------------------------------- ANSI forms (the ANSI code page is UTF-8) */
+/* The block stays UTF-16. GetFileVersionInfoA asks for three times its size: VerQueryValueA converts a string value
+ * into the space behind the block (UTF-8 needs at most 1.5 bytes per byte of UTF-16). */
+#define SHZ_CP_UTF8 65001u
+__declspec(dllimport) int WINAPI MultiByteToWideChar(UINT, DWORD, LPCSTR, int, LPWSTR, int);
+__declspec(dllimport) int WINAPI WideCharToMultiByte(UINT, DWORD, LPCWSTR, int, LPSTR, int, LPCSTR, BOOL *);
+
+static int is_string_value(const char *p)
+{
+    static const char prefix[] = "stringfileinfo\\";
+    int i;
+    for (i = 0; prefix[i]; ++i)
+        if ((p[i] >= 'A' && p[i] <= 'Z' ? p[i] + 32 : p[i]) != prefix[i]) return 0;
+    return 1;
+}
+
+static int to_wide(LPCSTR s, WCHAR *out, int cap)
+{
+    return s && MultiByteToWideChar(SHZ_CP_UTF8, 0, s, -1, out, cap) > 0;
+}
+
+DLLAPI DWORD WINAPI GetFileVersionInfoSizeA(LPCSTR name, LPDWORD handle)
+{
+    WCHAR w[MAX_PATH];
+    DWORD len;
+    if (!to_wide(name, w, MAX_PATH)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    len = GetFileVersionInfoSizeW(w, handle);
+    return len * 3;
+}
+
+DLLAPI BOOL WINAPI GetFileVersionInfoA(LPCSTR name, DWORD handle, DWORD len, LPVOID data)
+{
+    WCHAR w[MAX_PATH];
+    if (!to_wide(name, w, MAX_PATH)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (data && len) memset(data, 0, len);
+    return GetFileVersionInfoW(w, handle, len, data);
+}
+
+DLLAPI BOOL WINAPI VerQueryValueA(LPCVOID block, LPCSTR sub, LPVOID *out_buf, PUINT out_len)
+{
+    WCHAR w[512];
+    const DWORD size = block ? *(const WORD *)block : 0;
+    const char *p;
+    if (!to_wide(sub, w, 512)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!VerQueryValueW(block, w, out_buf, out_len)) return FALSE;
+    for (p = sub; *p == '\\'; ++p) ;
+    if (is_string_value(p) && *out_len) {
+        const WCHAR *value = *out_buf;
+        char *dst = (char *)block + size + (((const char *)value - (const char *)block) * 3 + 1) / 2;
+        const int n = WideCharToMultiByte(SHZ_CP_UTF8, 0, value, (int)*out_len, dst, (int)(*out_len * 3), 0, 0);
+        if (n <= 0) { SetLastError(ERROR_RESOURCE_DATA_NOT_FOUND); return FALSE; }
+        *out_buf = dst;
+        *out_len = (UINT)n;
+    }
+    return TRUE;
+}

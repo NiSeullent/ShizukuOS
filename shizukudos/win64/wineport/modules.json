@@ -8,6 +8,28 @@
  "image_base": "0x7ff900000000",
  "image_stride": "0x1000000",
  "static_libs": {
+  "vkd3d_utils": {
+   "dir": "libs/vkd3d",
+   "makedep": true,
+   "on_demand": true,
+   "defines": ["-DD3D12GetDebugInterface=vkd3d_D3D12GetDebugInterface", "-DD3D12CreateDeviceVKD3D=vkd3d_D3D12CreateDeviceVKD3D", "-DD3D12CreateRootSignatureDeserializer=vkd3d_D3D12CreateRootSignatureDeserializer", "-DD3D12CreateVersionedRootSignatureDeserializer=vkd3d_D3D12CreateVersionedRootSignatureDeserializer", "-DD3D12SerializeRootSignature=vkd3d_D3D12SerializeRootSignature", "-DD3D12SerializeVersionedRootSignature=vkd3d_D3D12SerializeVersionedRootSignature", "-DD3DCompile2VKD3D=vkd3d_D3DCompile2VKD3D", "-DD3DCompile2=vkd3d_D3DCompile2", "-DD3DCompile=vkd3d_D3DCompile", "-DD3DPreprocess=vkd3d_D3DPreprocess", "-DD3DCreateBlob=vkd3d_D3DCreateBlob", "-DD3DGetBlobPart=vkd3d_D3DGetBlobPart", "-DD3DGetDebugInfo=vkd3d_D3DGetDebugInfo", "-DD3DGetInputAndOutputSignatureBlob=vkd3d_D3DGetInputAndOutputSignatureBlob", "-DD3DGetInputSignatureBlob=vkd3d_D3DGetInputSignatureBlob", "-DD3DGetOutputSignatureBlob=vkd3d_D3DGetOutputSignatureBlob", "-DD3DStripShader=vkd3d_D3DStripShader", "-DD3DDisassemble=vkd3d_D3DDisassemble"],
+   "sources": ["libs/vkd3d-utils/vkd3d_utils_main.c"]
+  },
+  "vkd3d": {
+   "dir": "libs/vkd3d",
+   "makedep": true,
+   "on_demand": true,
+   "sources": [
+    "libs/vkd3d-common/blob.c", "libs/vkd3d-common/debug.c", "libs/vkd3d-common/error.c",
+    "libs/vkd3d-common/memory.c", "libs/vkd3d-common/utf8.c",
+    "libs/vkd3d-shader/checksum.c", "libs/vkd3d-shader/d3d_asm.c", "libs/vkd3d-shader/d3dbc.c",
+    "libs/vkd3d-shader/dxbc.c", "libs/vkd3d-shader/dxil.c", "libs/vkd3d-shader/fx.c", "libs/vkd3d-shader/glsl.c",
+    "libs/vkd3d-shader/hlsl.c", "libs/vkd3d-shader/hlsl.l", "libs/vkd3d-shader/hlsl.y",
+    "libs/vkd3d-shader/hlsl_codegen.c", "libs/vkd3d-shader/hlsl_constant_ops.c", "libs/vkd3d-shader/ir.c",
+    "libs/vkd3d-shader/msl.c", "libs/vkd3d-shader/preproc.l", "libs/vkd3d-shader/preproc.y",
+    "libs/vkd3d-shader/spirv.c", "libs/vkd3d-shader/tpf.c", "libs/vkd3d-shader/vkd3d_shader_main.c"
+   ]
+  },
   "tomcrypt": {
    "dir": "libs/tomcrypt",
    "defines": [
@@ -1101,7 +1123,9 @@
     "user32",
     "advapi32"
    ]
-  }
+  },
+  {"name": "d3dcompiler_47", "comment": "HLSL compiler and reflection (Wine's d3dcompiler over vkd3d-shader, linked in instead of through wined3d)", "makedep": true, "link": ["advapi32"], "static": ["vkd3d_utils", "vkd3d", "musl", "uuid"], "shizuku_sources": ["shizuku/d3dcompiler_crt.c"], "keep": ["dlls/d3dcompiler_43", "libs/vkd3d"]},
+  {"name": "d3dcompiler_43", "makedep": true, "link": ["advapi32"], "static": ["vkd3d_utils", "vkd3d", "musl", "uuid"], "shizuku_sources": ["shizuku/d3dcompiler_crt.c"], "keep": ["libs/vkd3d"]}
  ],
  "image_files": [
   {

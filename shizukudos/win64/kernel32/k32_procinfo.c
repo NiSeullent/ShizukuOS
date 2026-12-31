@@ -608,6 +608,19 @@ static BOOL process_entry(HANDLE h, LPPROCESSENTRY32W pe, int first)
     return ok ? TRUE : fail_err(ERROR_NO_MORE_FILES);
 }
 
+/* Snapshots do not list threads yet (the kernel has no thread query), so the thread walk is empty. */
+static BOOL thread_entry(HANDLE h, LPTHREADENTRY32 te)
+{
+    int known;
+    if (!te || te->dwSize < sizeof *te) return fail_err(ERROR_BAD_LENGTH);
+    AcquireSRWLockExclusive(&g_snap_lock);
+    known = snap_find(h) != 0;
+    ReleaseSRWLockExclusive(&g_snap_lock);
+    return fail_err(known ? ERROR_NO_MORE_FILES : ERROR_INVALID_HANDLE);
+}
+K32API BOOL WINAPI Thread32First(HANDLE h, LPTHREADENTRY32 te) { return thread_entry(h, te); }
+K32API BOOL WINAPI Thread32Next(HANDLE h, LPTHREADENTRY32 te) { return thread_entry(h, te); }
+
 K32API BOOL WINAPI Process32FirstW(HANDLE h, LPPROCESSENTRY32W pe) { return process_entry(h, pe, 1); }
 K32API BOOL WINAPI Process32NextW(HANDLE h, LPPROCESSENTRY32W pe) { return process_entry(h, pe, 0); }
 

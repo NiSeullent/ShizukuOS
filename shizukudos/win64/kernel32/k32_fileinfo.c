@@ -341,6 +341,15 @@ K32API BOOL WINAPI ReplaceFileW(LPCWSTR replaced, LPCWSTR replacement, LPCWSTR b
     return TRUE;
 }
 
+K32API BOOL WINAPI ReplaceFileA(LPCSTR replaced, LPCSTR replacement, LPCSTR backup, DWORD flags, LPVOID excl, LPVOID reserved)
+{
+    WCHAR a[300], b[300], c[300];
+    if (!replaced || !replacement) { shz_set_last_error(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (k32_utf8_to_wide(replaced, -1, a, 300) <= 0 || k32_utf8_to_wide(replacement, -1, b, 300) <= 0 ||
+        (backup && k32_utf8_to_wide(backup, -1, c, 300) <= 0)) { shz_set_last_error(ERROR_INVALID_NAME); return FALSE; }
+    return ReplaceFileW(a, b, backup ? c : 0, flags, excl, reserved);
+}
+
 /* ---------------------------------------------------------------- byte-range locks */
 static BOOL lock_range(HANDLE h, DWORD lo, DWORD hi, DWORD nlo, DWORD nhi, BOOL excl, BOOL fail_now)
 {

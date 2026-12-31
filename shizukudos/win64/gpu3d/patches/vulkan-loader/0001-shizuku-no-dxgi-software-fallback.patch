@@ -1,0 +1,143 @@
+ShizukuOS: do not use DXGI (the system dxgi.dll is DXVK, on top of this loader) and fall back to the software
+driver \SHZ\SYS64\shzvk_lvp.json when no driver is registered.
+
+Also: no cfgmgr32 (ShizukuOS has no display-adapter PnP tree).
+
+--- a/loader/loader_windows.c
++++ b/loader/loader_windows.c
+@@ -63,6 +63,10 @@
+ typedef HRESULT(APIENTRY* PFN_CreateDXGIFactory1)(REFIID riid, void** ppFactory);
+ PFN_CreateDXGIFactory1 fpCreateDXGIFactory1;
+ 
++// loader.c (ShizukuOS software driver fallback below)
++VkResult copy_data_file_info(const struct loader_instance* inst, const char* cur_path, const char* relative_path,
++                             size_t relative_path_size, struct loader_string_list* search_paths);
++
+ // Empty function just so windows_initialization can find the current module location
+ void function_for_finding_the_current_module(void) {}
+ 
+@@ -81,12 +85,9 @@
+     // and not after the first call that has been statically linked
+     LoadLibraryEx("gdi32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+ 
+-    wchar_t systemPath[MAX_PATH] = L"";
+-    GetSystemDirectoryW(systemPath, MAX_PATH);
+-    StringCchCatW(systemPath, MAX_PATH, L"\\dxgi.dll");
+-    HMODULE dxgi_module = LoadLibraryW(systemPath);
+-    fpCreateDXGIFactory1 =
+-        dxgi_module == NULL ? NULL : (PFN_CreateDXGIFactory1)(void*)GetProcAddress(dxgi_module, "CreateDXGIFactory1");
++    // ShizukuOS: the system dxgi.dll is DXVK, which is implemented on top of this loader, so the loader must not use DXGI
++    // (no driver filtering or physical device sorting through it; that would recurse).
++    fpCreateDXGIFactory1 = NULL;
+ 
+ #if !defined(NDEBUG) && !defined(_DLL)
+     // When linking statically to the MSVC C runtime, we want to silence these warnings to prevent popups when compiled in debug
+@@ -190,6 +191,11 @@
+ // If error occurs result is updated with failure reason
+ VkResult windows_get_device_registry_entry(const struct loader_instance* inst, struct loader_string_list* search_paths,
+                                            DEVINST dev_id, LPCWSTR value_name) {
++    // ShizukuOS: there is no cfgmgr32 (no PnP device tree for display adapters); drivers come from
++    // HKLM\SOFTWARE\Khronos\Vulkan\Drivers only.
++    (void)inst; (void)search_paths; (void)dev_id; (void)value_name;
++    return VK_ERROR_INCOMPATIBLE_DRIVER;
++#if 0
+     VkResult res = VK_SUCCESS;
+     HKEY hkrKey = INVALID_HANDLE_VALUE;
+     DWORD requiredSize, data_type;
+@@ -254,6 +260,7 @@
+     loader_instance_heap_free(inst, manifest_path);
+     RegCloseKey(hkrKey);
+     return res;
++#endif
+ }
+ 
+ // Find the list of registry files (names VulkanDriverName/VulkanDriverNameWow) in hkr .
+@@ -269,6 +276,11 @@
+ // When done using the returned string list, the caller should free the pointer.
+ VkResult windows_get_device_registry_files(const struct loader_instance* inst, uint32_t log_target_flag,
+                                            struct loader_string_list* search_paths, LPCWSTR value_name) {
++    // ShizukuOS: there is no cfgmgr32 (no PnP device tree for display adapters); drivers come from
++    // HKLM\SOFTWARE\Khronos\Vulkan\Drivers only.
++    (void)inst; (void)log_target_flag; (void)search_paths; (void)value_name;
++    return VK_ERROR_INCOMPATIBLE_DRIVER;
++#if 0
+     const wchar_t* softwareComponentGUID = L"{5c4c3332-344d-483c-8739-259e934c9cc8}";
+     const wchar_t* displayGUID = L"{4d36e968-e325-11ce-bfc1-08002be10318}";
+ #if defined(CM_GETIDLIST_FILTER_PRESENT)
+@@ -389,6 +401,7 @@
+     }
+ 
+     return result;
++#endif
+ }
+ 
+ // Find the list of registry files (names within a key) in key "location".
+@@ -467,7 +480,7 @@
+     bool is_driver = !wcscmp(location, VK_DRIVERS_INFO_REGISTRY_LOC);
+     uint32_t log_target_flag = is_driver ? VULKAN_LOADER_DRIVER_BIT : VULKAN_LOADER_LAYER_BIT;
+ 
+-    if (is_driver) {
++    if (is_driver && fpCreateDXGIFactory1 != NULL) {
+         HRESULT hres = fpCreateDXGIFactory1(&IID_IDXGIFactory1, (void**)&dxgi_factory);
+         if (hres != S_OK) {
+             loader_log(inst, VULKAN_LOADER_WARN_BIT | log_target_flag, 0,
+@@ -510,7 +523,7 @@
+                             loader_log_wide(inst, VULKAN_LOADER_INFO_BIT | log_target_flag, 0,
+                                             L"Driver %ls is not recognized as a known driver. It will be assumed to be active",
+                                             name);
+-                        } else {
++                        } else if (dxgi_factory != NULL) {
+                             bool found_gpu = false;
+                             for (int j = 0;; ++j) {
+                                 IDXGIAdapter1* adapter;
+@@ -771,6 +784,21 @@
+         goto out;
+     }
+ 
++    // ShizukuOS: with no hardware driver registered, the software driver (lavapipe) that ships in the system directory.
++    if (data_file_type == LOADER_DATA_FILE_MANIFEST_DRIVER && search_paths.count == 0) {
++        char fallback[MAX_PATH + 32] = "";
++        UINT length = GetSystemDirectoryA(fallback, MAX_PATH);
++        if (length != 0 && length < MAX_PATH &&
++            SUCCEEDED(StringCchCatA(fallback, sizeof(fallback), "\\shzvk_lvp.json")) &&
++            GetFileAttributesA(fallback) != INVALID_FILE_ATTRIBUTES) {
++            vk_result = copy_data_file_info(inst, fallback, NULL, 0, &search_paths);
++            if (vk_result != VK_SUCCESS) {
++                goto out;
++            }
++            reg_result = VK_SUCCESS;
++        }
++    }
++
+     if ((VK_SUCCESS != reg_result && VK_SUCCESS != regHKR_result) || search_paths.count == 0) {
+         if (data_file_type == LOADER_DATA_FILE_MANIFEST_DRIVER) {
+             loader_log(inst, VULKAN_LOADER_ERROR_BIT | log_target_flag, 0,
+@@ -953,7 +981,7 @@
+     uint32_t icd_phys_devs_array_size = 0;
+     struct loader_icd_term* icd_term = NULL;
+     IDXGIFactory6* dxgi_factory = NULL;
+-    HRESULT hres = fpCreateDXGIFactory1(&IID_IDXGIFactory6, (void**)&dxgi_factory);
++    HRESULT hres = fpCreateDXGIFactory1 ? fpCreateDXGIFactory1(&IID_IDXGIFactory6, (void**)&dxgi_factory) : E_FAIL;
+     if (hres != S_OK) {
+         loader_log(inst, VULKAN_LOADER_INFO_BIT, 0, "Failed to create DXGI factory 6. Physical devices will not be sorted");
+         goto out;
+@@ -1035,7 +1063,7 @@
+ VkLoaderFeatureFlags windows_initialize_dxgi(void) {
+     VkLoaderFeatureFlags feature_flags = 0;
+     IDXGIFactory6* dxgi_factory = NULL;
+-    HRESULT hres = fpCreateDXGIFactory1(&IID_IDXGIFactory6, (void**)&dxgi_factory);
++    HRESULT hres = fpCreateDXGIFactory1 ? fpCreateDXGIFactory1(&IID_IDXGIFactory6, (void**)&dxgi_factory) : E_FAIL;
+     if (hres == S_OK) {
+         feature_flags |= VK_LOADER_FEATURE_PHYSICAL_DEVICE_SORTING;
+         dxgi_factory->lpVtbl->Release(dxgi_factory);
+--- a/loader/CMakeLists.txt
++++ b/loader/CMakeLists.txt
+@@ -425,7 +425,7 @@
+         target_link_libraries(vulkan PRIVATE OneCoreUAP.lib LIBCMT.LIB LIBCMTD.LIB LIBVCRUNTIME.LIB LIBUCRT.LIB)
+         set_target_properties(vulkan PROPERTIES LINK_FLAGS "/NODEFAULTLIB")
+     else()
+-       target_link_libraries(vulkan PRIVATE cfgmgr32)
++       # ShizukuOS: no cfgmgr32
+     endif()
+ 
+ else()
