@@ -30,6 +30,26 @@ pub fn log(msg: impl AsRef<str>) {
     let _ = out.flush();
 }
 
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn LockWorkStation() -> i32;
+    fn GetLastInputInfo(info: *mut [u32; 2]) -> i32;
+}
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetTickCount() -> u32;
+}
+
+pub fn lock_screen() -> bool {
+    unsafe { LockWorkStation() != 0 }
+}
+
+/// Milliseconds since the last key or mouse input.
+pub fn idle_ms() -> Option<u32> {
+    let mut info = [8u32, 0]; // LASTINPUTINFO { cbSize, dwTime }
+    unsafe { (GetLastInputInfo(&mut info) != 0).then(|| GetTickCount().wrapping_sub(info[1])) }
+}
+
 pub fn exists(path: &str) -> bool {
     unsafe { GetFileAttributesW(&HSTRING::from(path)) != INVALID_FILE_ATTRIBUTES }
 }

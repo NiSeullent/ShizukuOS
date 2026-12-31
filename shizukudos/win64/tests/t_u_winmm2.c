@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * winmm.dll wave and MIDI device APIs on a system without MIDI or wave-in drivers, with or without a wave-out device. The expectations are the documented results
+ * winmm.dll wave and MIDI device APIs on a system without MIDI-in or wave-in drivers, with or without a wave-out device
+ * (the software MIDI synthesizer is there exactly when the wave-out device is). The expectations are the documented results
  * for that situation (mmeapi.h): no devices are counted, an out-of-range device id is MMSYSERR_BADDEVICEID, the wave mapper
  * needs a driver (MMSYSERR_NODRIVER), the MIDI mapper reports MIDIERR_NODEVICE ("no MIDI port was found"), and a handle that no
  * open call returned is MMSYSERR_INVALHANDLE.
@@ -26,7 +27,7 @@ int main(void)
     const UINT waves = waveOutGetNumDevs();
     U_CHECK("waveOutGetNumDevs is 0 or 1", waves <= 1);
     U_CHECK("waveInGetNumDevs is 0", waveInGetNumDevs() == 0);
-    U_CHECK("midiOutGetNumDevs is 0 (no MIDI driver)", midiOutGetNumDevs() == 0);
+    U_CHECK("midiOutGetNumDevs matches the wave-out device (the software synthesizer)", midiOutGetNumDevs() == waves);
     U_CHECK("midiInGetNumDevs is 0", midiInGetNumDevs() == 0);
 
     memset(&fmt, 0, sizeof fmt);
@@ -53,12 +54,18 @@ int main(void)
     U_CHECK("waveOutClose(unknown handle)", waveOutClose(wo) == MMSYSERR_INVALHANDLE);
     U_CHECK("waveOutClose(NULL)", waveOutClose(0) == MMSYSERR_INVALHANDLE);
 
-    U_CHECK("midiOutOpen(device 0) is MMSYSERR_BADDEVICEID", midiOutOpen(&mo, 0, 0, 0, CALLBACK_NULL) == MMSYSERR_BADDEVICEID && mo == 0);
-    U_CHECK("midiOutOpen(MIDI_MAPPER) is MIDIERR_NODEVICE", midiOutOpen(&mo, MIDI_MAPPER, 0, 0, CALLBACK_NULL) == MIDIERR_NODEVICE);
+    if (!waves) {
+        U_CHECK("midiOutOpen(device 0) is MMSYSERR_BADDEVICEID", midiOutOpen(&mo, 0, 0, 0, CALLBACK_NULL) == MMSYSERR_BADDEVICEID && mo == 0);
+        U_CHECK("midiOutOpen(MIDI_MAPPER) is MIDIERR_NODEVICE", midiOutOpen(&mo, MIDI_MAPPER, 0, 0, CALLBACK_NULL) == MIDIERR_NODEVICE);
+        U_CHECK("midiOutGetDevCapsW(0) is MMSYSERR_BADDEVICEID", midiOutGetDevCapsW(0, &oc, sizeof oc) == MMSYSERR_BADDEVICEID);
+        U_CHECK("midiOutGetDevCapsW(MIDI_MAPPER) is MMSYSERR_NODRIVER", midiOutGetDevCapsW(MIDI_MAPPER, &oc, sizeof oc) == MMSYSERR_NODRIVER);
+    } else {
+        U_CHECK("midiOutOpen(device 1) is MMSYSERR_BADDEVICEID", midiOutOpen(&mo, 1, 0, 0, CALLBACK_NULL) == MMSYSERR_BADDEVICEID && mo == 0);
+        U_CHECK("midiOutGetDevCapsW(0) and (MIDI_MAPPER) describe the synthesizer",
+                midiOutGetDevCapsW(0, &oc, sizeof oc) == MMSYSERR_NOERROR && midiOutGetDevCapsW(MIDI_MAPPER, &oc, sizeof oc) == MMSYSERR_NOERROR);
+    }
     U_CHECK("midiOutOpen(NULL handle pointer) is MMSYSERR_INVALPARAM", midiOutOpen(0, 0, 0, 0, CALLBACK_NULL) == MMSYSERR_INVALPARAM);
     U_CHECK("midiInOpen(device 0) is MMSYSERR_BADDEVICEID", midiInOpen(&mi, 0, 0, 0, CALLBACK_NULL) == MMSYSERR_BADDEVICEID && mi == 0);
-    U_CHECK("midiOutGetDevCapsW(0) is MMSYSERR_BADDEVICEID", midiOutGetDevCapsW(0, &oc, sizeof oc) == MMSYSERR_BADDEVICEID);
-    U_CHECK("midiOutGetDevCapsW(MIDI_MAPPER) is MMSYSERR_NODRIVER", midiOutGetDevCapsW(MIDI_MAPPER, &oc, sizeof oc) == MMSYSERR_NODRIVER);
     U_CHECK("midiOutGetDevCapsW(NULL caps) is MMSYSERR_INVALPARAM", midiOutGetDevCapsW(0, 0, sizeof oc) == MMSYSERR_INVALPARAM);
     U_CHECK("midiInGetDevCapsW(0) is MMSYSERR_BADDEVICEID", midiInGetDevCapsW(0, &ic, sizeof ic) == MMSYSERR_BADDEVICEID);
     mo = (HMIDIOUT)(ULONG_PTR)0x1234;

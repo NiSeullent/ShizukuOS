@@ -336,6 +336,7 @@ static void report(uint32_t dev_id, int32_t x, int32_t y, int down, int canceled
     const uint32_t now = gq_time();
     touch_setup();
     if (!g_ready) return;
+    gin_note_input();                   /* a finger keeps the screen from locking, whatever takes it */
     if (x < 0) x = 0;
     if (y < 0) y = 0;
     if (x >= (int32_t)g_fb.width) x = (int32_t)g_fb.width - 1;
