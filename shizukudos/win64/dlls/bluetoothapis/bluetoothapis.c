@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * bluetoothapis.dll: the Windows Bluetooth radio and device functions, answered by BTHSVC.EXE over its pipe, plus
+ * bluetoothapis.dll: the Windows Bluetooth radio and device functions, answered by BTHSVC.EXE over its port, plus
  * the two ShizukuOS calls of shzbt.h that a settings page uses.
  *
  * Provided: radio enumeration and information, device enumeration (with inquiry), device information, removal,
@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <bluetoothapis.h>
 #include <string.h>
+#include "shzport.h"
 #include "shzbt.h"
 
 #ifndef DLLAPI
@@ -24,34 +25,18 @@ typedef struct {
 #define FIND_DEVICE 0x44465442u     /* 'BTFD' */
 #define FIND_RADIO 0x52465442u      /* 'BTFR' */
 
-static int exact(HANDLE h, void *buf, DWORD n, int write)
-{
-    BYTE *p = buf;
-    while (n) {
-        DWORD done = 0;
-        const BOOL ok = write ? WriteFile(h, p, n, &done, 0) : ReadFile(h, p, n, &done, 0);
-        if (!ok || !done) return 0;
-        p += done; n -= done;
-    }
-    return 1;
-}
-
 static DWORD exchange(const shzbt_request *q, shzbt_snapshot *out)
 {
-    HANDLE h = INVALID_HANDLE_VALUE;
-    DWORD err = ERROR_DEVICE_NOT_CONNECTED;
-    unsigned i;
-    for (i = 0; i < 20; ++i) {
-        h = CreateFileW(SHZBT_PIPE, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
-        if (h != INVALID_HANDLE_VALUE || GetLastError() != ERROR_PIPE_BUSY) break;
-        WaitNamedPipeW(SHZBT_PIPE, 100);
-    }
-    if (h == INVALID_HANDLE_VALUE) return ERROR_DEVICE_NOT_CONNECTED;       /* no adapter, so no service */
-    if (exact(h, (void *)q, sizeof *q, 1) && exact(h, out, sizeof *out, 0) && out->size == sizeof *out &&
-        out->protocol == SHZBT_PROTOCOL && out->count <= SHZBT_DEVICES)
-        err = ERROR_SUCCESS;
-    CloseHandle(h);
-    return err;
+    HANDLE port;
+    uint32_t got = 0;
+    NTSTATUS st;
+    if (NtShzPortOpen(&port, SHZBT_PORT, 0) < 0) return ERROR_DEVICE_NOT_CONNECTED;    /* no service manager */
+    st = shz_port_request(port, SHZBT_MSG, q, sizeof *q, out, sizeof *out, &got, 5000);
+    CloseHandle(port);
+    if (st < 0 || got != sizeof *out || out->size != sizeof *out || out->protocol != SHZBT_PROTOCOL ||
+        out->count > SHZBT_DEVICES)
+        return ERROR_DEVICE_NOT_CONNECTED;
+    return ERROR_SUCCESS;
 }
 
 DLLAPI DWORD WINAPI ShzBluetoothSnapshot(shzbt_snapshot *out)

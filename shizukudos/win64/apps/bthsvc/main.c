@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * BTHSVC.EXE: the Bluetooth service. Kernel64 starts it when an adapter appears and starts it again if it dies
- * (kernel64/bthci.c). It owns the protocol stack (bt_*.c), moves HCI packets through NtShzBluetooth and answers
- * programs on the named pipe of shzbt.h. Radio data is parsed only here, never in the kernel.
+ * BTHSVC.EXE: the Bluetooth service of the port "shz.bluetooth", started and restarted by shzlaunchd
+ * (win64/services/bluetooth.ini). It owns the protocol stack (bt_*.c), moves HCI packets through NtShzBluetooth and
+ * answers programs on its port (shzbt.h). Radio data is parsed only here, never in the kernel.
  */
 #include <windows.h>
 #include <bcrypt.h>
 #include <string.h>
 #include "shzcrt.h"
+#include "shzport.h"
 #include "shzbt.h"
 #include "bt.h"
 #include "../../../abi/shz_bt.h"
@@ -15,7 +16,6 @@ extern LONG NTAPI NtShzBluetooth(ULONG op, shz_bt_call *call);
 
 #define SETTINGS_HEADER 8u                  /* 'S' 'H' 'Z' 'S', version 1, enabled, 0, 0 */
 #define HID_MAP 8u
-#define PIPE_THREADS 4
 
 static CRITICAL_SECTION lock;               /* the stack is single threaded */
 static struct bt_stack *stack;
@@ -189,42 +189,55 @@ static int perform(const shzbt_request *q)
     }
 }
 
-static int pipe_exact(HANDLE h, void *buf, DWORD n, int write)
+static DWORD WINAPI port_thread(void *arg)
 {
-    uint8_t *p = buf;
-    while (n) {
-        DWORD done = 0;
-        const BOOL ok = write ? WriteFile(h, p, n, &done, 0) : ReadFile(h, p, n, &done, 0);
-        if (!ok || !done) return 0;
-        p += done; n -= done;
-    }
-    return 1;
-}
-
-static DWORD WINAPI pipe_thread(void *unused)
-{
-    static const DWORD buffer = sizeof(shzbt_snapshot) + 64;
-    shzbt_snapshot *reply = shz_malloc(sizeof *reply);
-    (void)unused;
-    if (!reply) return 1;
+    const HANDLE port = arg;
+    static shzbt_snapshot snapshot;         /* this thread only */
     for (;;) {
         shzbt_request q;
-        HANDLE h = CreateNamedPipeW(SHZBT_PIPE, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                                    PIPE_UNLIMITED_INSTANCES, buffer, buffer, 0, 0);
-        if (h == INVALID_HANDLE_VALUE) { Sleep(1000); continue; }
-        if ((ConnectNamedPipe(h, 0) || GetLastError() == ERROR_PIPE_CONNECTED) &&
-            pipe_exact(h, &q, sizeof q, 0) && q.size == sizeof q && q.protocol == SHZBT_PROTOCOL) {
+        shz_port_msg m, r;
+        unsigned i;
+        int ok;
+        memset(&q, 0, sizeof q);
+        memset(&m, 0, sizeof m);
+        m.size = sizeof m;
+        m.data = (uint64_t)(uintptr_t)&q;
+        m.data_capacity = sizeof q;
+        {
+            const NTSTATUS st = NtShzPortReceive(port, &m, 0);
+            if (st == (NTSTATUS)0xC0000023) {                  /* longer than any request: take it and drop it */
+                static uint8_t bin[SHZ_PORT_MAX_DATA];
+                m.data = (uint64_t)(uintptr_t)bin;
+                m.data_capacity = sizeof bin;
+                if (NtShzPortReceive(port, &m, 0) != 0) continue;
+                m.type = 0;
+            } else if (st != 0) {
+                Sleep(100);
+                continue;
+            }
+        }
+        for (i = 0; i < m.handle_count; ++i) CloseHandle((HANDLE)(uintptr_t)m.handles[i]);
+        if (!m.reply) continue;                    /* Kernel64 saying that an adapter appeared: we are running */
+        ok = m.type == SHZBT_MSG && m.data_length == sizeof q && q.size == sizeof q && q.protocol == SHZBT_PROTOCOL;
+        /* A sandboxed or unidentified sender may look but not change anything. */
+        if (ok && q.op != SHZBT_OP_SNAPSHOT && (m.sender_flags & (SHZ_PORT_SENDER_SANDBOXED | SHZ_PORT_SENDER_UNKNOWN)))
+            ok = 0;
+        memset(&r, 0, sizeof r);
+        r.size = sizeof r;
+        if (ok) {
             EnterCriticalSection(&lock);
             {
-                const int status = perform(&q);      /* first, so the snapshot shows its effect */
-                fill_snapshot(reply, status);
+                const int status = perform(&q);    /* first, so the snapshot shows its effect */
+                fill_snapshot(&snapshot, status);
             }
+            if (keys_dirty) save_settings();
             LeaveCriticalSection(&lock);
-            if (pipe_exact(h, reply, sizeof *reply, 1)) FlushFileBuffers(h);
+            r.data = (uint64_t)(uintptr_t)&snapshot;
+            r.data_length = sizeof snapshot;
         }
-        DisconnectNamedPipe(h);
-        CloseHandle(h);
+        NtShzPortReply((HANDLE)(uintptr_t)m.reply, &r);
     }
+    return 0;
 }
 
 /* --------------------------------------------------------------------------------------------------- the loop ---- */
@@ -240,15 +253,17 @@ int main(int argc, char **argv)
 {
     static uint8_t packet[SHZ_BT_DATA_MAX];
     struct bt_port port;
+    HANDLE receive, thread;
     shz_bt_call open;
     char name[BT_NAME_MAX];
     WCHAR wide[32];
     DWORD chars = 32;
-    int i;
     (void)argc; (void)argv;
 
+    if (shz_service_checkin(SHZBT_PORT, &receive) < 0) return 2;     /* not started by shzlaunchd */
     memset(&open, 0, sizeof open);
-    if (kernel_call(SHZ_BT_OPEN, &open) < 0) return 2;    /* not started by the kernel: nothing to do */
+    open.data = (uint64_t)(uintptr_t)receive;
+    if (kernel_call(SHZ_BT_OPEN, &open) < 0) return 2;
     InitializeCriticalSection(&lock);
     stack = shz_calloc(1, bt_stack_size());
     if (!stack) return 1;
@@ -266,20 +281,19 @@ int main(int argc, char **argv)
     port.changed = port_changed;
     bt_init(stack, &port, name);
     load_settings();
-    for (i = 0; i < PIPE_THREADS; ++i) {
-        HANDLE t = CreateThread(0, 0, pipe_thread, 0, 0, 0);
-        if (t) CloseHandle(t);
-    }
     if (open.id) {
         EnterCriticalSection(&lock);
         adapter_appeared();
         LeaveCriticalSection(&lock);
     }
+    thread = CreateThread(0, 0, port_thread, receive, 0, 0);
+    if (!thread) return 1;
+    CloseHandle(thread);
     for (;;) {
         shz_bt_call c;
         unsigned k;
         memset(&c, 0, sizeof c);
-        c.timeout_ms = 50;
+        c.timeout_ms = present ? 50 : SHZ_BT_WAIT_MAX_MS;
         c.data = (uint64_t)(uintptr_t)packet; c.capacity = sizeof packet;
         if (kernel_call(SHZ_BT_WAIT, &c) < 0) return 4;
         EnterCriticalSection(&lock);

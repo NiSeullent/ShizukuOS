@@ -2,9 +2,10 @@
  * Kernel64 side of Bluetooth. The kernel part is only what cannot run in a program: the queue between the adapter's
  * transport and the protocol stack, the hand-over of paired HID devices to the input system (which needs kernel64/
  * hid_input.h) and the pairing record in the walled account directory. The protocol stack, pairing and every parser
- * of radio data are in BTHSVC.EXE, which this file starts when an adapter appears and restarts when it dies.
+ * of radio data are in BTHSVC.EXE. shzlaunchd starts and restarts it (win64/services/bluetooth.ini); this file sends
+ * its port a message when an adapter appears, so that bonded keyboards work without any program asking.
  *
- * Syscall NtShzBluetooth (abi/shz_bt.h) is accepted only from the process started here.
+ * Syscall NtShzBluetooth (abi/shz_bt.h) is accepted only from the process that holds that port's receive right.
  */
 #include "proc_internal.h"
 #include "bthci.h"
@@ -12,18 +13,12 @@
 #include "sfs_mount.h"
 #include "../abi/shz_bt.h"
 
-/* The bus-independent HID layer is optional at link time: without it, keyboards and mice are refused. */
-#pragma weak k64_hid_attach
-#pragma weak k64_hid_input
-#pragma weak k64_hid_poll
-#pragma weak k64_hid_detach
+int shz_port_notify(const char *name, uint32_t type);                                   /* ipc_port.c */
+int shz_port_holds_receive(process_t *p, uint64_t handle, const char *name);
 
-#define SERVICE_PATH "C:\\SHZ\\SYS64\\BTHSVC.EXE"
 #define KEYS_RECORD "BTKEYS"
 #define QUEUE_SLOTS 128u
 #define HID_MAX 8u
-#define RESTART_WINDOW_MS 60000u
-#define RESTART_LIMIT 5u
 #define STATUS_BT_WRITE_PROTECTED ((int32_t)0xC00000A2)     /* STATUS_MEDIA_WRITE_PROTECTED */
 #define STATUS_BT_NOT_CONNECTED ((int32_t)0xC000009D)       /* STATUS_DEVICE_NOT_CONNECTED */
 #define STATUS_BT_BUSY ((int32_t)0x80000011)                /* STATUS_DEVICE_BUSY */
@@ -43,9 +38,10 @@ static struct k64_bt_transport adapter;
 static int adapter_present;
 static uint32_t generation, seen_generation;
 
-static process_t *service;          /* valid from creation until proc_wait() below */
+static process_t *service;          /* the process that opened; cleared by bt_process_teardown() */
 static int hid_ids[HID_MAX];
-static int supervisor_started;
+static ksem_t wake;
+static int waker_started;
 
 /* ------------------------------------------------------------------------------------------------ event queue ---- */
 
@@ -113,7 +109,6 @@ static int32_t hid_attach(const uint8_t *descriptor, uint32_t length, uint16_t v
     struct k64_hid_transport transport;
     unsigned i;
     int got;
-    if (!&k64_hid_attach) return STATUS_NOT_IMPLEMENTED;
     mutex_lock(&hid_lock);
     for (i = 0; i < HID_MAX && hid_ids[i]; ++i) {}
     if (i == HID_MAX) { mutex_unlock(&hid_lock); return STATUS_INSUFFICIENT_RESOURCES; }
@@ -129,7 +124,19 @@ static int32_t hid_attach(const uint8_t *descriptor, uint32_t length, uint16_t v
 
 /* ------------------------------------------------------------------------------------------------- transport ----- */
 
-static void supervisor(void *arg);
+/* The service is wanted: post its port until that works (shzlaunchd may not have created it yet this early). */
+static void waker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        unsigned tries;
+        sem_wait(&wake);
+        for (tries = 0; tries < 600u && adapter_present && !service; ++tries) {
+            if (!shz_port_notify(SHZ_BT_PORT, 0)) break;
+            thread_sleep_ms(500);
+        }
+    }
+}
 
 int k64_bt_adapter_add(const struct k64_bt_transport *transport)
 {
@@ -141,12 +148,13 @@ int k64_bt_adapter_add(const struct k64_bt_transport *transport)
     adapter_present = 1;
     ++generation;
     queue_flush_locked();
-    start = !supervisor_started;
-    supervisor_started = 1;
+    start = !waker_started;
+    waker_started = 1;
     mutex_unlock(&lock);
     sem_post(&ready);
     kprintf("K64 bluetooth: adapter %04x:%04x\n", (unsigned)transport->vendor, (unsigned)transport->product);
-    if (start && !thread_create("bt-supervisor", supervisor, 0)) kprintf("K64 bluetooth: no supervisor thread\n");
+    if (start && !thread_create("bt-wake", waker, 0)) kprintf("K64 bluetooth: no thread to start the service\n");
+    sem_post(&wake);
     return 0;
 }
 
@@ -169,66 +177,38 @@ void k64_bt_adapter_remove(void)
     kprintf("K64 bluetooth: adapter removed\n");
 }
 
-/* ------------------------------------------------------------------------------------------------ supervision ---- */
-
-static int start_service(void)
+void k64_bt_poll(void)
 {
-    ldr_create_ex_t ex;
-    process_t *p = 0;
-    thread_t *t = 0;
-    int32_t st;
-    memset(&ex, 0, sizeof ex);
-    ex.suspended = 1;                       /* `service` must be set before its first syscall */
-    st = ldr_create_process_ex(0, SERVICE_PATH, "BTHSVC.EXE", "C:\\SHZ\\SYS64", &ex, &p, &t);
-    if (st || !p || !t) {
-        kprintf("K64 bluetooth: BTHSVC.EXE did not start (%x)\n", (uint32_t)st);
-        return -1;
-    }
-    mutex_lock(&lock);
-    queue_flush_locked();
-    seen_generation = generation - 1u;      /* the new process is told about the adapter */
-    service = p;
-    mutex_unlock(&lock);
-    thread_resume(t);
-    return 0;
+    unsigned i;
+    mutex_lock(&hid_lock);
+    for (i = 0; i < HID_MAX; ++i) if (hid_ids[i]) k64_hid_poll(hid_ids[i]);
+    mutex_unlock(&hid_lock);
 }
 
-static void supervisor(void *arg)
+/* process_teardown(): a dead service leaves no key held down and no queued radio data for its successor. */
+void bt_process_teardown(process_t *p)
 {
-    uint64_t now = 0, window = 0, next_start = 0;
-    unsigned exits = 0;
-    (void)arg;
-    for (;;) {
-        unsigned step, i, hid = 0;
-        if (service && service->terminated && !service->threads_alive) {
-            process_t *p = service;
-            int64_t code = 0;
-            int faulted = 0;
-            hid_release_all();
-            mutex_lock(&lock);
-            service = 0;
-            queue_flush_locked();
-            mutex_unlock(&lock);
-            proc_wait(p->pid, &code, &faulted);
-            kprintf("K64 bluetooth: BTHSVC.EXE ended (exit %d, faulted %d)\n", (int)code, faulted);
-            if (now - window > RESTART_WINDOW_MS) { window = now; exits = 0; }
-            ++exits;
-            next_start = now + 1000u * exits;
-            if (exits > RESTART_LIMIT) {
-                kprintf("K64 bluetooth: BTHSVC.EXE keeps ending, waiting a minute\n");
-                next_start = now + RESTART_WINDOW_MS;
-            }
-        }
-        if (!service && adapter_present && now >= next_start && start_service()) next_start = now + 5000u;
-        if (&k64_hid_poll) {
-            mutex_lock(&hid_lock);
-            for (i = 0; i < HID_MAX; ++i) if (hid_ids[i]) { k64_hid_poll(hid_ids[i]); hid = 1; }
-            mutex_unlock(&hid_lock);
-        }
-        step = hid ? 5u : 50u;
-        thread_sleep_ms(step);
-        now += step;
-    }
+    if (p != service) return;
+    hid_release_all();
+    mutex_lock(&lock);
+    service = 0;
+    queue_flush_locked();
+    mutex_unlock(&lock);
+    sem_post(&wake);                        /* a clean exit is not restarted by itself */
+}
+
+static int32_t open_service(process_t *cur, shz_bt_call *c)
+{
+    if (!shz_port_holds_receive(cur, c->data, SHZ_BT_PORT)) return STATUS_ACCESS_DENIED;
+    mutex_lock(&lock);
+    service = cur;
+    queue_flush_locked();
+    seen_generation = generation;
+    c->id = adapter_present;
+    c->vendor = adapter_present ? adapter.vendor : 0;
+    c->product = adapter_present ? adapter.product : 0;
+    mutex_unlock(&lock);
+    return STATUS_SUCCESS;
 }
 
 /* ---------------------------------------------------------------------------------------------------- syscall ---- */
@@ -323,19 +303,11 @@ int32_t sys_ext_bt(process_t *cur, struct regs *r, uint32_t num, uint64_t a1, ui
     int slot;
     (void)r; (void)a3; (void)a4;
     if (num != SYS_NtShzBluetooth) return STATUS_INVALID_SYSTEM_SERVICE;
-    if (!service || cur != service) return STATUS_ACCESS_DENIED;
+    if (a1 != SHZ_BT_OPEN && (!service || cur != service)) return STATUS_ACCESS_DENIED;
     if (copy_from_user(cur, &c, a2, sizeof c)) return STATUS_ACCESS_VIOLATION;
     if (c.size != sizeof c || c.version != SHZ_BT_ABI_VERSION || c.reserved) return STATUS_INVALID_PARAMETER;
     switch (a1) {
-    case SHZ_BT_OPEN:
-        mutex_lock(&lock);
-        seen_generation = generation;
-        c.id = adapter_present;
-        c.vendor = adapter_present ? adapter.vendor : 0;
-        c.product = adapter_present ? adapter.product : 0;
-        mutex_unlock(&lock);
-        st = STATUS_SUCCESS;
-        break;
+    case SHZ_BT_OPEN: st = open_service(cur, &c); break;
     case SHZ_BT_WAIT: st = wait_event(cur, &c); break;
     case SHZ_BT_SEND:
     case SHZ_BT_HID_ATTACH:

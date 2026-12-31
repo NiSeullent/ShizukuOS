@@ -4,7 +4,8 @@
  *   btctl                      state of the radio and the devices
  *   btctl on | off
  *   btctl scan [seconds]       search (default 10 s), then list
- *   btctl pair ADDRESS         pair and wait; asks the questions the pairing needs
+ *   btctl pair ADDRESS [keys]  pair and wait; asks the questions the pairing needs. "keys" then waits for the
+ *                              letter A from the new keyboard, to show that it types.
  *   btctl connect | disconnect | forget ADDRESS
  *   btctl discoverable on|off
  */
@@ -81,10 +82,51 @@ static uint32_t read_number(void)
     return v;
 }
 
-static int pair(const uint8_t a[6], uint8_t type)
+/* The radio needs a moment after the service started; an unknown device needs a search first. */
+static void ready(const uint8_t a[6])
+{
+    uint32_t i;
+    for (i = 0; i < 40u && s.present && s.state == SHZBT_STATE_STARTING; ++i) {
+        Sleep(250);
+        if (ShzBluetoothSnapshot(&s)) return;
+    }
+    if (find(a) || s.state != SHZBT_STATE_ON || ShzBluetoothControl(SHZBT_OP_SCAN, 0, 0, 1, 0, 0, &s)) return;
+    for (i = 0; i < 40u && !find(a); ++i) {
+        Sleep(250);
+        if (ShzBluetoothSnapshot(&s)) return;
+    }
+    ShzBluetoothControl(SHZBT_OP_SCAN, 0, 0, 0, 0, 0, &s);
+}
+
+/* Key state is only given to the foreground window's program, so this needs a window to type into. */
+static int watch_keys(void)
+{
+    uint32_t waited;
+    MSG m;
+    const HWND w = CreateWindowExW(0, L"STATIC", L"Bluetooth: press A", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 80, 80,
+                                   360, 120, 0, 0, 0, 0);
+    if (!w) { shz_puts("No window to type into.\n"); return 1; }
+    SetForegroundWindow(w);
+    shz_puts("Press A on the keyboard.\n");
+    for (waited = 0; waited < 20000u; waited += 20u) {
+        while (PeekMessageW(&m, 0, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+        if (GetAsyncKeyState('A') & 0x8001) { shz_puts("Key A seen.\n"); return 0; }
+        Sleep(20);
+    }
+    shz_puts("No key arrived.\n");
+    return 1;
+}
+
+static int pair(const uint8_t a[6])
 {
     uint32_t asked = 0, waited;
-    DWORD err = ShzBluetoothControl(SHZBT_OP_PAIR, a, type, 0, 0, 0, &s);
+    const shzbt_device *known;
+    uint8_t type;
+    DWORD err;
+    ready(a);
+    known = find(a);
+    type = known ? known->address_type : 0;
+    err = ShzBluetoothControl(SHZBT_OP_PAIR, a, type, 0, 0, 0, &s);
     if (err) { printf("Pairing could not start (error %u).\n", (unsigned)err); return 1; }
     for (waited = 0; waited < 60000u; waited += 250u) {
         const shzbt_device *d = find(a);
@@ -116,9 +158,16 @@ static int pair(const uint8_t a[6], uint8_t type)
 int main(int argc, char **argv)
 {
     uint8_t a[6];
-    DWORD err = ShzBluetoothSnapshot(&s);
+    DWORD err;
     const char *cmd = argc > 1 ? argv[1] : "";
-    uint32_t op = 0, arg = 0;
+    uint32_t op = 0, arg = 0, i;
+    /* Kernel64 starts USB with the input system, which a console program has not necessarily touched yet. */
+    (void)GetAsyncKeyState(0);
+    err = ShzBluetoothSnapshot(&s);
+    for (i = 0; i < 40u && !strcmp(cmd, "pair") && (err || !s.present); ++i) {
+        Sleep(250);
+        err = ShzBluetoothSnapshot(&s);
+    }
     if (err) { shz_puts("No Bluetooth adapter.\n"); return 2; }
     if (!*cmd) { show(); return 0; }
     if (!strcmp(cmd, "on") || !strcmp(cmd, "off")) {
@@ -137,9 +186,10 @@ int main(int argc, char **argv)
         show();
         return 0;
     } else if (argc > 2 && address_parse(argv[2], a)) {
-        const shzbt_device *d = find(a);
-        const uint8_t type = d ? d->address_type : 0;
-        if (!strcmp(cmd, "pair")) return pair(a, type);
+        if (!strcmp(cmd, "pair")) {
+            const int rc = pair(a);
+            return !rc && argc > 3 && !strcmp(argv[3], "keys") ? watch_keys() : rc;
+        }
         if (!strcmp(cmd, "connect")) op = SHZBT_OP_CONNECT;
         else if (!strcmp(cmd, "disconnect")) op = SHZBT_OP_DISCONNECT;
         else if (!strcmp(cmd, "forget")) op = SHZBT_OP_FORGET;

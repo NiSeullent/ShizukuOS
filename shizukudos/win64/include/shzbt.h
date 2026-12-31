@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * ShizukuOS Bluetooth for programs: the pipe protocol between BTHSVC.EXE and its clients, and the two calls
+ * ShizukuOS Bluetooth for programs: the port protocol between BTHSVC.EXE and its clients, and the two calls
  * bluetoothapis.dll exports on top of the Windows API so that a settings page can do everything: a snapshot of the
  * radio, the devices and the question waiting for an answer, and one control call.
  *
@@ -11,7 +11,9 @@
 #define SHZBT_API_H
 #include <stdint.h>
 
-#define SHZBT_PIPE L"\\\\.\\pipe\\shzbth"
+/* A call on the port (docs/SERVICES.md): type SHZBT_MSG, data a shzbt_request; the reply data is a shzbt_snapshot. */
+#define SHZBT_PORT "shz.bluetooth"
+#define SHZBT_MSG 1u
 #define SHZBT_PROTOCOL 1u
 #define SHZBT_DEVICES 32u
 #define SHZBT_NAME 64u                  /* UTF-8, zero terminated */
