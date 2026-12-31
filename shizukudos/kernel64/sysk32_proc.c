@@ -800,9 +800,12 @@ int32_t k32_query(process_t *cur, struct regs *r, uint64_t cls, uint64_t h, uint
             if (!st) {
                 e[1] = 0;
                 v = e[0] < USER_TOP ? vad_find(p, e[0] & ~(PAGE_SIZE - 1)) : 0;
-                if (v && vm_lookup(p->pml4, e[0], &flags) && (flags & PT_U)) {
+                uint64_t pa;
+                if (v && (pa = vm_lookup(p->pml4, e[0], &flags)) && (flags & PT_U)) {
+                    const uint64_t sharers = pmm_frame_sharers(pa & ~0xfffull);
                     e[1] = 1ull                                        /* Valid */
-                         | (1ull << 1)                                 /* ShareCount 1: only this process maps the page */
+                         | ((sharers > 7 ? 7 : sharers) << 1)          /* ShareCount */
+                         | (sharers > 1 ? 1ull << 15 : 0)              /* Shared */
                          | ((uint64_t)(v->prot & 0x7ff) << 4);         /* Win32Protection */
                     if (vlock_find(p, e[0] & ~(PAGE_SIZE - 1)) >= 0) e[1] |= 1ull << 22;       /* Locked */
                 }

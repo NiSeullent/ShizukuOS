@@ -30,6 +30,11 @@
 - AP가 커널 코드(syscall, page fault)를 실행하기 전에 남은 일: 객체의 대기·신호 상태의 SMP 보호, `vad_find`를 lock 없이 부르는 호출자 정리, `sysk32_proc.c`의 전체 commit 합산 보호.
 - 시험: `shz.smp=dispatch`의 `SMP-DISPATCH vm` 줄(`smp_vm_test.c`). lock을 빼면 4코어 부팅이 panic·fault·정지로 실패한다.
 
+- 이미지(VK_IMAGE) 페이지는 내용이 같으면 프로세스들이 한 프레임을 나눠 쓴다(copy-on-write, `mem.c` `pmm_share_frame`). 공유
+  프레임의 사용자 매핑은 항상 읽기 전용이다(`vm_map`이 `PT_W`를 지운다). 커널이 direct map으로 사용자 이미지 페이지에 쓸 때는
+  반드시 `image_kpage`/`image_poke`를 쓴다. 쓰기 fault와 이 경로가 먼저 사본을 만든다. `pmm_free()`는 공유 프레임의 매핑 하나만 뺀다.
+  `vm_lookup`으로 얻은 포인터에 직접 쓰면 다른 프로세스의 코드나 데이터를 바꾼다.
+
 ## 객체 잠금 (`ob_lock`)
 
 - `objects.c`의 ticket lock 하나가 이름 목록, 핸들 표, 객체의 마지막 참조 해제를 지킨다. 참조 수는 atomic이라 마지막이 아닌 `ob_ref`·`ob_deref`는 잠금이 없다.
