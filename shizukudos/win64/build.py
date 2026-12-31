@@ -403,8 +403,10 @@ def build_desktop(crt_obj):
 RUST_SHELL_TARGET = "x86_64-pc-windows-gnu"
 
 
-# cargo package -> (name in the image, name cargo gives it). The shell starts the others when they are there.
-RUST_PACKAGES = {"shz-shell": ("SHZSHELL.EXE", "shzshell.exe"), "shz-touch": ("SHZTOUCH.EXE", "shztouch.exe")}
+# cargo package -> the programs it gives: (name in the image, name cargo gives it). The shell starts SHZTOUCH and
+# SHZWIDGT when they are there. SHZUPTIM is the sample widget provider (docs/WIDGETS.md).
+RUST_PACKAGES = {"shz-shell": [("SHZSHELL.EXE", "shzshell.exe")], "shz-touch": [("SHZTOUCH.EXE", "shztouch.exe")],
+                 "shz-widgets": [("SHZWIDGT.EXE", "shzwidgets.exe"), ("SHZUPTIM.EXE", "shzuptime.exe")]}
 
 
 def build_rust_shell():
@@ -425,7 +427,8 @@ def build_rust_shell():
                RUSTFLAGS=f"-C link-arg=-Wl,--no-insert-timestamp --remap-path-prefix={root}=shell")
     subprocess.run([cargo, "build", "--release", "--locked", "--target", RUST_SHELL_TARGET,
                     *[a for package in RUST_PACKAGES for a in ("-p", package)]], cwd=root, env=env, check=True)
-    exes = {image: target / RUST_SHELL_TARGET / "release" / built for image, built in RUST_PACKAGES.values()}
+    exes = {image: target / RUST_SHELL_TARGET / "release" / built
+            for programs in RUST_PACKAGES.values() for image, built in programs}
     return exes, {image: sha256_file(exe) for image, exe in exes.items()}
 
 
@@ -681,6 +684,7 @@ def main():
     packed = {path.upper() for path, _ in files}     # wineport may already pack NotoSans.ttf (same pinned file)
     files += [f for f in load_gfxlibs().font_files(gfx.tree) if f[0].upper() not in packed]
     files += design_files()
+    files += [(f"\\SHZ\\WIDGETS\\{p.name}", p.read_bytes()) for p in sorted((REPO / "shell" / "widgets").glob("*.widget"))]
     files += service_files()
     files += trust_files
     files += catalog_files

@@ -171,6 +171,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "shz-widgets"
+version = "0.10.1"
+dependencies = [
+ "macrust-ui",
+ "shz-overlay",
+ "windows",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,5 +1,6 @@
 //! The Windows side of SHZTOUCH.EXE. One thread: a hidden controller window
-//! for gestures, broadcasts and the timer, and the keyboard's window.
+//! for gestures, broadcasts and the timer, and the keyboard's window. The
+//! shell holds Win+Ctrl+T and Win+Ctrl+K and broadcasts them.
 
 mod apps;
 mod keys;
@@ -14,14 +15,13 @@ use shz_overlay::surface::Surface;
 use shz_overlay::{settings, win as sys};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_CONTROL, MOD_NOREPEAT, MOD_WIN, RegisterHotKey, VK_K, VK_T};
 use windows::Win32::UI::Input::Touch::{
     CloseTouchInputHandle, GetTouchInputInfo, HTOUCHINPUT, REGISTER_TOUCH_WINDOW_FLAGS, RegisterTouchWindow,
     TOUCHEVENTF_DOWN, TOUCHEVENTF_UP, TOUCHINPUT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetMessageW, GetSystemMetrics, MA_NOACTIVATE,
-    MSG, PostQuitMessage, SM_CXSCREEN, SM_CYSCREEN, SetTimer, TranslateMessage, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY,
+    MSG, PostQuitMessage, SM_CXSCREEN, SM_CYSCREEN, SetTimer, TranslateMessage, WM_DESTROY, WM_DISPLAYCHANGE,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_TIMER, WM_TOUCH, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_POPUP,
 };
@@ -278,10 +278,6 @@ impl App {
                 self.repeat_tick();
                 self.poll();
             }
-            WM_HOTKEY => match wp.0 {
-                1 => self.toggle_tablet(),
-                _ => self.show_keyboard(!self.panel_open),
-            },
             WM_DISPLAYCHANGE => {
                 self.screen = screen_size();
                 if self.panel_open {
@@ -399,9 +395,6 @@ pub fn run() {
         .unwrap_or(false);
     // SAFETY: our own window.
     unsafe {
-        let m = MOD_WIN | MOD_CONTROL | MOD_NOREPEAT;
-        let _ = RegisterHotKey(Some(controller), 1, m, VK_T.0 as u32);
-        let _ = RegisterHotKey(Some(controller), 2, m, VK_K.0 as u32);
         SetTimer(Some(controller), TIMER_POLL, 100, None);
     }
     log(format!("READY gestures={}", gestures as u8));

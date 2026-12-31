@@ -92,6 +92,13 @@ static void play_track(int n)
     shzm_get_info(player, &info);
     if (info.title[0]) ak_copy(tracks[n].title, SHZM_TEXT, info.title);
     if (!info.has_cover || !shzm_thumbnail(tracks[n].path, 380, 380, &cover, &cover_w, &cover_h)) cover = NULL;
+    {   /* the window's title names the track (the Dock, the switcher and the music widget show it) */
+        WCHAR t[MAX_PATH + 16];
+        if (tracks[n].title[0]) ak_copy(t, MAX_PATH, tracks[n].title);
+        else display_name(t, MAX_PATH, tracks[n].path);
+        ak_cat(t, MAX_PATH + 16, L" - 음악");
+        SetWindowTextW(wnd, t);
+    }
 }
 
 static void toggle(void)
@@ -354,6 +361,14 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         if (id) command(id);
         InvalidateRect(w, NULL, FALSE);
         return 0;
+    case WM_APPCOMMAND:                 /* media keys and the music widget */
+        id = GET_APPCOMMAND_LPARAM(lp) == APPCOMMAND_MEDIA_PLAY_PAUSE ? ID_PLAY
+             : GET_APPCOMMAND_LPARAM(lp) == APPCOMMAND_MEDIA_NEXTTRACK ? ID_NEXT
+             : GET_APPCOMMAND_LPARAM(lp) == APPCOMMAND_MEDIA_PREVIOUSTRACK ? ID_PREV : 0;
+        if (!id) break;
+        command(id);
+        InvalidateRect(w, NULL, FALSE);
+        return TRUE;
     case WM_DESTROY:
         KillTimer(w, 1);
         stop_playback();

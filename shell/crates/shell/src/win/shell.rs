@@ -23,6 +23,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey, VK_A,
     VK_BACK, VK_CONTROL, VK_D, VK_DELETE, VK_DOWN, VK_E, VK_END, VK_ESCAPE, VK_HOME, VK_I, VK_LEFT, VK_LWIN, VK_MENU, VK_N,
     VK_NEXT, VK_PRIOR, VK_R, VK_RETURN, VK_RIGHT, VK_RWIN, VK_S, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP,
+    VK_K, VK_T, VK_W,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, KillTimer, HWND_BROADCAST, MA_NOACTIVATE, PostMessageW, RegisterWindowMessageW, SM_CXSCREEN, SM_CYSCREEN, SetForegroundWindow, SetTimer, WINDOW_EX_STYLE, WM_CHAR, WM_HOTKEY, WM_KEYDOWN, WM_SETTINGCHANGE,
@@ -38,6 +39,14 @@ use super::overview::{Card, Overview};
 use super::settings::{self, Settings};
 use super::surface::{CLASS, DOCK_CLASS, MENUBAR_CLASS, Surface};
 use super::{fonts, sys, tasks, wallpaper};
+
+/// Tells the companion programs, by the registered message they listen for.
+fn broadcast(name: &str) {
+    unsafe {
+        let msg = RegisterWindowMessageW(&windows::core::HSTRING::from(name));
+        let _ = PostMessageW(Some(HWND_BROADCAST), msg, WPARAM(0), LPARAM(0));
+    }
+}
 
 /// How much larger the desktop is drawn for fingers.
 const TABLET_SCALE: f32 = 1.3;
@@ -62,6 +71,9 @@ const HK_SHOT: i32 = 17;
 const HK_OVERVIEW2: i32 = 18;
 const HK_RUN: i32 = 19;
 const HK_SNIP: i32 = 20;
+const HK_WIDGETS: i32 = 22;
+const HK_TABLET: i32 = 23;
+const HK_KEYBOARD: i32 = 24;
 
 /// The snipping tool: PrtSc captures the whole screen, Win+Shift+S a dragged rectangle.
 const SNIP: &str = "C:\\SHZ\\SYS64\\SNIP.EXE";
@@ -382,7 +394,7 @@ impl Shell {
 
     fn register_keys(&mut self) {
         let win = MOD_WIN | MOD_NOREPEAT;
-        let keys: [(i32, HOT_KEY_MODIFIERS, u16); 20] = [
+        let keys: [(i32, HOT_KEY_MODIFIERS, u16); 23] = [
             (HK_WIN, win, VK_LWIN.0),
             (HK_SEARCH, win, VK_SPACE.0),
             (HK_APPS, MOD_CONTROL | MOD_NOREPEAT, VK_ESCAPE.0),
@@ -403,6 +415,11 @@ impl Shell {
             (HK_SNIP, win | MOD_SHIFT, VK_S.0),
             (HK_RUN, win, VK_R.0),
             (HK_OVERVIEW2, MOD_CONTROL | MOD_NOREPEAT, VK_UP.0),
+            // SHZTOUCH.EXE and SHZWIDGT.EXE act on these. Registered here so that Win used with them does not
+            // open the apps on release.
+            (HK_WIDGETS, win, VK_W.0),
+            (HK_TABLET, win | MOD_CONTROL, VK_T.0),
+            (HK_KEYBOARD, win | MOD_CONTROL, VK_K.0),
         ];
         let mut on = 0;
         for (id, m, vk) in keys {
@@ -1218,6 +1235,9 @@ impl Shell {
             HK_SHOT => self.snip("/full"),
             HK_SNIP => self.snip(""),
             HK_RUN => self.toggle_search(),
+            HK_WIDGETS => broadcast("ShizukuOS.Widgets.TogglePanel"),
+            HK_TABLET => broadcast("ShizukuOS.TabletMode.Toggle"),
+            HK_KEYBOARD => broadcast("ShizukuOS.Keyboard.Toggle"),
             _ => {}
         }
     }
@@ -1231,7 +1251,9 @@ impl Shell {
                 }
             }
             TIMER_WIN => {
-                let other = (0x30..=0x5Au16).chain([VK_LEFT.0, VK_RIGHT.0, VK_UP.0, VK_DOWN.0, VK_TAB.0, VK_SPACE.0]).any(key_down);
+                let other = (0x30..=0x5Au16)
+                    .chain([VK_LEFT.0, VK_RIGHT.0, VK_UP.0, VK_DOWN.0, VK_TAB.0, VK_SPACE.0, VK_CONTROL.0, VK_SHIFT.0])
+                    .any(key_down);
                 if other {
                     self.win_pending = false;
                 }
