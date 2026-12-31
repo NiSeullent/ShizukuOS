@@ -14,6 +14,7 @@
 #define XHCIH_FN_TRANSFER_MAX 65536u            /* one xhcih_fn_bulk call */
 #define XHCIH_ISO_PACKET_MAX 1024u              /* one service interval of an isochronous endpoint */
 #define XHCIH_ISO_DEPTH 48u                     /* packets that can wait on the endpoint */
+#define XHCIH_STREAM_PAYLOAD_MAX 3072u          /* one service interval of an isochronous IN endpoint */
 
 struct xhcih_function;                          /* one claimed interface of one attached device */
 struct xhcih_usb_id {
@@ -56,6 +57,13 @@ int xhcih_fn_iso_start(struct xhcih_function *);
 uint32_t xhcih_fn_iso_queued(const struct xhcih_function *);
 /* Drops what is queued; for an endpoint that stopped completing. */
 int xhcih_fn_iso_reset(struct xhcih_function *);
+/* One isochronous IN endpoint of an alternate setting: sends SET_INTERFACE, adds the endpoint and keeps transfers
+ * queued on it. Each service interval's data arrives in the class's data(). max_packet is the packet size (without the
+ * high-bandwidth bits), burst the extra packets per interval, payload <= XHCIH_STREAM_PAYLOAD_MAX. */
+int xhcih_fn_stream_open(struct xhcih_function *,uint8_t alternate,uint8_t endpoint,uint16_t max_packet,uint8_t burst,
+                         uint32_t payload,uint8_t interval);
+/* Stops the endpoint, selects alternate 0 and frees the buffers. */
+void xhcih_fn_stream_close(struct xhcih_function *);
 /* The kernel's private pointer for this function (NULL until set). */
 void xhcih_fn_set_user(struct xhcih_function *,void *);
 void *xhcih_fn_user(const struct xhcih_function *);
