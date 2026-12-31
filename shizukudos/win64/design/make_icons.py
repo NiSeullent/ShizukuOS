@@ -281,6 +281,18 @@ def icon_browser(a):
     return a.body("#ffffff", "#d8e8fb", globe, glow=0)
 
 
+def icon_vm(a):
+    f = (rrect(36, 50, 184, 128, 20, a.linear(["#ffffff", "#cfd8ea"]), f'filter="{a.shadow(8, 9, 0.45, "#04122e")}"')
+         + rrect(48, 62, 160, 104, 10, a.linear(["#172a55", "#0b1430"]))
+         + rrect(70, 80, 116, 72, 10, a.linear(["#7fd4ff", "#2f7ff0"]), f'filter="{a.shadow(4, 5, 0.5)}"')
+         + rrect(70, 80, 116, 18, 9, "#ffffff", 'opacity="0.55"')
+         + "".join(circle(x, 89, 4, c) for x, c in ((82, "#ff5f57"), (94, "#febc2e"), (106, "#28c840")))
+         + path("M112 110 L150 124 L112 138 Z", "#ffffff")
+         + rrect(108, 178, 40, 24, 4, "#c3cce0")
+         + rrect(84, 200, 88, 12, 6, "#ffffff", 'opacity="0.92"'))
+    return a.body("#3fa9c9", "#14466e", f)
+
+
 def icon_calculator(a):
     keys = []
     for row in range(3):
@@ -562,7 +574,7 @@ ICONS = {
     "calculator": icon_calculator, "paint": icon_paint, "taskmgr": icon_taskmgr, "clock": icon_clock,
     "archive": icon_archive, "sysinfo": icon_sysinfo, "charmap": icon_charmap, "snake": icon_snake,
     "reversi": icon_reversi, "sudoku": icon_sudoku, "mines": icon_mines, "popion": icon_popion, "launcher": icon_launcher,
-    "search": icon_search, "run": icon_run, "app": icon_app, "shizukuos": icon_shizukuos,
+    "vm": icon_vm, "search": icon_search, "run": icon_run, "app": icon_app, "shizukuos": icon_shizukuos,
     "folder": icon_folder, "folder-documents": icon_folder_documents, "folder-downloads": icon_folder_downloads,
     "folder-pictures": icon_folder_pictures, "folder-music": icon_folder_music, "folder-videos": icon_folder_videos,
     "computer": icon_computer, "drive": icon_drive, "trash": icon_trash, "trash-full": icon_trash_full,

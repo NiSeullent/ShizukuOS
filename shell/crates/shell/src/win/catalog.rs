@@ -44,6 +44,7 @@ pub const ALL: &[Program] = &[
     p("password", "암호 바꾸기", "C:\\SHZ\\SYS64\\LOCK.EXE", "--password", "password 암호 비밀번호 계정 account", false),
     p("snip", "캡처 도구", "C:\\SHZ\\SYS64\\SNIP.EXE", "", "snip screenshot capture 스크린샷 화면 캡처", false),
     p("sudoku", "스도쿠", "C:\\SHZ\\SYS64\\SUDOKU.EXE", "", "sudoku puzzle 퍼즐 게임", false),
+    p("vm", "가상 머신", "C:\\SHZ\\SYS64\\SHZVM.EXE", "", "vm virtual machine iso linux 가상머신 가상 머신 리눅스", false),
     p("terminal", "터미널", "C:\\SHZ\\SYS64\\CMD.EXE", "", "terminal cmd console 명령 콘솔", false),
     p("settings", "설정", SELF_EXE, "--settings", "settings control 환경설정 테마", true),
 ];
