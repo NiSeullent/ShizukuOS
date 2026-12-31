@@ -81,6 +81,9 @@ struct bt_port {
     void (*hid_detach)(void *context, uint32_t id);
     void (*keys_changed)(void *context);      /* bt_keys_export() has new content */
     void (*changed)(void *context);           /* adapter, device list or prompt changed */
+    /* Headphones or a speaker started or stopped playing; while it plays, feed bt_audio_write. */
+    void (*audio_start)(void *context, uint32_t id, const char *name);
+    void (*audio_stop)(void *context, uint32_t id);
 };
 
 struct bt_stack;                              /* opaque; bt_stack_size() bytes of caller storage */
@@ -107,6 +110,9 @@ void bt_get_adapter(const struct bt_stack *, struct bt_adapter_info *);
 /* Sends an output report (keyboard LEDs, rumble) to the HID device named `id` by hid_attach. The report ID comes
  * first when the device's descriptor numbers its reports. */
 int bt_hid_output(struct bt_stack *, uint32_t id, const uint8_t *report, uint32_t length);
+/* 48 kHz stereo samples for the device named `id` by audio_start, at the rate they are to be heard. Returns the
+ * frames taken (0: not playing). What the radio cannot carry in time is dropped. */
+uint32_t bt_audio_write(struct bt_stack *, uint32_t id, const int16_t *pcm, uint32_t frames);
 /* index 0.. until BT_E_NOT_FOUND */
 int  bt_get_device(const struct bt_stack *, uint32_t index, struct bt_device_info *);
 void bt_get_prompt(const struct bt_stack *, struct bt_prompt *);

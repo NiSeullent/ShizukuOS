@@ -1,12 +1,20 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * The simulated controller and keyboard of sim.c as a filter, for the guest test (../run_k64_bluetooth.py), which
+ * The simulated controller and keyboard or headphones of sim.c as a filter, for the guest test (../run_k64_bluetooth.py), which
  * puts it behind an emulated USB adapter. Frames on stdin and stdout: type, length (16 bit little endian), bytes.
  * Type 1 and 2 are HCI command and ACL packets from the host, 4 and 2 events and ACL data towards it, and 0xf0 on
- * stdin makes the keyboard send one input report with the given key code. */
+ * stdin makes the keyboard send one input report with the given key code. With an argument the peer is the
+ * headphones instead, and the SBC frames they receive are appended to that file. */
 #include <unistd.h>
 #include "sim.h"
 
 static struct sim sim;
+static FILE *media_file;
+
+static void media(struct sim *m, const uint8_t *sbc, uint32_t length)
+{
+    (void)m;
+    if (fwrite(sbc, 1, length, media_file) != length || fflush(media_file)) exit(1);
+}
 
 static int exact(int fd, void *buf, size_t n, int out)
 {
@@ -19,12 +27,18 @@ static int exact(int fd, void *buf, size_t n, int out)
     return 1;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     static uint8_t data[4096];
     struct bt_stack *unused = calloc(1, bt_stack_size());
     if (!unused) return 1;
     sim_init(&sim, unused);
+    if (argc > 1) {
+        media_file = fopen(argv[1], "wb");
+        if (!media_file) return 1;
+        sim.headset = 1;
+        sim.media = media;
+    }
     for (;;) {
         uint8_t head[3];
         uint16_t n;

@@ -100,6 +100,8 @@ const T_OPEN: u32 = 24;
 const T_QUIT_DOCK: u32 = 25;
 const T_OVERVIEW: u32 = 26;
 const T_LOCK: u32 = 27;
+const T_LOGOUT: u32 = 28;
+const T_LOGOUT_NOW: u32 = 29;
 /// Window rows of a menu: T_WINDOW + index into `menu_windows`.
 const T_WINDOW: u32 = 1000;
 
@@ -683,6 +685,7 @@ impl Shell {
                 MenuEntry::item(s.force_quit, T_TASKMGR).icon(Symbol::XCircle).shortcut("Ctrl+Shift+Esc"),
                 MenuEntry::sep(),
                 MenuEntry::item(s.lock, T_LOCK).shortcut("Win+L"),
+                MenuEntry::item(s.log_out, T_LOGOUT),
                 MenuEntry::item(s.restart, T_RESTART).icon(Symbol::Restart),
                 MenuEntry::item(s.shut_down, T_SHUTDOWN).icon(Symbol::Power),
             ],
@@ -759,6 +762,15 @@ impl Shell {
             T_APPS => self.toggle_apps(),
             T_TASKMGR => self.launch_id("taskmgr"),
             T_LOCK => self.lock(),
+            T_LOGOUT => {
+                let e = vec![MenuEntry::item(s.log_out_now, T_LOGOUT_NOW), MenuEntry::item(s.cancel, T_CANCEL)];
+                self.open_menu(e, Owner::Confirm, bar_at, false);
+            }
+            T_LOGOUT_NOW => {
+                if !sys::log_off() {
+                    self.notify("ShizukuOS", "로그아웃할 수 없습니다", "로그인 화면으로 들어온 세션에서만 로그아웃할 수 있습니다.");
+                }
+            }
             T_RESTART => {
                 let e = vec![MenuEntry::item(s.restart_now, T_RESTART_NOW), MenuEntry::item(s.cancel, T_CANCEL)];
                 self.open_menu(e, Owner::Confirm, bar_at, false);

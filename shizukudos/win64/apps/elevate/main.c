@@ -25,11 +25,13 @@ int main(int argc,char **argv) {
  if(op!=SHZ_AUTH_SANDBOX_LAUNCH) {
   if(i>=argc)goto usage;
   if(op==SHZ_AUTH_ELEVATE_LAUNCH&&!strcmp(argv[i],"--self")) {    /* the account that is signed in */
-   shz_auth_name n={0};
-   st=NtShzToken(SHZ_AUTH_NAME,0,sizeof n,(ULONG_PTR)&n);
-   if(st||n.version!=SHZ_AUTH_VERSION||!n.user[0]){printf("No signed-in account to elevate: %08x\n",(unsigned)st);return SHZ_ELEVATE_EXIT_REFUSED;}
-   n.user[sizeof n.user-1]=0;
-   if(copy(req.user,sizeof req.user,n.user))goto usage;
+   shz_auth_users u={0};uint32_t k,count;
+   st=NtShzToken(SHZ_AUTH_USERS,0,sizeof u,(ULONG_PTR)&u);
+   count=u.count<SHZ_AUTH_USER_LIMIT?u.count:SHZ_AUTH_USER_LIMIT;
+   for(k=0;!st&&k<count;k++)if(u.user[k].uid==u.current_uid)break;
+   if(st||u.version!=SHZ_AUTH_VERSION||k>=count||!u.user[k].name[0]){printf("No signed-in account to elevate: %08x\n",(unsigned)st);return SHZ_ELEVATE_EXIT_REFUSED;}
+   u.user[k].name[sizeof u.user[k].name-1]=0;
+   if(copy(req.user,sizeof req.user,u.user[k].name))goto usage;
    i++;
   } else if(copy(req.user,sizeof req.user,argv[i++]))goto usage;
  }

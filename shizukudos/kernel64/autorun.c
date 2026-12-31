@@ -147,22 +147,36 @@ unsigned k64_desktop(void)
         if(!origin||origin->is_dir||!origin->readonly||origin->backing!=FSB_RAM) {
             kprintf("K64 firstboot: trusted archive shell missing\n");return 1;
         }
-        memset(&ex,0,sizeof ex);ex.prepare=shz_auth_logon_prepare;ex.prepare_ctx=origin;ex.trusted_image=origin;
-        st=ldr_create_process_ex(0,image,"SHZDESK.EXE --firstboot","C:\\SHZ",&ex,&p,&t);
-        if(st){kprintf("K64 firstboot: prepared helper refused status=%x\n",(uint32_t)st);return 1;}
-        process_saw_protect(p,SHZ_SAW_PROTECT_CRITICAL);
-        pid=p->pid;kprintf("K64 firstboot: helper pid=%d\n",pid);
-        k64_update_desktop_started(pid);
-        k64_launchd();
-        helper_failure=proc_wait(pid,&code,&faulted)||code||faulted;
-        p=0;t=0;pid=shz_auth_logon_child_pid();
-        if(!pid){kprintf("K64 firstboot: no authenticated session; helper-failed=%d\n",helper_failure);return 1;}
-        kprintf("K64 desktop: authenticated session pid=%d\n",pid);
-        k64_update_session_started();
-        reaped=proc_wait(pid,&code,&faulted);
-        kprintf("K64 desktop: authenticated exit=%x faulted=%d reaped=%d\n",(uint32_t)code,faulted,reaped);
-        flush=vfs_flush_all();kprintf("K64 desktop: volume flush rc %d\n",flush);
-        return helper_failure||reaped||code||faulted||flush?1:0;
+        /* One round per sign-in: a sign-out ends that session's processes and shows the sign-in screen again. */
+        unsigned round=0,failed=0;
+        for(;;) {
+            uint32_t session;
+            memset(&ex,0,sizeof ex);ex.prepare=shz_auth_logon_prepare;ex.prepare_ctx=origin;ex.trusted_image=origin;
+            st=ldr_create_process_ex(0,image,"SHZDESK.EXE --firstboot","C:\\SHZ",&ex,&p,&t);
+            if(st){kprintf("K64 firstboot: prepared helper refused status=%x\n",(uint32_t)st);return 1;}
+            process_saw_protect(p,SHZ_SAW_PROTECT_CRITICAL);
+            pid=p->pid;kprintf("K64 firstboot: helper pid=%d\n",pid);
+            k64_update_desktop_started(pid);
+            k64_launchd();
+            helper_failure=proc_wait(pid,&code,&faulted)||code||faulted;
+            p=0;t=0;pid=shz_auth_logon_child_pid();
+            if(!pid){
+                kprintf("K64 firstboot: no authenticated session; helper-failed=%d\n",helper_failure);
+                /* After a sign-out the screen comes back if it was closed; a failing helper gives up. */
+                if(round&&++failed<5){thread_sleep_ms(500);continue;}
+                return 1;
+            }
+            failed=0;
+            kprintf("K64 desktop: authenticated session pid=%d\n",pid);
+            k64_update_session_started();
+            reaped=proc_wait(pid,&code,&faulted);
+            kprintf("K64 desktop: authenticated exit=%x faulted=%d reaped=%d\n",(uint32_t)code,faulted,reaped);
+            session=shz_auth_logoff_take();
+            if(session){shz_auth_end_session(session);kprintf("K64 desktop: signed out session %u\n",session);}
+            flush=vfs_flush_all();kprintf("K64 desktop: volume flush rc %d\n",flush);
+            if(!session)return helper_failure||reaped||code||faulted||flush?1:0;
+            ++round;
+        }
     }
     if (!k64_cmdline_value("shz.shell", shell, sizeof shell)) {
         if (!strcmp(shell, "shzdesk")) image = "C:\\SHZ\\SYS64\\SHZDESK.EXE";
