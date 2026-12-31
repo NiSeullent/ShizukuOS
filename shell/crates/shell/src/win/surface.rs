@@ -1,6 +1,7 @@
 //! A layered top-level window that shows a premultiplied pixmap with
 //! per-pixel alpha. Fully transparent pixels let clicks through.
 
+use macrust_ui::Pane;
 use macrust_ui::WinRect;
 use macrust_ui::tiny_skia::Pixmap;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, SIZE};
@@ -33,6 +34,8 @@ pub struct Surface {
     tracking: bool,
     pub dirty: bool,
     pub rect: WinRect,
+    /// The glass slabs the compositor has for this window.
+    panes: Vec<Pane>,
 }
 
 impl Surface {
@@ -74,6 +77,7 @@ impl Surface {
             tracking: false,
             dirty: true,
             rect: WinRect::default(),
+            panes: Vec::new(),
         }
     }
 
@@ -118,6 +122,14 @@ impl Surface {
         }
         self.size = (w, h);
         self.pm = Pixmap::new(w as u32, h as u32).expect("surface pixmap");
+    }
+
+    /// Puts the compositor's glass under the slabs the last drawing reported.
+    pub fn glass(&mut self, panes: Vec<Pane>) {
+        if panes != self.panes {
+            super::sys::set_glass(self.hwnd, &panes);
+            self.panes = panes;
+        }
     }
 
     /// Copies the pixmap to the window and moves it to `self.rect`.

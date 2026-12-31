@@ -90,6 +90,9 @@ fn card_h(ctx: &Ctx, n: &NoteView, s: f32) -> f32 {
 pub(crate) fn plate(pm: &mut Pixmap, ctx: &Ctx, bd: Option<&Backdrop>, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32) {
     let dark = ctx.theme.dark;
     let shape = Shape { x, y, w, h, r };
+    if ctx.pane(x, y, w, h, r, crate::Material::Regular) {
+        return;
+    }
     match bd {
         Some(b) => b.draw(pm, shape, &GlassStyle::card(dark, s)),
         None => {
