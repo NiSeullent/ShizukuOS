@@ -7,6 +7,7 @@ pub mod machine;
 pub mod ops;
 pub mod pages;
 pub mod store;
+pub mod theme;
 pub mod zip;
 
 pub use machine::{data_dir, settings_path};

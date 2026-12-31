@@ -387,6 +387,7 @@ static int32_t vm_run(shvm_t *vm, process_t *p, uint64_t urun)
 int32_t sys_ext_vm(process_t *cur, struct regs *r, uint32_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4)
 {
     (void)r;
+    if (cur->box) return STATUS_ACCESS_DENIED;         /* no virtual machines from inside a sandbox (box.c) */
     probe();
     if (num == SYS_NtShzVmQuery) return vm_query(cur, a1);
     if (num == SYS_NtShzVmCreate) return vm_create(cur, a1);

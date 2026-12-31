@@ -125,3 +125,37 @@ int k64_acpi_power_parse(k64_acpi_read_fn read, void *ctx, uint64_t rsdp, k64_ac
     out->has_s5 = out->pm1a_cnt && !find_s5(read, ctx, dsdt, out);
     return 0;
 }
+
+void k64_acpi_each_aml(k64_acpi_read_fn read, void *ctx, uint64_t rsdp,
+                       void (*visit)(void *, uint64_t, uint32_t), void *visit_ctx)
+{
+    uint8_t r[36], e[8], f[148], sum = 0;
+    uint64_t root, dsdt;
+    uint32_t n, width, count, i, got;
+    if (!rsdp || read(ctx, rsdp, r, 20) || !same(r, "RSD PTR ", 8)) return;
+    for (i = 0; i < 20; ++i) sum = (uint8_t)(sum + r[i]);
+    if (sum) return;
+    root = le32(r + 16);
+    width = 4;
+    if (r[15] >= 2 && !read(ctx, rsdp, r, sizeof r) && le64(r + 24)) {
+        root = le64(r + 24);
+        width = 8;
+    }
+    n = table(read, ctx, root, width == 8 ? "XSDT" : "RSDT");
+    if (!n) return;
+    count = (n - 36) / width;
+    for (i = 0; i < count && i < 512; ++i) {
+        uint64_t pa;
+        uint32_t length;
+        if (read(ctx, root + 36 + (uint64_t)i * width, e, width)) return;
+        pa = width == 8 ? le64(e) : le32(e);
+        if ((length = table(read, ctx, pa, "SSDT")) != 0) visit(visit_ctx, pa, length);
+        length = table(read, ctx, pa, "FACP");
+        if (length < 44) continue;
+        got = length < sizeof f ? length : (uint32_t)sizeof f;
+        if (read(ctx, pa, f, got)) continue;
+        dsdt = got >= 148 ? le64(f + 140) : 0;
+        if (!dsdt) dsdt = le32(f + 40);
+        if ((length = table(read, ctx, dsdt, "DSDT")) != 0) visit(visit_ctx, dsdt, length);
+    }
+}

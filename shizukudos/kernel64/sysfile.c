@@ -5,6 +5,7 @@
 #include "fs.h"
 #include "auth_policy.h"
 #include "fs_policy.h"
+#include "box.h"
 #include "../kcommon/nt_file_rights.h"
 
 /* Internal status companions; public NT signatures and existing void cleanup
@@ -203,6 +204,9 @@ void file_object_closed(kobject_t *o)
     if(st)kprintf("K64 file: deferred cleanup failed status=%x; namespace retained\n",(uint32_t)st);
 }
 
+/* Sandbox listing filter (box.c); the weak body serves host tests that build this file alone. */
+__attribute__((weak)) int shz_box_list_visible(process_t *p, const fsnode_t *child) { (void)p; (void)child; return 1; }
+
 /* Status for a path that does not exist: STATUS_OBJECT_PATH_NOT_FOUND when its directory is missing (or is not a directory),
  * STATUS_OBJECT_NAME_NOT_FOUND when only the last component is. */
 static int32_t missing_status(const char *path)
@@ -280,7 +284,7 @@ static int32_t sys_create_file(process_t *p, struct regs *r, uint64_t a1, uint64
         return STATUS_SUCCESS;
     }
     if(!shz_auth_path_access(p,path,(a2 & (GENERIC_WRITE|GENERIC_ALL|DELETE_ACCESS|FILE_WRITE_DATA|FILE_APPEND_DATA|FILE_WRITE_ATTRIBUTES|0x40000u|0x80000u))||disposition!=FILE_OPEN||(options&FILE_DELETE_ON_CLOSE)))return STATUS_ACCESS_DENIED;
-    {   /* NT driver host: a "\Device\..." / "\??\..." / "\DosDevices\..." name opens a device (IRP_MJ_CREATE) */
+    if (!p->box) {  /* NT driver host: a "\Device\..." / "\??\..." / "\DosDevices\..." name opens a device (IRP_MJ_CREATE) */
         int32_t dst = ntdrv_open_device_file(p, path, (uint32_t)a2, a1, a4);
         if (dst != (int32_t)0x7fff0002) return dst;
     }
@@ -665,7 +669,8 @@ static int32_t sys_set_info_file(process_t *p, struct regs *r, uint64_t iosb, ui
         uint32_t chars;
         if (f->node && f->node->backing == FSB_DISK && !(f->node->vol && f->node->vol->rename))
             return STATUS_NOT_SUPPORTED;                                                     /* volume cannot rename */
-        if (!f->node || node_ro(f->node) || len < 20 || copy_from_user(p, hdr, buf, 20)) return STATUS_ACCESS_DENIED;
+        if (!f->node || node_ro(f->node) || !shz_auth_node_access(p, f->node, 1) || len < 20 || copy_from_user(p, hdr, buf, 20))
+            return STATUS_ACCESS_DENIED;
         chars = *(uint32_t *)(hdr + 16) / 2;
         if (chars >= 260 || len < 20 + chars * 2ull || copy_from_user(p, w, buf + 20, chars * 2ull)) return STATUS_INVALID_PARAMETER;
         if (utf16_to_utf8(w, chars, newpath, sizeof newpath) < 0) return STATUS_OBJECT_NAME_INVALID;
@@ -887,6 +892,7 @@ static int32_t sys_query_directory(process_t *p, struct regs *r, uint64_t iosb_u
             entry_name = c->name;
         }
         if (c->delete_pending) continue;
+        if (!hierarchy_entry && !shz_box_list_visible(p, c)) continue;
         if (idx++ < f->dir_index) continue;
         wn = utf8_to_utf16(entry_name, wname, FS_NAME_MAX);
         nchars = wn < 0 ? 0 : (uint32_t)wn;

@@ -540,13 +540,17 @@
     "ZwShzGpuSubmit2": 537,
     "NtShzGpuTransfer2": 538,
     "ZwShzGpuTransfer2": 539,
-    "NtShzVmQuery": 540,
-    "ZwShzVmQuery": 541,
-    "NtShzVmCreate": 542,
-    "ZwShzVmCreate": 543,
-    "NtShzVmMap": 544,
-    "ZwShzVmMap": 545,
-    "NtShzVmRun": 546,
-    "ZwShzVmRun": 547
+    "NtShzCamera": 540,
+    "ZwShzCamera": 541,
+    "NtShzBox": 542,
+    "ZwShzBox": 543,
+    "NtShzVmQuery": 544,
+    "ZwShzVmQuery": 545,
+    "NtShzVmCreate": 546,
+    "ZwShzVmCreate": 547,
+    "NtShzVmMap": 548,
+    "ZwShzVmMap": 549,
+    "NtShzVmRun": 550,
+    "ZwShzVmRun": 551
   }
 }
