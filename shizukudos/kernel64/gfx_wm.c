@@ -2101,9 +2101,10 @@ static int32_t winop_theme(process_t *cur, shz_winop_t *o)
     if (!shz_theme_valid(&t)) return STATUS_INVALID_PARAMETER;
     mutex_lock(&gfx_lock);
     if (!may_set_look(cur)) st = STATUS_ACCESS_DENIED;
-    else if (!g_themed || memcmp(&t, &g_theme, sizeof t)) {
+    else if (memcmp(&t, &g_theme, sizeof t)) {
+        static const shz_theme_t plain = SHZ_THEME_INIT;
         g_theme = t;
-        g_themed = 1;
+        g_themed = memcmp(&t, &plain, sizeof t) != 0;   /* putting the default back is the same as no theme */
         repaint_desktop();
     }
     mutex_unlock(&gfx_lock);
