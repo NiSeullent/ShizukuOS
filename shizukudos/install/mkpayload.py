@@ -536,7 +536,7 @@ def main():
     global OUT, PAYLOAD                 # --out rebinds the module-level output paths used by the helpers
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--build", action="store_true", help="run the input builds that have no output yet")
-    ap.add_argument("--esp-mib", type=int, default=128)
+    ap.add_argument("--esp-mib", type=int, help="size of the EFI system partition (default: 128, more when its files need it)")
     ap.add_argument("--answer", default=str(HERE / "shzsetup.ini"), help="answer file to pack (default: install/shzsetup.ini)")
     ap.add_argument("--no-bios-boot", action="store_true",
                     help="do not install syslinux into the ESP (the installed disk then boots on UEFI only)")
@@ -581,11 +581,15 @@ def main():
     runtime, t_hello, setup_exe = runtime_files(args.desktop, args.native_shell)
     boot_runtime = runtime if any(p.upper() == "\\SHZ\\TESTS\\T_HELLO.EXE" for p, _ in runtime) else [*runtime, ("\\SHZ\\TESTS\\T_HELLO.EXE", t_hello)]
     runtime_img = w64.pack_archive(boot_runtime)
-    # The browser goes to the installed disk once, in the WIN64.IMG of its ESP, which is the C: it boots from. The
-    # installer itself does not need it and INSTALL.IMG is bounded, so its own runtime and the system volume leave it out.
+    # The browser and the 3D graphics libraries go to the installed disk once, in the WIN64.IMG of its ESP, which is the
+    # C: it boots from. The installer itself does not need them and INSTALL.IMG is bounded, so its own runtime and the
+    # system volume leave them out.
     browser = {"\\SHZ\\SYS64\\TERRASPHERE.EXE", "\\SHZ\\SYS64\\TERRASPHERE.PAK"}
-    boot_runtime = [(p, d) for p, d in boot_runtime if p.upper() not in browser]
-    runtime = [(p, d) for p, d in runtime if p.upper() not in browser]
+    receipt = json.loads((INPUTS["win64"] / "build-result.json").read_text())
+    graphics = {f"\\SHZ\\SYS64\\{n}".upper() for n in receipt.get("gpu3d", {}).get("files", [])}
+    esp_only = browser | graphics
+    boot_runtime = [(p, d) for p, d in boot_runtime if p.upper() not in esp_only]
+    runtime = [(p, d) for p, d in runtime if p.upper() not in esp_only]
 
     # ---- ESP
     esp_members = [("EFI/BOOT/BOOTX64.EFI", INPUTS["loader"].read_bytes()),
@@ -611,7 +615,9 @@ def main():
     if bios_boot:
         sysl_members, installer = syslinux_members(args.desktop, args.native_shell, args.without_dos)
         esp_members += sysl_members
-    esp = build_esp(esp_members, args.esp_mib)
+    # 128 MiB, or more in 64 MiB steps when the files need it (the software OpenGL and Vulkan libraries carry LLVM).
+    esp_mib = args.esp_mib or max(128, (sum(len(d) for _, d in esp_members) // MIB + 32 + 63) // 64 * 64)
+    esp = build_esp(esp_members, esp_mib)
     if bios_boot:
         esp = install_syslinux(esp, installer)
         (OUT / "esp.img").write_bytes(esp)

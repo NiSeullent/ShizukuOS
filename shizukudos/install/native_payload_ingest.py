@@ -23,7 +23,7 @@ import types
 DISK_BYTES = 2 << 30
 ESP_BYTES = 2304 << 20
 MAX_JSON = 4 << 20
-PUBLIC_ARCHIVE_MAX = 256 << 20  # the public installer bound, boot_profile/native_installer_capacity.h
+PUBLIC_ARCHIVE_MAX = 384 << 20  # the public installer bound, boot_profile/native_installer_capacity.h
 # INSTALL.IMG and the archives nested in it (SYSTEM.ARC) are each inspected, so the
 # summed bytes can reach twice the installer bound.
 PUBLIC_NESTED_WORK_MAX = 2 * PUBLIC_ARCHIVE_MAX

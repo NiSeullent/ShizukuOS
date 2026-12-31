@@ -796,6 +796,7 @@ def main():
         "test_dlls": {n: {"sha256": sha256_file(d), "qa_only": True, "command": [str(x) for x in cmd]}
                       for n, (d, cmd) in test_dlls.items()},
         "wineport": wine_info,
+        "gpu3d": gpu3d_info,
         "third_party": {n: m["thirdparty"] for n, m in modules.items() if m["thirdparty"]},
         "gfxlibs": gfx_info,
         "media": media_info,
