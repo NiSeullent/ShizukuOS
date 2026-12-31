@@ -655,9 +655,12 @@ static void set_fullscreen(int on)
         SetWindowLongPtrW(wnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
         SetWindowPos(wnd, HWND_TOP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SWP_FRAMECHANGED);
     } else {
-        SetWindowLongPtrW(wnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+        /* hidden while the frame comes back: resizing it in place leaves the full-screen picture in its borders */
+        ShowWindow(wnd, SW_HIDE);
+        SetWindowLongPtrW(wnd, GWL_STYLE, WS_OVERLAPPEDWINDOW);
         SetWindowPlacement(wnd, &placement);
         SetWindowPos(wnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        ShowWindow(wnd, SW_SHOW);
     }
     dirty = 1;
 }
