@@ -226,9 +226,17 @@ static blk_dev_t *add_partition(blk_dev_t *whole, const blk_part_t *bp)
     blk_dev_t *p;
     unsigned n;
     const unsigned index = bp->index;
-    if (nparts >= BLK_MAX_DEVICES || !bp->sectors || bp->start >= whole->sectors || bp->sectors > whole->sectors - bp->start) return 0;
-    p = &parts[nparts];
+    blk_dev_t *next = 0;
+    uint32_t reg_index = 0, at;
+    if (!bp->sectors || bp->start >= whole->sectors || bp->sectors > whole->sectors - bp->start) return 0;
+    /* A removable device's next medium reuses the partition devices of the one before. */
+    for (at = 0; at < nparts && (parts[at].parent != whole || parts[at].index != index); ++at) ;
+    if (at == BLK_MAX_DEVICES) return 0;
+    p = &parts[at];
+    if (at < nparts) { next = p->next; reg_index = p->reg_index; }
     memset(p, 0, sizeof *p);
+    p->next = next;
+    p->reg_index = reg_index;
     for (n = 0; whole->name[n] && n < BLK_NAME_MAX - 4; ++n) p->name[n] = whole->name[n];
     p->name[n++] = 'p';
     if (index >= 10) p->name[n++] = (char)('0' + index / 10 % 10);
@@ -253,9 +261,21 @@ static blk_dev_t *add_partition(blk_dev_t *whole, const blk_part_t *bp)
     p->max_sectors = whole->max_sectors;
     memcpy(p->model, whole->model, sizeof p->model);
     memcpy(p->serial, whole->serial, sizeof p->serial);
+    if (at < nparts) return p;                      /* already registered */
     if (blk_register(p)) return 0;
     ++nparts;
     return p;
+}
+
+int blk_media_change(blk_dev_t *whole)
+{
+    unsigned i;
+    if (!whole || whole->parent || !(whole->flags & BLK_F_REMOVABLE)) return -1;
+    for (i = 0; i < nparts; ++i)
+        if (parts[i].parent == whole) { parts[i].sectors = 0; parts[i].flags &= ~(uint32_t)BLK_F_MOUNTED; }
+    whole->flags &= ~(uint32_t)BLK_F_MOUNTED;
+    whole->scan_result = -1;
+    return blk_authority_media_change(whole);
 }
 
 static int scan_read(void *ctx, uint64_t lba, uint32_t n, void *buf) { return blk_read((blk_dev_t *)ctx, lba, n, buf); }

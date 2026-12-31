@@ -19,6 +19,7 @@
  * command line prints frame and glass times.
  */
 #include "gfx_fx.h"
+#include "gfx_capture.h"
 #include "gfx_fb.h"
 #include "gfx_auth.h"
 #include "../win64/include/shzdesign.h"
@@ -473,6 +474,8 @@ static void flush(void)
     }
 }
 
+void fx_flush_pending(void) { flush(); }
+
 static void kick(void)
 {
     if (!g_kicked) { g_kicked = 1; sem_post(&g_kick); }
@@ -856,6 +859,10 @@ static void thumbs_draw(const gwin_t *w, const shz_rect_t *clip)
         gl_img_t src;
         if (!t->id || !t->visible || !t->opacity || !thumb_rect(t, &d, &r) || wm_toplevel(d) != w || !isect(&r, &c, &o))
             continue;
+        {
+            const gwin_t *source = wm_lookup(t->src);
+            if (!source || cap_window_private(source)) continue;    /* a protected window has no previews */
+        }
         if ((t->dirty || !t->px || t->pw != r.right - r.left || t->ph != r.bottom - r.top) &&
             !thumb_render(t, r.right - r.left, r.bottom - r.top))
             continue;

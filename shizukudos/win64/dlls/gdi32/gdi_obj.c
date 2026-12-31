@@ -970,7 +970,6 @@ DLLAPI int WINAPI GetDeviceCaps(HDC h, int index)
 
 DLLAPI BOOL WINAPI GdiFlush(void)
 {
-    extern void gdi_flush_all_locked(void);
     GDI_ENTER();
     gdi_flush_all_locked();
     RET(TRUE);

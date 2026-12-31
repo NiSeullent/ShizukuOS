@@ -69,6 +69,7 @@
 #include "gfx_written_coverage.h"
 #include "../win64/include/shzdesign.h"
 #include "gfx_fx.h"
+#include "gfx_capture.h"
 
 #define WS_EX_LAYERED_ 0x00080000u
 #define CS_DROPSHADOW_ 0x00020000u
@@ -632,6 +633,8 @@ static int covers_opaquely(const gwin_t *w, const shz_rect_t *r)
     }
     return r->left >= w->x && r->top >= w->y && r->right <= w->x + w->w && r->bottom <= w->y + w->h;
 }
+
+int wm_covers_opaquely(const gwin_t *w, const shz_rect_t *r) { return covers_opaquely(w, r); }
 
 /* Compose everything inside r0 and present it. Callers damage through wm_damage(), which decides when. */
 void wm_compose(const shz_rect_t *r0)
@@ -2121,6 +2124,11 @@ static int32_t sys_winop(process_t *cur, uint64_t arg)
                 glass[i].material >= SHZ_MAT_CAPTION + 1)
                 return STATUS_INVALID_PARAMETER;
     }
+    if (o.op == SHZ_WOP_CAPTURE) {
+        st = cap_winop(cur, &o);
+        if (!st && copy_to_user(cur, arg, &o, sizeof o)) return STATUS_ACCESS_VIOLATION;
+        return st;
+    }
     if (o.op == SHZ_WOP_SET_APPEARANCE || o.op == SHZ_WOP_GET_APPEARANCE) {
         st = winop_appearance(cur, &o);
         if (!st && copy_to_user(cur, arg, &o, sizeof o)) return STATUS_ACCESS_VIOLATION;
@@ -2148,7 +2156,8 @@ static int32_t sys_winop(process_t *cur, uint64_t arg)
     if (!w) { st = STATUS_INVALID_HANDLE; goto done; }
     if(!gfx_auth_window(cur,w)){st=STATUS_ACCESS_DENIED;goto done;}
     if (!wm_owner_ok(cur, w) && o.op != SHZ_WOP_GET_LAYERED && o.op != SHZ_WOP_GET_REGION && o.op != SHZ_WOP_GET_AFFINITY &&
-        o.op != SHZ_WOP_GET_ATTR && o.op != SHZ_WOP_THUMB_QUERY) {
+        o.op != SHZ_WOP_GET_ATTR && o.op != SHZ_WOP_THUMB_QUERY &&
+        !(o.op == SHZ_WOP_PRINT && shz_auth_desktop_data_allowed(cur) && !cap_window_private(w) && !cap_screen_locked())) {
         st = STATUS_ACCESS_DENIED;
         goto done;
     }
@@ -2191,7 +2200,10 @@ static int32_t sys_winop(process_t *cur, uint64_t arg)
         break;
     }
     case SHZ_WOP_PRINT: st = winop_print(cur, w, &o); break;
-    case SHZ_WOP_SET_AFFINITY: w->affinity = o.alpha; break;
+    case SHZ_WOP_SET_AFFINITY:
+        w->affinity = o.alpha;
+        fx_source_changed(wm_toplevel(w));                       /* previews of it are redrawn, without it */
+        break;
     case SHZ_WOP_GET_AFFINITY: o.alpha = w->affinity; break;
     case SHZ_WOP_SET_GLASS: case SHZ_WOP_SET_ATTR: case SHZ_WOP_GET_ATTR: case SHZ_WOP_THUMB_REGISTER:
     case SHZ_WOP_THUMB_UPDATE: case SHZ_WOP_THUMB_UNREGISTER: case SHZ_WOP_THUMB_QUERY:

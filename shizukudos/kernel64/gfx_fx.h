@@ -28,6 +28,7 @@ gl_img_t wm_target(int *is_screen);                 /* where the compositor is d
 void fx_damage(const shz_rect_t *screen, gwin_t *origin);
 void fx_expand(shz_rect_t *r);                      /* grow r so that glass it touches can be built */
 void fx_start(void);                                /* the frame clock thread */
+void fx_flush_pending(void);                        /* compose damage still waiting for the next frame */
 void fx_reset(void);                                /* drop every cached or captured pixel (authority change) */
 
 /* ---- composing ---- */
