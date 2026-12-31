@@ -102,7 +102,7 @@ int shz_ps2_decode_relative(const uint8_t p[3],struct shz_pointer *out) {
     v.relative=1;v.count=1;v.buttons=(uint8_t)(p[0]&7u);
     v.contacts[0].x=dx;v.contacts[0].y=-dy; /* PS/2 +Y is up, screen +Y is down */
     v.contacts[0].active=1;v.contacts[0].has_x=1;v.contacts[0].has_y=1;
-    *out=v;return SHZ_DRIVER_OK;
+    shz_copy(out,&v,sizeof(v));return SHZ_DRIVER_OK;
 }
 int shz_synaptics_decode(const struct shz_synaptics_info *info,uint8_t touch_z,
                          const uint8_t raw[6],struct shz_pointer *out) {
@@ -136,7 +136,7 @@ int shz_synaptics_decode(const struct shz_synaptics_info *info,uint8_t touch_z,
         v.count=1;v.contacts[0].id=1;v.contacts[0].x=x;v.contacts[0].y=-y;
         v.contacts[0].active=1;v.contacts[0].has_x=1;v.contacts[0].has_y=1;
     }
-    *out=v;return SHZ_DRIVER_OK;
+    shz_copy(out,&v,sizeof(v));return SHZ_DRIVER_OK;
 }
 static int probe_synaptics(struct shz_ps2_device *d,struct shz_synaptics_info *info) {
     uint8_t s[3]={0,0,0},requests;int r;
@@ -213,7 +213,7 @@ int shz_ps2_feed(struct shz_ps2_device *d,uint8_t byte,struct shz_pointer *out) 
     r=d->kind==SHZ_PS2_SYNAPTICS ? shz_synaptics_decode(&d->info,d->touch_z,d->packet,&v):
                                    shz_ps2_decode_relative(d->packet,&v);
     if(r)return r;
-    *out=v;return SHZ_DRIVER_OK;
+    shz_copy(out,&v,sizeof(v));return SHZ_DRIVER_OK;
 resync:
     d->have=0;if(d->resync<UINT32_MAX)d->resync++;
     return SHZ_MALFORMED;
