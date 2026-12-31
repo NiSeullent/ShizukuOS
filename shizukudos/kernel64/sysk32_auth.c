@@ -835,7 +835,8 @@ static int32_t make_profile(uint32_t uid,char path[48]) {
 }
 static uint32_t profile_env(const char *path,uint16_t env[512]) {
     static const char *const entries[]={"SystemRoot=C:\\SHZ","SystemDrive=C:","PATH=C:\\SHZ\\SYS64",
-        "COMPUTERNAME=SHZ-K64","OS=Windows_NT","PROCESSOR_ARCHITECTURE=AMD64","NUMBER_OF_PROCESSORS=1",0};
+        "COMPUTERNAME=SHZ-K64","OS=Windows_NT","PROCESSOR_ARCHITECTURE=AMD64","NUMBER_OF_PROCESSORS=1",
+        "ComSpec=C:\\SHZ\\SYS64\\CMD.EXE",0};
     static const char *const keys[]={"USERPROFILE=","TEMP=","TMP=","APPDATA=","LOCALAPPDATA="};
     static const char *const below[]={"","\\Temp","\\Temp","\\AppData\\Roaming","\\AppData\\Local"};
     unsigned i,k=0;const char *s;

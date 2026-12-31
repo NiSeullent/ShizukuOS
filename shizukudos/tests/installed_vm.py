@@ -58,7 +58,8 @@ def call(c, a=None):
             return r
 call("qmp_capabilities")
 NAMES = {" ": "spc", "-": "minus", "_": "shift+minus", ".": "dot", "\\": "backslash", "/": "slash", ":": "shift+semicolon",
-         ";": "semicolon", "\n": "ret", ",": "comma", "=": "equal"}
+         ";": "semicolon", "\n": "ret", ",": "comma", "=": "equal", ">": "shift+dot", "<": "shift+comma", "|": "shift+backslash",
+         "\"": "shift+apostrophe", "'": "apostrophe", "%": "shift+5", "*": "shift+8", "?": "shift+slash", "@": "shift+2"}
 def key(combo):
     call("send-key", {"keys": [{"type": "qcode", "data": k} for k in combo.split("+")], "hold-time": 40})
     time.sleep(float(os.environ.get("KEYGAP", "0.25")))
