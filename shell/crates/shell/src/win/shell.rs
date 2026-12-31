@@ -6,7 +6,7 @@ use macrust_ui::apps::{AppItem, Apps, AppsEvent};
 use macrust_ui::control::{ControlCenter, ControlEvent, ControlState};
 use macrust_ui::dock::{Dock, DockConfig, DockEntry, DockEvent, Fallback, Section};
 use macrust_ui::menu::{MenuEntry, MenuEvent, PopupMenu};
-use macrust_ui::menubar::{BarEvent, BarItem, MenuBar, Status};
+use macrust_ui::menubar::{BarEvent, BarItem, BarStyle, MenuBar, Status};
 use macrust_ui::notify::{Banner, NoteEvent, NoteView, NotificationCenter, Today};
 use macrust_ui::search::{self, Entry, Index, Kind};
 use macrust_ui::spotlight::{Glyph, Row, SpotEvent, Spotlight};
@@ -29,6 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SYSKEYDOWN,
     WM_TIMER, WS_EX_NOACTIVATE,
 };
+use shz_theme::{Layout, Theme as Look};
 use windows::core::w;
 
 use super::catalog::{self, Program};
@@ -37,7 +38,7 @@ use super::icons::Icons;
 use super::overview::{Card, Overview};
 use super::settings::{self, Settings};
 use super::surface::{CLASS, DOCK_CLASS, MENUBAR_CLASS, Surface};
-use super::{fonts, sys, tasks, wallpaper};
+use super::{fonts, sys, tasks, theme, wallpaper};
 
 const HK_WIN: i32 = 1;
 const HK_SEARCH: i32 = 2;
@@ -143,6 +144,8 @@ pub struct Shell {
     /// windows above the window of this class.
     reserve_s: Surface,
     dock_hidden: bool,
+    /// The theme in force; it decides the layout.
+    theme: Look,
     /// A full-screen app is in front: the bar and Dock are out of its way.
     fullscreen: bool,
 
@@ -250,7 +253,7 @@ impl Shell {
         let none = WINDOW_EX_STYLE(0);
         Self {
             desktop: Desktop::new(screen.0, screen.1),
-            dock: Dock::new(DockConfig { icon: settings.icon_size, magnified: settings.magnified_size, magnify: settings.magnification }),
+            dock: Dock::new(DockConfig { icon: settings.icon_size, magnified: settings.magnified_size, magnify: settings.magnification, ..DockConfig::default() }),
             // The bar and Dock never take the focus from the window in front.
             bar_s: Surface::new(MENUBAR_CLASS, "ShizukuOS Menu Bar", WS_EX_NOACTIVATE, true),
             dock_s: Surface::new(CLASS, "ShizukuOS Dock", WS_EX_NOACTIVATE, true),
@@ -274,6 +277,7 @@ impl Shell {
             vibrancy: None,
             bar: MenuBar::new(),
             dock_hidden: false,
+            theme: Look::default(),
             fullscreen: false,
             menu: None,
             menu_owner: Owner::Bar,
@@ -307,6 +311,7 @@ impl Shell {
     }
 
     pub fn start(&mut self) {
+        self.apply_theme();
         self.apply_appearance();
         self.ctx.compositor = sys::glass_available();
         sys::log(format!("glass={}", u8::from(self.ctx.compositor)));
@@ -400,8 +405,8 @@ impl Shell {
 
     /// Keeps maximized windows above the Dock.
     fn apply_work_area(&mut self) {
-        let h = self.dock.reserved_height();
-        if self.settings.autohide || h <= 0 {
+        let h = if self.taskbar() { self.bar.height_px() } else { self.dock.reserved_height() };
+        if self.autohide() || h <= 0 {
             self.reserve_s.hide();
             return;
         }
@@ -580,8 +585,12 @@ impl Shell {
     }
 
     fn work_area(&self) -> RECT {
-        let bottom = if self.settings.autohide { 0 } else { self.dock.reserved_height() };
-        RECT { left: 0, top: self.bar.height_px(), right: self.screen.0, bottom: self.screen.1 - bottom }
+        let bottom = match () {
+            () if self.taskbar() => self.bar.height_px(),
+            () if self.autohide() => 0,
+            () => self.dock.reserved_height(),
+        };
+        RECT { left: 0, top: self.top_inset(), right: self.screen.0, bottom: self.screen.1 - bottom }
     }
 
     fn tile(&mut self, part: u32) {
@@ -604,6 +613,70 @@ impl Shell {
 
     fn raise_chrome(&self) {
         self.bar_s.raise();
+        // A taskbar's icons are the Dock's window on top of it.
+        if self.taskbar() {
+            self.dock_s.raise();
+        }
+    }
+
+    // --- the theme ------------------------------------------------------
+
+    fn taskbar(&self) -> bool {
+        self.theme.layout == Layout::Taskbar
+    }
+
+    /// Height taken from the top of the screen.
+    fn top_inset(&self) -> i32 {
+        if self.taskbar() { 0 } else { self.bar.height_px() }
+    }
+
+    /// A panel that drops from the top bar rises from a taskbar instead.
+    fn anchor(&self, r: WinRect) -> WinRect {
+        if self.taskbar() { WinRect { y: self.screen.1 - self.bar.height_px() - r.h, ..r } } else { r }
+    }
+
+    /// The top bar layout keeps the Dock out of the way; a taskbar stays.
+    fn autohide(&self) -> bool {
+        match self.theme.layout {
+            Layout::Dock => self.settings.autohide,
+            Layout::Taskbar => false,
+            Layout::TopBar => true,
+        }
+    }
+
+    fn dock_config(&self) -> DockConfig {
+        if self.taskbar() {
+            return DockConfig::taskbar();
+        }
+        let s = &self.settings;
+        DockConfig { icon: s.icon_size, magnified: s.magnified_size, magnify: s.magnification, ..DockConfig::default() }
+    }
+
+    /// Colours, frames, pointer, sounds and the bars' layout.
+    fn apply_theme(&mut self) {
+        self.theme = theme::load(&self.settings);
+        theme::apply(&self.theme);
+        let style = match self.theme.layout {
+            Layout::Dock => BarStyle::Menu,
+            Layout::Taskbar => BarStyle::Taskbar,
+            Layout::TopBar => BarStyle::Centred,
+        };
+        self.bar.set_style(style, self.screen.1 as f32, &self.ctx);
+        self.dock.cfg = self.dock_config();
+    }
+
+    /// A newly chosen theme also sets the wallpaper, the appearance and the effects; each can be changed afterwards.
+    fn adopt_theme(&mut self) {
+        let t = theme::load(&self.settings);
+        self.settings.wallpaper = t.wallpaper.clone();
+        self.settings.appearance = t.appearance.word().into();
+        self.settings.dark = self.settings.dark_now();
+        self.settings.animations = t.animations;
+        self.settings.transparency = t.glass > 0;
+        self.save_wallpaper_choice();
+        settings::save("appearance", &self.settings.appearance);
+        settings::save("animations", &self.settings.animations.to_string());
+        settings::save("transparency", &self.settings.transparency.to_string());
     }
 
     fn show_shield(&mut self) {
@@ -847,7 +920,7 @@ impl Shell {
             T_AUTOHIDE => {
                 self.settings.autohide = !self.settings.autohide;
                 settings::save("dock_autohide", &self.settings.autohide.to_string());
-                self.set_dock_hidden(self.settings.autohide);
+                self.set_dock_hidden(self.autohide());
                 self.apply_work_area();
             }
             T_OPEN => {
@@ -906,18 +979,27 @@ impl Shell {
         if new == self.settings {
             return;
         }
-        let look = new.dark != self.settings.dark
+        let chosen = new.theme != self.settings.theme;
+        let themed = chosen || new.theme_accent != self.settings.theme_accent || new.theme_glass != self.settings.theme_glass;
+        let was_hidden = self.autohide();
+        let look = themed
+            || new.dark != self.settings.dark
             || new.wallpaper != self.settings.wallpaper
             || new.transparency != self.settings.transparency
             || new.animations != self.settings.animations;
-        let autohide = new.autohide != self.settings.autohide;
-        self.dock.cfg = DockConfig { icon: new.icon_size, magnified: new.magnified_size, magnify: new.magnification };
         self.settings = new;
+        if chosen {
+            self.adopt_theme();
+        }
+        if themed {
+            self.apply_theme();
+        }
+        self.dock.cfg = self.dock_config();
         if look {
             self.apply_look();
         }
-        if autohide {
-            self.set_dock_hidden(self.settings.autohide);
+        if was_hidden != self.autohide() {
+            self.set_dock_hidden(self.autohide());
         }
         self.dock.set_screen(self.screen.0 as f32, self.screen.1 as f32, self.scale);
         self.apply_work_area();
@@ -996,7 +1078,7 @@ impl Shell {
         }
         let c = ControlCenter::new(self.control_state(), self.scale);
         self.show_shield();
-        self.control_s.prepare(c.window_rect(self.screen.0, self.bar.height_px()));
+        self.control_s.prepare(self.anchor(c.window_rect(self.screen.0, self.bar.height_px())));
         self.control = Some(c);
         self.control_s.dirty = true;
         self.render();
@@ -1028,7 +1110,7 @@ impl Shell {
 
     fn place_center(&mut self, c: &NotificationCenter) {
         let (w, h) = c.window_size(&self.ctx);
-        self.center_s.prepare(WinRect { x: self.screen.0 - w, y: self.bar.height_px(), w, h });
+        self.center_s.prepare(self.anchor(WinRect { x: self.screen.0 - w, y: self.bar.height_px(), w, h }));
     }
 
     /// Keeps a notice in the Notification Center and shows it for a moment.
@@ -1051,7 +1133,7 @@ impl Shell {
         }
         let b = Banner::new(note, self.scale);
         let (w, h) = b.window_size(&self.ctx);
-        self.banner_s.prepare(WinRect { x: self.screen.0 - w, y: self.bar.height_px(), w, h });
+        self.banner_s.prepare(self.anchor(WinRect { x: self.screen.0 - w, y: self.bar.height_px(), w, h }));
         self.banner = Some((b, Instant::now() + Duration::from_secs(6)));
         self.banner_s.dirty = true;
         self.render();
@@ -1112,7 +1194,7 @@ impl Shell {
                 Card::new(w.hwnd, w.title.clone(), self.icons.get(&key).or_else(|| self.icons.get("app")), from)
             })
             .collect();
-        self.overview.open(cards, self.screen, self.bar.height_px(), self.scale);
+        self.overview.open(cards, self.screen, self.top_inset(), self.scale);
         self.render();
         self.bar_s.raise();
         self.overview.focus();
@@ -1297,7 +1379,7 @@ impl Shell {
         if unsafe { GetCursorPos(&mut p) }.is_err() {
             return;
         }
-        if self.settings.autohide {
+        if self.autohide() {
             let strip = self.dock.edge_strip();
             let at_edge = p.y >= self.screen.1 - 2 && p.x >= strip.x && p.x < strip.x + strip.w;
             if self.dock_hidden && at_edge {
@@ -1378,13 +1460,16 @@ impl Shell {
                     self.menu_s.hide();
                     self.bar.set_open(Some(item));
                     let entries = self.bar_menu(item);
-                    self.open_menu(entries, Owner::Bar, (x, bottom), false);
+                    let at = if self.taskbar() { (x, (self.screen.1 - self.bar.height_px()) as f32) } else { (x, bottom) };
+                    self.open_menu(entries, Owner::Bar, at, self.taskbar());
                 }
                 BarEvent::CloseMenus => self.dismiss(),
                 BarEvent::Click(BarItem::Search) => self.toggle_search(),
                 BarEvent::Click(BarItem::Clock) => self.toggle_center(),
                 BarEvent::Click(BarItem::Control | BarItem::Focus | BarItem::Privacy) => self.toggle_control(),
                 BarEvent::Click(BarItem::Desktop) => self.show_desktop(),
+                BarEvent::Click(BarItem::Logo) if self.theme.layout == Layout::TopBar => self.toggle_overview(),
+                BarEvent::Click(BarItem::Logo) => self.toggle_apps(),
                 BarEvent::Click(_) | BarEvent::Context { .. } => {}
             }
         }
@@ -1642,7 +1727,7 @@ impl Shell {
         if self.control_s.dirty
             && let Some(c) = &self.control
         {
-            self.control_s.prepare(c.window_rect(self.screen.0, self.bar.height_px()));
+            self.control_s.prepare(self.anchor(c.window_rect(self.screen.0, self.bar.height_px())));
             c.draw(&mut self.control_s.pm, &self.ctx);
             self.control_s.glass(self.ctx.take_panes());
             self.control_s.present();
