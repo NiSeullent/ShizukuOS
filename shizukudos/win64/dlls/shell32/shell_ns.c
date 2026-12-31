@@ -23,7 +23,8 @@
  * IsUserAnAdmin: the token's Administrators membership (advapi32 CheckTokenMembership).
  * SHQueryUserNotificationState: QUNS_ACCEPTS_NOTIFICATIONS (a user is at the console, nothing is full-screen or locked).
  * ShellExecuteW/A/ExW: an executable (or a file whose name ends in .exe/.com/.bat is not run - only PE images) is started
- * with CreateProcessW for the "open"/"runas"/NULL verbs; everything else needs a file-type association that does not exist:
+ * with CreateProcessW for the "open"/"runas"/NULL verbs. Videos and songs open (verbs "open"/"play") with the program
+ * registered under Software\Classes or the bundled players; other documents have no association:
  * SE_ERR_NOASSOC (ShellExecute) / FALSE + ERROR_NO_ASSOCIATION (ShellExecuteEx); a missing file is SE_ERR_FNF / ERROR_FILE_NOT_FOUND.
  * Shell_NotifyIconW, SHAppBarMessage: FALSE / 0 - there is no notification area and no taskbar (ERROR_NOT_SUPPORTED).
  * SHGetDesktopFolder: E_FAIL (documented failure; no IShellFolder namespace). SHGetStockIconInfo:
@@ -729,32 +730,116 @@ static BOOL verb_runs(const WCHAR *verb)
     return !verb || !*verb || wieq(verb, open_) || wieq(verb, runas);
 }
 
+/* Opening a video or a song: the program named under Software\Classes (HKCU, then HKLM), else the bundled players.
+ * Other document types have no association. */
+static int class_value(HKEY root, const WCHAR *key, WCHAR *out, DWORD cap_chars)
+{
+    DWORD bytes = (cap_chars - 1) * sizeof *out, type = 0;
+    HKEY k;
+    LONG r;
+    if (RegOpenKeyExW(root, key, 0, KEY_QUERY_VALUE, &k)) return 0;
+    r = RegQueryValueExW(k, 0, 0, &type, (BYTE *)out, &bytes);
+    RegCloseKey(k);
+    if (r || (type != REG_SZ && type != REG_EXPAND_SZ)) return 0;
+    out[bytes / sizeof *out] = 0;
+    return out[0] != 0;
+}
+
+/* appends src to dst[*n], keeping the terminator; 0 when it does not fit */
+static int append(WCHAR *dst, size_t cap, size_t *n, const WCHAR *src)
+{
+    size_t k = wlen(src);
+    if (*n + k + 1 > cap) return 0;
+    memcpy(dst + *n, src, (k + 1) * sizeof *src);
+    *n += k;
+    return 1;
+}
+
+static const WCHAR *extension_of(const WCHAR *file)
+{
+    const WCHAR *dot = 0, *p;
+    for (p = file; *p; ++p) {
+        if (*p == '.') dot = p;
+        else if (*p == '\\' || *p == '/') dot = 0;
+    }
+    return dot;
+}
+
+/* builds the command line that opens `file`; 0 = no association */
+static int document_command(const WCHAR *file, WCHAR *cmd, size_t cap)
+{
+    static const WCHAR *const video[] = { L".mp4", L".m4v", L".mkv", L".webm", L".avi", L".mov", L".wmv", L".asf", L".flv",
+        L".mpg", L".mpeg", L".ts", L".m2ts", L".mts", L".vob", L".ogv", L".3gp", L".3g2", L".divx", 0 };
+    static const WCHAR *const audio[] = { L".mp3", L".m4a", L".aac", L".flac", L".ogg", L".oga", L".opus", L".wav",
+        L".wma", L".aiff", L".aif", L".ape", L".wv", L".mka", L".ac3", L".mp2", 0 };
+    static const HKEY roots[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
+    const WCHAR *ext = extension_of(file), *program = 0, *p;
+    WCHAR key[300], progid[128], command[MAX_PATH + 64];
+    size_t n, i, k;
+
+    if (!ext || wlen(ext) > 16) return 0;
+    for (i = 0; i < 2; ++i) {
+        n = 0;
+        if (!append(key, 300, &n, L"Software\\Classes\\") || !append(key, 300, &n, ext)) return 0;
+        if (!class_value(roots[i], key, progid, 128)) continue;
+        for (k = 0; k < 2; ++k) {
+            n = 0;
+            if (!append(key, 300, &n, L"Software\\Classes\\") || !append(key, 300, &n, progid) ||
+                !append(key, 300, &n, L"\\shell\\open\\command")) break;
+            if (!class_value(roots[k], key, command, MAX_PATH + 64)) continue;
+            /* "%1" (or %1) is the file; a command without it gets the file appended */
+            for (p = command, n = 0; *p; ++p) {
+                if (p[0] == '%' && (p[1] == '1' || p[1] == 'L' || p[1] == 'l')) break;
+                if (n + 1 >= cap) return 0;
+                cmd[n++] = *p;
+            }
+            cmd[n] = 0;
+            if (*p) return append(cmd, cap, &n, file) && append(cmd, cap, &n, p + 2);
+            return append(cmd, cap, &n, L" \"") && append(cmd, cap, &n, file) && append(cmd, cap, &n, L"\"");
+        }
+    }
+    for (i = 0; video[i] && !program; ++i) if (wieq(ext, video[i])) program = L"C:\\SHZ\\SYS64\\PLAYER.EXE";
+    for (i = 0; audio[i] && !program; ++i) if (wieq(ext, audio[i])) program = L"C:\\SHZ\\SYS64\\MUSIC.EXE";
+    if (!program || GetFileAttributesW(program) == INVALID_FILE_ATTRIBUTES) return 0;
+    n = 0;
+    return append(cmd, cap, &n, L"\"") && append(cmd, cap, &n, program) && append(cmd, cap, &n, L"\" \"") &&
+           append(cmd, cap, &n, file) && append(cmd, cap, &n, L"\"");
+}
+
 /* Starts `file` with CreateProcessW when it is an executable; sets the documented SE_ERR_* / Win32 code otherwise. */
 static HINSTANCE shell_run(const WCHAR *verb, const WCHAR *file, const WCHAR *params, const WCHAR *dir, int show, HANDLE *process)
 {
     WCHAR cmd[2048];
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
+    const WCHAR *program;
     DWORD attr;
     size_t n, k;
     if (process) *process = 0;
     if (!file || !*file) { SetLastError(ERROR_FILE_NOT_FOUND); return (HINSTANCE)SE_ERR_FNF; }
     attr = GetFileAttributesW(file);
     if (attr == INVALID_FILE_ATTRIBUTES) { SetLastError(ERROR_FILE_NOT_FOUND); return (HINSTANCE)SE_ERR_FNF; }
-    if (!verb_runs(verb) || (attr & FILE_ATTRIBUTE_DIRECTORY) || !ends_with_exe(file)) { SetLastError(ERROR_NO_ASSOCIATION); return (HINSTANCE)SE_ERR_NOASSOC; }
-    n = wlen(file);
-    k = params ? wlen(params) : 0;
-    if (n + k + 4 >= sizeof cmd / sizeof cmd[0]) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return (HINSTANCE)SE_ERR_FNF; }
-    cmd[0] = '"';
-    memcpy(cmd + 1, file, n * 2);
-    cmd[n + 1] = '"';
-    cmd[n + 2] = 0;
-    if (k) { cmd[n + 2] = ' '; memcpy(cmd + n + 3, params, (k + 1) * 2); }
+    if ((attr & FILE_ATTRIBUTE_DIRECTORY) || (!ends_with_exe(file) && !(wieq(verb ? verb : L"", L"play") || verb_runs(verb))) ||
+        (ends_with_exe(file) && !verb_runs(verb))) { SetLastError(ERROR_NO_ASSOCIATION); return (HINSTANCE)SE_ERR_NOASSOC; }
+    if (!ends_with_exe(file)) {
+        if (!document_command(file, cmd, sizeof cmd / sizeof cmd[0])) { SetLastError(ERROR_NO_ASSOCIATION); return (HINSTANCE)SE_ERR_NOASSOC; }
+        program = 0;                                        /* CreateProcessW takes it from the command line */
+    } else {
+        program = file;
+        n = wlen(file);
+        k = params ? wlen(params) : 0;
+        if (n + k + 4 >= sizeof cmd / sizeof cmd[0]) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return (HINSTANCE)SE_ERR_FNF; }
+        cmd[0] = '"';
+        memcpy(cmd + 1, file, n * 2);
+        cmd[n + 1] = '"';
+        cmd[n + 2] = 0;
+        if (k) { cmd[n + 2] = ' '; memcpy(cmd + n + 3, params, (k + 1) * 2); }
+    }
     memset(&si, 0, sizeof si);
     si.cb = sizeof si;
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = (WORD)show;
-    if (!CreateProcessW(file, cmd, 0, 0, FALSE, 0, 0, dir && *dir ? dir : 0, &si, &pi)) {
+    if (!CreateProcessW(program, cmd, 0, 0, FALSE, 0, 0, dir && *dir ? dir : 0, &si, &pi)) {
         DWORD err = GetLastError();
         return (HINSTANCE)(ULONG_PTR)(err == ERROR_ACCESS_DENIED ? SE_ERR_ACCESSDENIED : err == ERROR_NOT_ENOUGH_MEMORY ? SE_ERR_OOM : SE_ERR_FNF);
     }

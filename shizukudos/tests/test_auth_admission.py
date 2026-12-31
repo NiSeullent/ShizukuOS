@@ -59,6 +59,7 @@ static void ioctx_free(kobject_t *o){(void)o;assert(0);}
 static void iocp_free(kobject_t *o){(void)o;assert(0);}
 static void job_free(kobject_t *o){(void)o;assert(0);}
 static void timer_free(kobject_t *o){(void)o;assert(0);}
+static void port_object_free(kobject_t *o){(void)o;assert(0);}
 '''
 
 
@@ -78,7 +79,10 @@ CONTROLS = r'''
     assert(!shz_auth_syscall_allowed(&children[1],SYS_NtLoadDriver));
     host_lowered_integrity=UINT32_MAX;
     assert(shz_auth_syscall_allowed(&children[0],SYS_NtShzBlkQuery));
-    assert(!shz_auth_syscall_allowed(&children[0],SYS_NtUserClipboard));
+    assert(shz_auth_syscall_allowed(&children[0],SYS_NtUserClipboard));
+    assert(shz_auth_syscall_allowed(&children[1],SYS_NtUserClipboard));
+    assert(!shz_auth_syscall_allowed(&children[2],SYS_NtUserClipboard));
+    assert(shz_auth_clipboard_uid(&children[0])>=1000);
     assert(!shz_auth_special_allowed(&children[2],OB_NPIPE));
 
     char normal[64]="foo",same[64]="foo",elevated[64]="foo",low[64]="foo";

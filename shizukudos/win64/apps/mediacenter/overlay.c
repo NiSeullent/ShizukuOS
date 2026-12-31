@@ -1,19 +1,20 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * The in-game menu (Win+G or Shift+Tab while a game started here is running): back to the game, volume, what the game
- * is using, end the game. A layered window of our own over the game; the game itself is not touched. */
+ * The in-game menu (Win+G, Shift+Tab, or the controller's guide button or Back+Start, while a game started here is
+ * running): back to the game, volume, screenshot, what the game is using, end the game. A layered window of our own over the game; the game itself is not touched. */
 #include <windows.h>
 #include <psapi.h>
 #include "mc.h"
 #include "shzcrt.h"
 
-enum { ROW_RESUME, ROW_VOLUME, ROW_QUIT, ROW_COUNT };
+enum { ROW_RESUME, ROW_VOLUME, ROW_SHOT, ROW_QUIT, ROW_COUNT };
 #define PW 440
-#define PH 396
+#define PH 456
 #define OV_TIMER 1
 
 static HWND wnd;
 static ak_canvas cv;
 static int row, confirm, scale = 100;
+static int pad;                                   /* the last input here came from a controller */
 static ULONGLONG cpu_before, wall_before;
 static int cpu_percent = -1;
 
@@ -127,8 +128,11 @@ static void paint(void)
         if (i == row) ak_frame(&cv, r.left, r.top, r.right - r.left, h, P(12), SHZ_DARK_ACCENT);
         if (i == ROW_RESUME)
             ak_text(&cv, r.left + P(18), r.top, P(300), h, L"게임 계속하기", P(16), AK_BOLD, 0xFFFFFF, DT_LEFT);
+        else if (i == ROW_SHOT)
+            ak_text(&cv, r.left + P(18), r.top, P(300), h, L"스크린샷 찍기", P(16), AK_BOLD, 0xFFFFFF, DT_LEFT);
         else if (i == ROW_QUIT)
-            ak_text(&cv, r.left + P(18), r.top, P(360), h, confirm ? L"끝내기: Enter를 한 번 더" : L"게임 끝내기", P(16),
+            ak_text(&cv, r.left + P(18), r.top, P(360), h,
+                    !confirm ? L"게임 끝내기" : pad ? L"끝내기: A를 한 번 더" : L"끝내기: Enter를 한 번 더", P(16),
                     AK_BOLD, confirm ? 0xFF8A80 : 0xFFFFFF, DT_LEFT);
         else {
             ak_text(&cv, r.left + P(18), r.top, P(110), h, muted ? L"음소거" : L"음량", P(16), AK_BOLD, 0xFFFFFF, DT_LEFT);
@@ -146,7 +150,8 @@ static void paint(void)
             }
         }
     }
-    ak_text(&cv, x, y + P(PH - 26), P(PW), P(18), L"Esc 닫기 · ← → 음량 · M 음소거", P(12), 0, 0x838BA3, DT_CENTER);
+    ak_text(&cv, x, y + P(PH - 26), P(PW), P(18), pad ? L"B 닫기 · ← → 음량 · X 음소거" : L"Esc 닫기 · ← → 음량 · M 음소거",
+            P(12), 0, 0x838BA3, DT_CENTER);
     GdiFlush();
     set_alpha(x, y, P(PW), P(PH), P(22));
     size.cx = sw;
@@ -180,7 +185,10 @@ static void activate_row(void)
 {
     if (row == ROW_RESUME) mc_overlay_close(1);
     else if (row == ROW_VOLUME) volume(0);
-    else if (!confirm) { confirm = 1; paint(); }
+    else if (row == ROW_SHOT) {
+        mc_overlay_close(1);                           /* the menu must be off the screen before the picture */
+        mc_screenshot();
+    } else if (!confirm) { confirm = 1; paint(); }
     else {
         mc_overlay_close(0);
         mc_game_quit();
@@ -199,19 +207,26 @@ static int row_at(int x, int y)
     return -1;
 }
 
+void mc_overlay_key(WPARAM vk, int from_pad)
+{
+    if (!wnd) return;
+    if (pad != from_pad) { pad = from_pad; paint(); }
+    if (vk == VK_ESCAPE || vk == VK_BACK) mc_overlay_close(1);
+    else if (vk == VK_UP) { row = (row + ROW_COUNT - 1) % ROW_COUNT; confirm = 0; paint(); }
+    else if (vk == VK_DOWN || vk == VK_TAB) { row = (row + 1) % ROW_COUNT; confirm = 0; paint(); }
+    else if (vk == VK_LEFT && row == ROW_VOLUME) volume(-5);
+    else if (vk == VK_RIGHT && row == ROW_VOLUME) volume(5);
+    else if (vk == VK_OEM_PLUS || vk == VK_ADD || vk == VK_VOLUME_UP) volume(5);
+    else if (vk == VK_OEM_MINUS || vk == VK_SUBTRACT || vk == VK_VOLUME_DOWN) volume(-5);
+    else if (vk == 'M') volume(0);
+    else if (vk == VK_RETURN || vk == VK_SPACE) activate_row();
+}
+
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     switch (m) {
     case WM_KEYDOWN:
-        if (wp == VK_ESCAPE || wp == VK_BACK) mc_overlay_close(1);
-        else if (wp == VK_UP) { row = (row + ROW_COUNT - 1) % ROW_COUNT; confirm = 0; paint(); }
-        else if (wp == VK_DOWN || wp == VK_TAB) { row = (row + 1) % ROW_COUNT; confirm = 0; paint(); }
-        else if (wp == VK_LEFT && row == ROW_VOLUME) volume(-5);
-        else if (wp == VK_RIGHT && row == ROW_VOLUME) volume(5);
-        else if (wp == VK_OEM_PLUS || wp == VK_ADD || wp == VK_VOLUME_UP) volume(5);
-        else if (wp == VK_OEM_MINUS || wp == VK_SUBTRACT || wp == VK_VOLUME_DOWN) volume(-5);
-        else if (wp == 'M') volume(0);
-        else if (wp == VK_RETURN || wp == VK_SPACE) activate_row();
+        mc_overlay_key(wp, 0);
         return 0;
     case WM_MOUSEMOVE: {
         int i = row_at((short)LOWORD(lp), (short)HIWORD(lp));
@@ -247,7 +262,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
     return DefWindowProcW(w, m, wp, lp);
 }
 
-void mc_overlay_open(void)
+void mc_overlay_open(int from_pad)
 {
     static int registered;
     WNDCLASSEXW wc;
@@ -267,6 +282,7 @@ void mc_overlay_open(void)
     zy = sh * 100 / 720;
     scale = zx < zy ? zx : zy;
     if (scale < 90) scale = 90;
+    pad = from_pad;
     row = ROW_RESUME;
     confirm = 0;
     cpu_percent = -1;

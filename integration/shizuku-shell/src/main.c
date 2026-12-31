@@ -112,6 +112,32 @@ void ShzShellCleanup(void)
     ShzTextFontShutdown();       /* no window can paint after provider teardown */
 }
 
+/* The signed-in session belongs to the ShizukuOS shell (SHZSHELL.EXE, built from shell/) when the image has it. This
+ * process is the one the kernel admitted as the logon child, so it stays, without windows, until that shell ends and
+ * passes its exit code on. -1: there is no new shell to run and this process carries on as the desktop. */
+static int RunNewShell(void)
+{
+    static const WCHAR image[] = L"C:\\SHZ\\SYS64\\SHZSHELL.EXE";
+    WCHAR command[] = L"SHZSHELL.EXE";
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    DWORD code = 1;
+    if (GetFileAttributesW(image) == INVALID_FILE_ATTRIBUTES) return -1;
+    memset(&si, 0, sizeof si);
+    memset(&pi, 0, sizeof pi);
+    si.cb = sizeof si;
+    if (!CreateProcessW(image, command, NULL, NULL, FALSE, 0, NULL, L"C:\\SHZ", &si, &pi)) {
+        printf("SHZ-SHELL handover failed error=%lu\n", (unsigned long)GetLastError());
+        return -1;
+    }
+    printf("SHZ-SHELL handover pid=%lu\n", (unsigned long)pi.dwProcessId);
+    CloseHandle(pi.hThread);
+    ShzShellCleanup();
+    if (WaitForSingleObject(pi.hProcess, INFINITE) != WAIT_OBJECT_0 || !GetExitCodeProcess(pi.hProcess, &code)) code = 1;
+    CloseHandle(pi.hProcess);
+    return (int)code;
+}
+
 int main(int argc, char **argv)
 {
     MSG msg;
@@ -140,8 +166,11 @@ int main(int argc, char **argv)
     if(argc==2&&!strcmp(argv[1],"--firstboot")) {
         rc=ShzFirstBootRun();ShzShellCleanup();return rc;
     }
-    if(argc==2&&!strcmp(argv[1],"--firstboot-complete")&&!ShzFirstBootComplete()) {
-        ShzShellCleanup();return 7;
+    if(argc==2&&!strcmp(argv[1],"--firstboot-complete")) {
+        if(!ShzFirstBootComplete()){ShzShellCleanup();return 7;}
+        rc=RunNewShell();
+        if(rc>=0){return rc;}
+        rc=0;
     }
     if (!ShzDesktopCreate() || !ShzTaskbarCreate() || !ShzStartMenuRegister() || !ShzFilesRegister() || !ShzRunDialogRegister() ||
         !ShzEditorRegister() || !ShzSearchRegister() || !ShzPopupRegister() || !ShzCalendarRegister() ||

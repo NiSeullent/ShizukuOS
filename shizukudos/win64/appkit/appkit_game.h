@@ -64,7 +64,8 @@ static inline LRESULT CALLBACK ak_game_proc(HWND w, UINT m, WPARAM wp, LPARAM lp
         lp = MAKELPARAM((WORD)(short)x, (WORD)(short)y);
     } else if (m == WM_TIMER && wp == AK_GAME_TIMER) {
         /* a taskbar or dock raises itself when the window list changes: stay over it while in front */
-        if (GetForegroundWindow() == w) SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        /* but not over the snipping tool's "saved" note, which is up for a few seconds */
+        if (GetForegroundWindow() == w && !FindWindowW(L"ShzSnipNote", NULL)) SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         return 0;
     } else if (m == WM_ACTIVATE)
         SetWindowPos(w, LOWORD(wp) != WA_INACTIVE ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,

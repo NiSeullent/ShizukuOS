@@ -1,193 +1,141 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * Media Center audio: streams one PCM WAV file through winmm on a worker thread, and reads/sets the system output gain
- * of Core audio (NtShzSound, shizukudos/abi/shz_audio.h). Nothing is reported as playing unless winmm accepted it. */
+ * Media Center playback over the media engine (shzmedia.dll: music and video), and the system output gain of Core
+ * audio (NtShzSound, shizukudos/abi/shz_audio.h). Nothing is reported as playing unless the engine opened it. */
 #include <windows.h>
-#include <mmsystem.h>
 #include "mc.h"
-#include "wav.h"
+#include "shzmedia.h"
 #include "../../../abi/shz_audio.h"
 
 LONG NTAPI NtShzSound(ULONG op, PVOID in, ULONG in_len, PVOID out, ULONG out_len, PULONG ret_len);
 
-#define BUFFERS 6
-#define CHUNK 16384u
-
 static struct {
-    HANDLE thread, wake;
+    shzm_player *engine;
+    shzm_info info;
     HWND notify;
-    WCHAR path[MAX_PATH];
     int generation;
-    volatile LONG stop, pause, seek_seconds, state;
-    volatile LONG position_ms, length_ms;
-    WCHAR error[96];
+    WCHAR error[128];
 } P;
-
-static int read_at(void *ctx, uint64_t off, void *dst, uint32_t n)
-{
-    HANDLE f = ctx;
-    LARGE_INTEGER to;
-    DWORD got = 0;
-    to.QuadPart = (LONGLONG)off;
-    return SetFilePointerEx(f, to, NULL, FILE_BEGIN) && ReadFile(f, dst, n, &got, NULL) && got == n;
-}
-
-static void fail(const WCHAR *what)
-{
-    ak_copy(P.error, 96, what);
-}
-
-static DWORD WINAPI play_thread(LPVOID arg)
-{
-    static BYTE data[BUFFERS][CHUNK];
-    static WAVEHDR hdr[BUFFERS];
-    HANDLE f, event = P.wake;
-    HWAVEOUT out = NULL;
-    WAVEFORMATEX fmt;
-    mc_wav w;
-    LARGE_INTEGER size;
-    uint64_t next = 0, base = 0;
-    int i, completed = 0, paused = 0, generation = (int)(INT_PTR)arg;
-    MMRESULT r;
-    unsigned retries = 0;
-
-    f = CreateFileW(P.path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-    if (f == INVALID_HANDLE_VALUE) { fail(L"파일을 열 수 없습니다"); goto done; }
-    if (!GetFileSizeEx(f, &size) || !mc_wav_open(read_at, f, (uint64_t)size.QuadPart, &w)) {
-        fail(L"지원하지 않는 WAV 형식입니다");
-        goto close_file;
-    }
-    ZeroMemory(&fmt, sizeof fmt);
-    fmt.wFormatTag = WAVE_FORMAT_PCM;
-    fmt.nChannels = w.channels;
-    fmt.nSamplesPerSec = w.rate;
-    fmt.wBitsPerSample = w.bits;
-    fmt.nBlockAlign = (WORD)(w.channels * (w.bits / 8));
-    fmt.nAvgBytesPerSec = w.rate * fmt.nBlockAlign;
-    /* Core audio has one exclusive stream; a system sound may still own it for a moment. */
-    while ((r = waveOutOpen(&out, WAVE_MAPPER, &fmt, (DWORD_PTR)event, 0, CALLBACK_EVENT)) == MMSYSERR_ALLOCATED &&
-           retries++ < 20 && !P.stop)
-        Sleep(100);
-    if (r != MMSYSERR_NOERROR) {
-        fail(r == MMSYSERR_ALLOCATED ? L"다른 앱이 오디오를 사용 중입니다" : L"오디오 장치를 열 수 없습니다");
-        out = NULL;
-        goto close_file;
-    }
-    ZeroMemory(hdr, sizeof hdr);
-    for (i = 0; i < BUFFERS; ++i) {
-        hdr[i].lpData = (LPSTR)data[i];
-        hdr[i].dwBufferLength = CHUNK;
-        if (waveOutPrepareHeader(out, &hdr[i], sizeof hdr[i]) != MMSYSERR_NOERROR) { fail(L"오디오 버퍼를 준비할 수 없습니다"); goto rundown; }
-        hdr[i].dwFlags |= WHDR_DONE;
-    }
-    InterlockedExchange(&P.length_ms, (LONG)(w.data_len * 1000u / mc_wav_bytes_per_second(&w)));
-    InterlockedExchange(&P.state, MC_PLAY_PLAYING);
-    while (!P.stop) {
-        LONG seek = InterlockedExchange(&P.seek_seconds, 0);
-        int busy = 0;
-        MMTIME mt;
-        if (seek) {
-            int64_t to = (int64_t)base + (int64_t)seek * mc_wav_bytes_per_second(&w);
-            mt.wType = TIME_BYTES;
-            if (waveOutGetPosition(out, &mt, sizeof mt) == MMSYSERR_NOERROR && mt.wType == TIME_BYTES) to += mt.u.cb;
-            if (to < 0) to = 0;
-            if ((uint64_t)to > w.data_len) to = (int64_t)w.data_len;
-            to -= to % fmt.nBlockAlign;
-            waveOutReset(out);
-            if (paused) waveOutPause(out);
-            base = next = (uint64_t)to;
-            for (i = 0; i < BUFFERS; ++i) hdr[i].dwFlags |= WHDR_DONE;
-        }
-        if (P.pause != paused) {
-            paused = P.pause;
-            if (paused) waveOutPause(out); else waveOutRestart(out);
-            InterlockedExchange(&P.state, paused ? MC_PLAY_PAUSED : MC_PLAY_PLAYING);
-        }
-        for (i = 0; i < BUFFERS; ++i) {
-            DWORD n;
-            if (!(hdr[i].dwFlags & WHDR_DONE)) { busy = 1; continue; }
-            if (next >= w.data_len) continue;
-            n = w.data_len - next > CHUNK ? CHUNK : (DWORD)(w.data_len - next);
-            if (!read_at(f, w.data_off + next, data[i], n)) { fail(L"파일을 읽는 중 오류가 났습니다"); goto rundown; }
-            hdr[i].dwBufferLength = n;
-            hdr[i].dwFlags &= ~(DWORD)WHDR_DONE;
-            if (waveOutWrite(out, &hdr[i], sizeof hdr[i]) != MMSYSERR_NOERROR) { fail(L"오디오 출력에 실패했습니다"); goto rundown; }
-            next += n;
-            busy = 1;
-        }
-        mt.wType = TIME_BYTES;
-        if (waveOutGetPosition(out, &mt, sizeof mt) == MMSYSERR_NOERROR && mt.wType == TIME_BYTES) {
-            uint64_t at = base + mt.u.cb;
-            if (at > w.data_len) at = w.data_len;
-            InterlockedExchange(&P.position_ms, (LONG)(at * 1000u / mc_wav_bytes_per_second(&w)));
-        }
-        if (!busy && next >= w.data_len) { completed = 1; break; }
-        WaitForSingleObject(event, 40);
-    }
-rundown:
-    waveOutReset(out);
-    for (i = 0; i < BUFFERS; ++i)
-        if (hdr[i].dwFlags & WHDR_PREPARED) waveOutUnprepareHeader(out, &hdr[i], sizeof hdr[i]);
-    waveOutClose(out);
-close_file:
-    CloseHandle(f);
-done:
-    InterlockedExchange(&P.state, MC_PLAY_STOPPED);
-    if (!P.stop) PostMessageW(P.notify, MC_WM_TRACK_DONE, (WPARAM)generation, completed);
-    return 0;
-}
 
 void mc_player_stop(void)
 {
-    if (!P.thread) return;
-    InterlockedExchange(&P.stop, 1);
-    SetEvent(P.wake);
-    WaitForSingleObject(P.thread, INFINITE);
-    CloseHandle(P.thread);
-    P.thread = NULL;
-    P.position_ms = P.length_ms = 0;
-    P.state = MC_PLAY_STOPPED;
+    if (!P.engine) return;
+    shzm_close(P.engine);
+    P.engine = NULL;
+    ZeroMemory(&P.info, sizeof P.info);
 }
 
 int mc_player_start(HWND notify, const WCHAR *path)
 {
+    shzm_config cfg = { sizeof cfg, 0, NULL, MC_WM_MEDIA, 0, 0, 0 };
     mc_player_stop();
-    if (!P.wake) P.wake = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (!P.wake) return 0;
-    P.notify = notify;
-    ak_copy(P.path, MAX_PATH, path);
     P.error[0] = 0;
-    P.stop = P.pause = P.seek_seconds = 0;
-    P.position_ms = P.length_ms = 0;
-    P.state = MC_PLAY_PLAYING;
-    ++P.generation;
-    P.thread = CreateThread(NULL, 0, play_thread, (LPVOID)(INT_PTR)P.generation, 0, NULL);
-    if (!P.thread) { P.state = MC_PLAY_STOPPED; return 0; }
-    return P.generation;
+    P.notify = notify;
+    cfg.notify = notify;
+    cfg.video_width = GetSystemMetrics(SM_CXSCREEN);
+    cfg.video_height = GetSystemMetrics(SM_CYSCREEN);
+    P.engine = shzm_open(path, &cfg);
+    if (!P.engine) {
+        ak_copy(P.error, 128, shzm_last_error());
+        return 0;
+    }
+    P.info.size = sizeof P.info;
+    shzm_get_info(P.engine, &P.info);
+    return ++P.generation;
+}
+
+int mc_player_event(WPARAM event, LPARAM player)
+{
+    int state;
+    if (!P.engine || (shzm_player *)player != P.engine) return 0;
+    if (event != SHZM_EV_STATE) return 1;
+    state = shzm_state(P.engine);
+    if (state == SHZM_ENDED) {
+        PostMessageW(P.notify, MC_WM_TRACK_DONE, (WPARAM)P.generation, 1);
+    } else if (state == SHZM_FAILED) {
+        ak_copy(P.error, 128, shzm_error(P.engine));
+        PostMessageW(P.notify, MC_WM_TRACK_DONE, (WPARAM)P.generation, 0);
+    }
+    return 1;
 }
 
 void mc_player_toggle(void)
 {
-    if (P.state == MC_PLAY_STOPPED) return;
-    InterlockedExchange(&P.pause, !P.pause);
-    SetEvent(P.wake);
+    if (!P.engine) return;
+    if (shzm_state(P.engine) == SHZM_PLAYING) shzm_pause(P.engine);
+    else shzm_play(P.engine);
 }
 
 void mc_player_seek(int seconds)
 {
-    if (P.state == MC_PLAY_STOPPED) return;
-    InterlockedExchangeAdd(&P.seek_seconds, seconds);
-    SetEvent(P.wake);
+    if (P.engine) shzm_seek(P.engine, shzm_position(P.engine) + (int64_t)seconds * 1000);
 }
 
-int mc_player_state(void) { return P.state; }
+int mc_player_state(void)
+{
+    int state = P.engine ? shzm_state(P.engine) : 0;
+    return state == SHZM_PLAYING ? MC_PLAY_PLAYING : state == SHZM_PAUSED ? MC_PLAY_PAUSED : MC_PLAY_STOPPED;
+}
 
 void mc_player_times(unsigned *position_ms, unsigned *length_ms)
 {
-    *position_ms = (unsigned)P.position_ms;
-    *length_ms = (unsigned)P.length_ms;
+    *position_ms = P.engine ? (unsigned)shzm_position(P.engine) : 0;
+    *length_ms = P.engine ? (unsigned)shzm_duration(P.engine) : 0;
 }
 
 const WCHAR *mc_player_error(void) { return P.error; }
+
+int mc_player_is_video(void) { return P.engine && P.info.has_video; }
+
+const WCHAR *mc_player_byline(void)
+{
+    static WCHAR line[2 * SHZM_TEXT + 8];
+    line[0] = 0;
+    if (P.info.artist[0]) ak_cat(line, 2 * SHZM_TEXT + 8, P.info.artist);
+    if (P.info.artist[0] && P.info.album[0]) ak_cat(line, 2 * SHZM_TEXT + 8, L" · ");
+    if (P.info.album[0]) ak_cat(line, 2 * SHZM_TEXT + 8, P.info.album);
+    return line;
+}
+
+int mc_player_frame(const uint32_t **pixels, int *w, int *h)
+{
+    return P.engine && shzm_frame_acquire(P.engine, pixels, w, h);
+}
+
+void mc_player_frame_done(void) { shzm_frame_release(P.engine); }
+
+void mc_player_video_size(int w, int h) { if (P.engine) shzm_set_video_size(P.engine, w, h); }
+
+void mc_player_subtitle(WCHAR *out, int cap)
+{
+    out[0] = 0;
+    if (P.engine) shzm_subtitle_text(P.engine, out, cap);
+}
+
+const WCHAR *mc_player_next_subtitle(void)
+{
+    static WCHAR line[128];
+    int n = P.engine ? shzm_subtitle_count(P.engine) : 0, i;
+    if (!n) return L"자막이 없습니다";
+    i = shzm_subtitle_current(P.engine) + 1;
+    if (i >= n) i = -1;
+    shzm_subtitle_select(P.engine, i);
+    if (i < 0) return L"자막 끔";
+    ak_copy(line, 128, L"자막: ");
+    shzm_subtitle_name(P.engine, i, line + ak_len(line), 128 - ak_len(line));
+    return line;
+}
+
+const WCHAR *mc_player_next_audio(void)
+{
+    static WCHAR line[128];
+    int n = P.engine ? shzm_audio_count(P.engine) : 0, i;
+    if (n < 2) return L"음성 트랙이 하나뿐입니다";
+    i = (shzm_audio_current(P.engine) + 1) % n;
+    shzm_audio_select(P.engine, i);
+    ak_copy(line, 128, L"음성: ");
+    shzm_audio_name(P.engine, i, line + ak_len(line), 128 - ak_len(line));
+    return line;
+}
 
 /* ---------------------------------------------------------------- output gain */
 

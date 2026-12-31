@@ -1090,6 +1090,7 @@ int32_t k32_get_context_thread(process_t *p, uint64_t handle, uint64_t context_v
     /* A thread that has run is inside the kernel whenever it is not running (a system call or an interrupt from ring 3), and its
      * user-mode register frame sits at the top of its kernel stack; the current thread is in this very system call. A thread that
      * never ran has no frame yet: its context is the initial one the kernel will enter user mode with. */
+    sched_recall(t);                                    /* shz.smp=user: so the frame below is the current one */
     memcpy(&frame, (const void *)(t->stack_base + KSTACK_BYTES - sizeof frame), sizeof frame);
     have_frame = (t == thread_current() || t->cycles) && frame.cs == 0x23 && frame.ss == 0x1b;
     if (t == thread_current()) __asm__ volatile("fxsave (%0)" :: "r"(fx) : "memory");       /* live user FPU state */

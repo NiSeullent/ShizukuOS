@@ -60,7 +60,7 @@ typedef struct mc_item {
 typedef struct mc_library {
     mc_item item[MC_MAX_ITEMS];
     int count;
-    int unplayable_audio;          /* MP3, FLAC ... found but with no decoder */
+    int unplayable_audio;          /* unused now that every audio format has a decoder */
 } mc_library;
 
 extern mc_library mc_lib;
@@ -88,7 +88,9 @@ const shzg_game *mc_game_current(void);
 HANDLE mc_game_process(void);
 DWORD mc_game_process_id(void);
 ULONGLONG mc_game_seconds(void);
-void mc_overlay_open(void);
+void mc_overlay_open(int from_pad);
+void mc_overlay_key(WPARAM vk, int from_pad);
+void mc_screenshot(void);          /* the whole screen, once the in-game menu has left it (main.c) */
 void mc_overlay_close(int back_to_game);
 int mc_overlay_visible(void);
 
@@ -113,6 +115,7 @@ void mc_scale_image(const ak_image *src, mc_surface *dst, int x, int y, int w, i
 
 enum { MC_PLAY_STOPPED, MC_PLAY_PLAYING, MC_PLAY_PAUSED };
 #define MC_WM_TRACK_DONE (WM_APP + 1)   /* wparam: generation, lparam: 1 played to the end, 0 failed */
+#define MC_WM_MEDIA (WM_APP + 2)        /* from the media engine: pass to mc_player_event */
 
 int mc_player_start(HWND notify, const WCHAR *path);   /* returns the generation, 0 on failure */
 void mc_player_stop(void);
@@ -121,6 +124,15 @@ void mc_player_seek(int seconds);
 int mc_player_state(void);
 void mc_player_times(unsigned *position_ms, unsigned *length_ms);
 const WCHAR *mc_player_error(void);
+int mc_player_event(WPARAM event, LPARAM player);      /* 1: redraw */
+int mc_player_is_video(void);
+const WCHAR *mc_player_byline(void);                   /* "artist · album" of the tags, or "" */
+int mc_player_frame(const uint32_t **pixels, int *w, int *h);
+void mc_player_frame_done(void);
+void mc_player_video_size(int w, int h);
+void mc_player_subtitle(WCHAR *out, int cap);
+const WCHAR *mc_player_next_subtitle(void);
+const WCHAR *mc_player_next_audio(void);
 
 /* The system output gain of Core audio. -1 when there is no usable device. */
 int mc_volume_get(int *muted);

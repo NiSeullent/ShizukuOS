@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * ShizukuOS Media Center: the window, input and actions. Keyboard and mouse only: this OS has no game controller
- * driver yet. It covers the whole screen while it is the active window and steps aside for the programs it starts. */
+ * ShizukuOS Media Center: the window, input and actions. Keyboard, mouse and game controllers (XInput, any of the four
+ * users, plugged in at any time). It covers the whole screen while it is the active window and steps aside for the
+ * programs it starts; a controller only acts on it while it is in front. */
 #include <windows.h>
+#include <xinput.h>
 #include "ui.h"
+#include "padnav.h"
 #include "shzcrt.h"
 
 mc_ui U;
@@ -11,6 +14,15 @@ static ak_canvas canvas;
 static HANDLE child;
 static UINT timer_ms;
 static POINT last_mouse = {-1, -1};
+static DWORD (WINAPI *pad_get)(DWORD, XINPUT_STATE *);
+static mcp_nav pad_nav[XUSER_MAX_COUNT];
+static UINT pad_timer_ms;
+
+#define TIMER_FRAME 1
+#define TIMER_PAD 2
+#define TIMER_SHOT 3
+#define PAD_POLL_MS 30u                    /* with a controller plugged in */
+#define PAD_LOOK_MS 1000u                  /* looking for one */
 
 static void redraw(void) { InvalidateRect(wnd, NULL, FALSE); }
 
@@ -167,8 +179,9 @@ static void set_front(int front)
 static void play(int index)
 {
     U.player_item = index;
+    U.osd_until = GetTickCount() + 3000;
     U.player_generation = mc_player_start(wnd, mc_lib.item[index].path);
-    if (!U.player_generation) notice(L"재생을 시작할 수 없습니다");
+    if (!U.player_generation) notice(mc_player_error()[0] ? mc_player_error() : L"재생을 시작할 수 없습니다");
     else mc_library_touch(index);
 }
 
@@ -244,6 +257,7 @@ static void play_game(int index)
         }
         return;
     }
+    if (mc_player_state() == MC_PLAY_PLAYING) mc_player_toggle();   /* the game has its own sound */
     set_front(0);
     if (!mc_game_start(index)) {
         DWORD error = GetLastError();
@@ -260,6 +274,29 @@ static void play_game(int index)
     ak_cat(message, 160, L" 여는 중");
     toast(message);
     printf("MEDIACENTER GAME start\n");
+}
+
+void mc_screenshot(void)
+{
+    SetTimer(wnd, TIMER_SHOT, 300, NULL);      /* a few frames for the in-game menu to leave the screen */
+}
+
+/* The whole screen through the snipping tool: clipboard and Pictures\Screenshots, with its own "saved" note. */
+static void take_screenshot(void)
+{
+    WCHAR command[] = L"SNIP.EXE /full";
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    KillTimer(wnd, TIMER_SHOT);
+    ZeroMemory(&si, sizeof si);
+    si.cb = sizeof si;
+    if (!CreateProcessW(L"C:\\SHZ\\SYS64\\SNIP.EXE", command, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        toast(L"스크린샷을 찍을 수 없습니다");
+        return;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    printf("MEDIACENTER GAME screenshot\n");
 }
 
 static void game_ended(void)
@@ -372,7 +409,8 @@ static void open_item(int index)
         mc_library_touch(index);
         break;
     case MC_VIDEO:
-        notice(L"동영상 디코더가 아직 없어 재생할 수 없습니다");
+        play(index);
+        if (U.player_generation) U.overlay = OV_PLAYER;
         break;
     case MC_GAME:
         play_game(index);
@@ -544,6 +582,12 @@ static void key(WPARAM k)
         return;
     }
     if (U.overlay == OV_PLAYER) {
+        U.osd_until = GetTickCount() + 3000;
+        if (mc_player_is_video() && (k == 'S' || k == 'A')) {
+            toast(k == 'S' ? mc_player_next_subtitle() : mc_player_next_audio());
+            redraw();
+            return;
+        }
         switch (k) {
         case VK_SPACE: case VK_RETURN:
             if (mc_player_state() == MC_PLAY_STOPPED) { if (U.player_item >= 0) play(U.player_item); }
@@ -639,13 +683,147 @@ static void click(int x, int y)
     }
 }
 
+/* ---------------------------------------------------------------- game controller */
+
+static void set_pad_hints(int on)
+{
+    if (U.pad == on) return;
+    U.pad = on;
+    redraw();
+}
+
+/* One press, in the terms of the keys the screens already answer to. */
+static void pad_press(uint32_t press)
+{
+    const int media = U.overlay == OV_PLAYER || U.overlay == OV_PHOTO;
+    switch (press) {
+    case MCP_UP: key(VK_UP); break;
+    case MCP_DOWN: key(VK_DOWN); break;
+    case MCP_LEFT: key(VK_LEFT); break;
+    case MCP_RIGHT: key(VK_RIGHT); break;
+    case MCP_A: key(VK_RETURN); break;
+    case MCP_B: key(VK_ESCAPE); break;
+    case MCP_X:                                        /* play / pause, the slide show over a picture, game filter */
+        if (media) key(VK_SPACE);
+        else if (U.overlay == OV_NONE && U.tab == TAB_GAME) { set_filter((U.filter + 1) % 3); redraw(); }
+        else if (U.overlay == OV_NONE) key('P');
+        break;
+    case MCP_Y: key('F'); break;
+    case MCP_LB: if (U.overlay != OV_GUIDE) key(VK_PRIOR); break;      /* tab, track or picture */
+    case MCP_RB: if (U.overlay != OV_GUIDE) key(VK_NEXT); break;
+    case MCP_LT: change_volume(-5); break;
+    case MCP_RT: change_volume(5); break;
+    case MCP_START:
+    case MCP_GUIDE:
+        if (U.overlay == OV_GUIDE) { U.guide_confirm = 0; back(); }
+        else if (U.overlay == OV_PHOTO) key(VK_SPACE);
+        else open_guide(GR_VOLUME);
+        break;
+    case MCP_BACK:                                     /* to what is playing; from there, or without it, back */
+        if (U.overlay == OV_NONE && U.player_item >= 0 && mc_player_state() != MC_PLAY_STOPPED) {
+            U.overlay = OV_PLAYER;
+            redraw();
+        } else if (U.overlay != OV_NONE) {
+            U.guide_confirm = 0;
+            back();
+        } else if (U.tab != TAB_HOME)
+            set_tab(TAB_HOME);
+        break;
+    }
+}
+
+/* One press while the in-game menu is up. */
+static void pad_menu(uint32_t press)
+{
+    switch (press) {
+    case MCP_UP: mc_overlay_key(VK_UP, 1); break;
+    case MCP_DOWN: mc_overlay_key(VK_DOWN, 1); break;
+    case MCP_LEFT: mc_overlay_key(VK_LEFT, 1); break;
+    case MCP_RIGHT: mc_overlay_key(VK_RIGHT, 1); break;
+    case MCP_A: mc_overlay_key(VK_RETURN, 1); break;
+    case MCP_B:
+    case MCP_GUIDE: mc_overlay_key(VK_ESCAPE, 1); break;
+    case MCP_X: mc_overlay_key('M', 1); break;
+    case MCP_LT: mc_overlay_key(VK_OEM_MINUS, 1); break;
+    case MCP_RT: mc_overlay_key(VK_OEM_PLUS, 1); break;
+    }
+}
+
+/* A game is in front: the controller is the game's. Ours are only the guide button, or Back and Start together. */
+static int pad_in_game(void)
+{
+    return mc_game_running() && GetForegroundWindow() != wnd;
+}
+
+static void pad_route(uint32_t press, uint32_t held)
+{
+    const uint32_t chord = MCP_BACK | MCP_START;
+    if (mc_overlay_visible()) pad_menu(press);
+    else if (pad_in_game()) {
+        if (press == MCP_GUIDE || ((press & chord) && (held & chord) == chord)) mc_overlay_open(1);
+    } else
+        pad_press(press);
+}
+
+static void set_pad_timer(UINT ms)
+{
+    if (pad_timer_ms == ms) return;
+    pad_timer_ms = ms;
+    SetTimer(wnd, TIMER_PAD, ms, NULL);
+}
+
+static void pad_poll(void)
+{
+    const int active = mc_overlay_visible() || pad_in_game() || (GetForegroundWindow() == wnd && !IsIconic(wnd));
+    int any = 0, gone = 0, came = 0;
+    DWORD user;
+    for (user = 0; user < XUSER_MAX_COUNT; ++user) {
+        XINPUT_STATE state;
+        mcp_pad p;
+        const int was = pad_nav[user].present;
+        uint32_t press, bit;
+        if (pad_get(user, &state) != ERROR_SUCCESS) {
+            mcp_step(&pad_nav[user], NULL, active, GetTickCount());
+            gone |= was;
+            continue;
+        }
+        any = 1;
+        came |= !was;
+        p.buttons = state.Gamepad.wButtons;
+        p.left_trigger = state.Gamepad.bLeftTrigger;
+        p.right_trigger = state.Gamepad.bRightTrigger;
+        p.lx = state.Gamepad.sThumbLX;
+        p.ly = state.Gamepad.sThumbLY;
+        press = mcp_step(&pad_nav[user], &p, active, GetTickCount());
+        if (press && !pad_in_game() && !mc_overlay_visible()) set_pad_hints(1);
+        /* one at a time: the first may change the screen the next one lands on */
+        for (bit = MCP_UP; bit <= MCP_GUIDE; bit <<= 1)
+            if (press & bit) pad_route(bit, pad_nav[user].held);
+        if (!IsWindow(wnd)) return;                   /* "back to the desktop" was one of them */
+    }
+    if (came) { toast(L"게임 컨트롤러가 연결되었습니다"); set_pad_hints(1); }
+    else if (gone) toast(L"게임 컨트롤러의 연결이 끊어졌습니다");
+    if (!any) set_pad_hints(0);
+    set_pad_timer(any ? PAD_POLL_MS : PAD_LOOK_MS);
+}
+
+/* Ordinal 100 is XInputGetState with the guide button; without XInput there is simply no controller. */
+static void pad_start(void)
+{
+    HMODULE xinput = LoadLibraryW(L"xinput1_4.dll");
+    if (!xinput) return;
+    pad_get = (DWORD (WINAPI *)(DWORD, XINPUT_STATE *))(void *)GetProcAddress(xinput, (LPCSTR)100);
+    if (!pad_get) pad_get = (DWORD (WINAPI *)(DWORD, XINPUT_STATE *))(void *)GetProcAddress(xinput, "XInputGetState");
+    if (pad_get) pad_poll();
+}
+
 /* ---------------------------------------------------------------- time */
 
 static void set_timer(UINT ms)
 {
     if (timer_ms == ms) return;
     timer_ms = ms;
-    SetTimer(wnd, 1, ms, NULL);
+    SetTimer(wnd, TIMER_FRAME, ms, NULL);
 }
 
 static void tick(void)
@@ -663,11 +841,12 @@ static void tick(void)
     }
     if (mc_game_poll()) game_ended();
     /* the menu bar and dock re-raise themselves when the window list changes; stay over them while in front */
-    if (GetForegroundWindow() == wnd) set_front(1);
+    /* but not over the snipping tool's "saved" note, which is up for a few seconds */
+    if (GetForegroundWindow() == wnd && !FindWindowW(L"ShzSnipNote", NULL)) set_front(1);
     if (U.overlay == OV_PHOTO && U.slideshow && (LONG)(now - U.slide_due) >= 0) photo_step(1);
     if (mc_painting_needs_frames()) { redraw(); set_timer(15); return; }
     /* idle: decode one cover, nearest to the selection first */
-    for (i = 0; i < 24 && i < U.count && !busy; ++i) {
+    for (i = 0; i < 24 && i < 2 * U.count + 2 && !busy; ++i) {   /* both sides of the selection, to the ends */
         /* the selection can sit on the "add a game" card, one past the items */
         int at = U.sel[U.tab] + ((i & 1) ? (i + 1) / 2 : -(i / 2));
         if (at >= 0 && at < U.count && mc_library_load_cover(U.view[at])) busy = 1;
@@ -694,8 +873,12 @@ static void track_done(int generation, int completed)
         notice(message);
         return;
     }
-    next = neighbour(U.player_item, 1);
-    if (next > U.player_item) play(next);                /* stop after the last track instead of looping */
+    if (mc_lib.item[U.player_item].kind == MC_VIDEO) {   /* a film ends: back to the list */
+        if (U.overlay == OV_PLAYER) U.overlay = OV_NONE;
+    } else {
+        next = neighbour(U.player_item, 1);
+        if (next > U.player_item) play(next);            /* stop after the last track instead of looping */
+    }
     redraw();
 }
 
@@ -722,11 +905,20 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         if (mc_painting_needs_frames()) set_timer(15);
         return 0;
     }
-    case WM_KEYDOWN: key(wp); return 0;
+    case WM_KEYDOWN: set_pad_hints(0); key(wp); return 0;
     case WM_MOUSEMOVE: {
         POINT p = {(short)LOWORD(lp), (short)HIWORD(lp)};
+        if (U.overlay == OV_PLAYER && mc_player_is_video()) {
+            static POINT last;
+            if (p.x != last.x || p.y != last.y) {
+                last = p;
+                U.osd_until = GetTickCount() + 3000;
+                redraw();
+            }
+        }
         const mc_hit *h;
         if (p.x == last_mouse.x && p.y == last_mouse.y) return 0;
+        if (last_mouse.x >= 0) set_pad_hints(0);
         last_mouse = p;
         h = hit_at(p.x, p.y);
         if (!h) return 0;
@@ -759,16 +951,23 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             select_index(U.sel[U.tab] + step * (U.tab == TAB_HOME || U.tab == TAB_GAME ? 1 : mc_columns()));
         return 0;
     }
-    case WM_TIMER: tick(); return 0;
+    case WM_TIMER:
+        if (wp == TIMER_PAD) pad_poll();
+        else if (wp == TIMER_SHOT) take_screenshot();
+        else tick();
+        return 0;
     case WM_HOTKEY:
         if (mc_overlay_visible()) mc_overlay_close(1);
-        else mc_overlay_open();
+        else mc_overlay_open(0);
         return 0;
     case WM_ACTIVATE:
         set_front(LOWORD(wp) != WA_INACTIVE);
         redraw();
         break;
     case MC_WM_TRACK_DONE: track_done((int)wp, (int)lp); return 0;
+    case MC_WM_MEDIA:
+        if (mc_player_event(wp, lp) && !IsIconic(w)) redraw();
+        return 0;
     case WM_DESTROY:
         mc_overlay_close(0);
         menu_keys(0);
@@ -814,6 +1013,7 @@ int main(void)
     SetFocus(wnd);
     UpdateWindow(wnd);
     set_timer(15);
+    pad_start();
     printf("MEDIACENTER READY items=%d w=%d h=%d\n", mc_lib.count, sw, sh);
     return ak_run();
 }
