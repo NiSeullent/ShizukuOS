@@ -66,6 +66,19 @@ int main(void)
     U_CHECK("resume", !send(L"resume t", 0) && status_is("mode", "playing"));
     U_CHECK("stop", !send(L"stop t", 0) && status_is("mode", "stopped"));
     U_CHECK("seek to start", !send(L"seek t to start", 0) && status_number(L"status t position") < 50);
+    {
+        /* the position is the target as soon as seek returns, also while the player is still moving there */
+        unsigned i, wrong = 0;
+        for (i = 0; i < 40; ++i) {
+            const unsigned to = i & 1 ? 0 : 600;
+            if (send(to ? L"seek t to 600" : L"seek t to start", 0)) ++wrong;
+            if (i & 2) Sleep(1);
+            v = status_number(L"status t position");
+            if (v + 50 < to || v > to + 50) ++wrong;
+        }
+        U_CHECKF("40 seeks each report their target at once", !wrong, "%u wrong", wrong);
+        send(L"seek t to start", 0);
+    }
 
     err = send(L"play t from 0 to 300 wait", 0);
     v = status_number(L"status t position");

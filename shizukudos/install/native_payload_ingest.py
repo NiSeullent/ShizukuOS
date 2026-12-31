@@ -24,6 +24,9 @@ DISK_BYTES = 2 << 30
 ESP_BYTES = 2304 << 20
 MAX_JSON = 4 << 20
 PUBLIC_ARCHIVE_MAX = 256 << 20  # the public installer bound, boot_profile/native_installer_capacity.h
+# INSTALL.IMG and the archives nested in it (SYSTEM.ARC) are each inspected, so the
+# summed bytes can reach twice the installer bound.
+PUBLIC_NESTED_WORK_MAX = 2 * PUBLIC_ARCHIVE_MAX
 MAX_FILE = 4 << 30
 BLOCK = 4096
 FLOOR = 17 << 30
@@ -722,7 +725,7 @@ def require_public_payload(manifest, receipt, install_bytes):
     work={'bytes':0,'members':0}
     def inspect(raw,depth):
         need(depth<=8,'nested public archive depth exceeds bound')
-        work['bytes']+=len(raw);need(work['bytes']<=256<<20,'nested public archive byte work exceeds bound')
+        work['bytes']+=len(raw);need(work['bytes']<=PUBLIC_NESTED_WORK_MAX,'nested public archive byte work exceeds bound')
         children=archive_entries(raw)
         work['members']+=len(children);need(work['members']<=65536,'nested public archive member work exceeds bound')
         for name,data in children.items():
