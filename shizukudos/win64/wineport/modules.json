@@ -90,6 +90,7 @@
   }
  },
  "modules": [
+  {"name": "msimg32", "makedep": true, "link": ["gdi32", "ntdll"]},
   {
    "name": "cryptbase",
    "link": [
@@ -580,13 +581,32 @@
   },
   {
    "name": "comctl32",
+   "dir": "dlls/comctl32_v6",
+   "spec": "comctl32_v6.spec",
+   "makedep": true,
+   "keep": [
+    "dlls/comctl32"
+   ],
    "link": [
     "user32",
     "gdi32",
     "advapi32",
-    "oleaut32"
+    "oleaut32",
+    "imm32",
+    "shlwapi"
    ],
-   "disabled": "67k lines of controls needing large parts of user32/gdi32 the Shizuku DLLs do not export yet (not attempted in this round)"
+   "static": [
+    "uuid",
+    "musl"
+   ],
+   "delay_imports": [
+    "winmm",
+    "uxtheme",
+    "oleacc"
+   ],
+   "shizuku_sources": [
+    "shims/usp10_simple.c"
+   ]
   },
   {
    "name": "stdole2",
@@ -1100,6 +1120,62 @@
    "link": [
     "user32",
     "advapi32"
+   ]
+  },
+  {
+   "name": "msvcrt",
+   "makedep": true,
+   "own_crt": true,
+   "forwards": {
+    "_setjmp": "vcruntime140.__intrinsic_setjmp",
+    "_setjmpex": "vcruntime140.__intrinsic_setjmpex",
+    "setjmp": "vcruntime140.__intrinsic_setjmp",
+    "longjmp": "vcruntime140.longjmp"
+   },
+   "shizuku_sources": [
+    "shims/msvcrt_ucrtcalls.c"
+   ],
+   "defines": [
+    "-D_MSVCR_VER=0",
+    "-U_UCRT"
+   ],
+   "exclude_sources": {
+    "crt_gccmain.c": "Wine's makedep marks it implib: it belongs to the import library, not to the DLL",
+    "crt_main.c": "Wine's makedep marks it implib: it belongs to the import library, not to the DLL",
+    "crt_winmain.c": "Wine's makedep marks it implib: it belongs to the import library, not to the DLL",
+    "crt_wmain.c": "Wine's makedep marks it implib: it belongs to the import library, not to the DLL",
+    "crt_wwinmain.c": "Wine's makedep marks it implib: it belongs to the import library, not to the DLL",
+    "iob.c": "Wine's makedep marks it implib: it belongs to the import library, not to the DLL",
+    "mathf.c": "Wine's makedep marks it implib: it belongs to the import library, not to the DLL",
+    "onexit.c": "Wine's makedep marks it implib: it belongs to the import library, not to the DLL",
+    "sincos.c": "Wine's makedep marks it implib: it belongs to the import library, not to the DLL"
+   },
+   "delay_imports": [
+    "advapi32",
+    "user32"
+   ],
+   "link": [
+    "ntdll"
+   ],
+   "static": [
+    "musl"
+   ]
+  },
+  {
+   "name": "comdlg32",
+   "makedep": true,
+   "link": [
+    "shell32",
+    "shlwapi",
+    "comctl32",
+    "ole32",
+    "user32",
+    "gdi32",
+    "advapi32",
+    "winspool"
+   ],
+   "static": [
+    "uuid"
    ]
   }
  ],

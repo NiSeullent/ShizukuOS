@@ -1,5 +1,4 @@
 diff --git a/dlls/winecrt0/debug.c b/dlls/winecrt0/debug.c
-index a7bf864..e15bade 100644
 --- a/dlls/winecrt0/debug.c
 +++ b/dlls/winecrt0/debug.c
 @@ -25,6 +25,7 @@
@@ -10,7 +9,7 @@ index a7bf864..e15bade 100644
  #include "wine/debug.h"
  
  WINE_DECLARE_DEBUG_CHANNEL(pid);
-@@ -150,13 +151,33 @@ static void parse_options( const char *str )
+@@ -150,13 +151,39 @@
      free( options );
  }
  
@@ -34,10 +33,17 @@ index a7bf864..e15bade 100644
  /* initialize all options at startup */
  static void init_options(void)
  {
-+    DWORD err = GetLastError();
-     char *wine_debug = getenv("WINEDEBUG");
+-    char *wine_debug = getenv("WINEDEBUG");
++    static char env[512];
++    DWORD err = GetLastError(), len;
++    char *wine_debug = NULL;
  
++    /* first: a trace made while the options are being read must not read them again */
      nb_debug_options = 0;
++    /* not getenv: msvcrt links this file, its getenv takes a CRT lock, and the first trace runs before the CRT
++     * locks exist */
++    len = GetEnvironmentVariableA( "WINEDEBUG", env, sizeof(env) );
++    if (len && len < sizeof(env)) wine_debug = env;
 +    if (!wine_debug) wine_debug = registry_options();
      if (wine_debug) parse_options( wine_debug );
 +    SetLastError( err );
