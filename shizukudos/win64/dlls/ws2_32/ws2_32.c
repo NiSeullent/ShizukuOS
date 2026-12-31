@@ -2226,41 +2226,6 @@ DLLAPI INT WSAAPI WSASetServiceW(LPWSAQUERYSETW lpqsRegInfo, WSAESETSERVICEOP es
     return fail_code(WSAEOPNOTSUPP);                        /* the DNS namespace answers queries; it cannot register services */
 }
 
-/* ---------------------------------------------------------------- names from addresses */
-/* No reverse DNS: the host is the numeric address (NI_NAMEREQD therefore fails), the service a known name or the port. */
-DLLAPI int WSAAPI getnameinfo(const struct sockaddr *sa, socklen_t len, char *host, DWORD hostlen, char *serv, DWORD servlen, int flags)
-{
-    char text[64];
-    unsigned short port;
-    size_t n;
-    if (!sa || (!host && !serv)) return WSAEINVAL;
-    if (sa->sa_family == AF_INET && len >= (socklen_t)sizeof(struct sockaddr_in)) {
-        const struct sockaddr_in *in = (const struct sockaddr_in *)sa;
-        if (!inet_ntop(AF_INET, &in->sin_addr, text, sizeof text)) return WSAEFAULT;
-        port = in->sin_port;
-    } else if (sa->sa_family == AF_INET6 && len >= (socklen_t)sizeof(struct sockaddr_in6)) {
-        const struct sockaddr_in6 *in = (const struct sockaddr_in6 *)sa;
-        if (!inet_ntop(AF_INET6, &in->sin6_addr, text, sizeof text)) return WSAEFAULT;
-        port = in->sin6_port;
-    } else return WSAEAFNOSUPPORT;
-    if (host && hostlen) {
-        if (flags & NI_NAMEREQD) return WSAHOST_NOT_FOUND;
-        for (n = 0; text[n]; ++n) { }
-        if (n >= hostlen) return WSAEFAULT;
-        memcpy(host, text, n + 1);
-    }
-    if (serv && servlen) {
-        char digits[8];
-        unsigned v = (unsigned short)((port >> 8) | (port << 8));
-        n = 0;
-        do { digits[n++] = (char)('0' + v % 10); v /= 10; } while (v);
-        if (n >= servlen) return WSAEFAULT;
-        serv[n] = 0;
-        { size_t i; for (i = 0; i < n; ++i) serv[i] = digits[n - 1 - i]; }
-    }
-    return 0;
-}
-
 /* "a.b.c.d[:port]", or an IPv6 address with an optional "[...]:port". */
 DLLAPI int WSAAPI WSAStringToAddressW(LPWSTR s, int family, LPWSAPROTOCOL_INFOW info, LPSOCKADDR out, LPINT outlen)
 {
