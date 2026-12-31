@@ -51,6 +51,7 @@ pub const ALL: &[Program] = &[
     p("snip", "캡처 도구", "C:\\SHZ\\SYS64\\SNIP.EXE", "", "snip screenshot capture 스크린샷 화면 캡처", false),
     p("record", "화면 녹화", "C:\\SHZ\\SYS64\\SNIP.EXE", "/record", "record video gif 녹화 화면 동영상", false),
     p("sudoku", "스도쿠", "C:\\SHZ\\SYS64\\SUDOKU.EXE", "", "sudoku puzzle 퍼즐 게임", false),
+    p("ease", "손쉬운 사용", "C:\\SHZ\\SYS64\\EASE.EXE", "", "accessibility magnifier zoom invert night light sticky keys mouse keyboard 접근성 돋보기 확대 색 반전 회색조 야간 조명 고정 키 마우스 키보드 왼손", false),
     p("terminal", "터미널", "C:\\SHZ\\SYS64\\CMD.EXE", "", "terminal cmd console 명령 콘솔", false),
     p("settings", "설정", SELF_EXE, "--settings", "settings control 환경설정 테마", true),
 ];

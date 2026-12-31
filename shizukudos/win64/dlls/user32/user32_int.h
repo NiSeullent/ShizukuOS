@@ -69,6 +69,7 @@ u32_thread_t *u32_ts(void);
 /* user32_input.c */
 int u32_mouse_translate(shz_msg_t *m, int remove);  /* a mouse input message (SHZ_MSGF_MOUSE): 0 = swallowed */
 uint32_t u32_input_info(void);                      /* SHZ_INFO_* flags (0 without a display) */
+int u32_param(int which, int value, int set, int *old); /* a SHZ_PARAM_* desktop setting; 0 on failure */
 void u32_cursor_push(void);                         /* tell the kernel the thread's cursor and ShowCursor state */
 int u32_cursor_count(int delta);                    /* ShowCursor counter (+1/-1/0), pushes the visibility change */
 /* user32_icon.c: the image of an icon/cursor as straight ARGB, at most 32x32 (larger ones are scaled down, hot spot too) */

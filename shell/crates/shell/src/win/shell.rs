@@ -62,6 +62,15 @@ const HK_SNIP: i32 = 20;
 const HK_LOCK: i32 = 22;
 /// Win+Shift+R: start or stop recording the screen (SNIP.EXE /record).
 const HK_RECORD: i32 = 23;
+const HK_ZOOM_IN: i32 = 24;
+const HK_ZOOM_OUT: i32 = 25;
+const HK_ZOOM_OFF: i32 = 26;
+const HK_FILTER: i32 = 27;
+const VK_C: u16 = 0x43;
+const VK_OEM_PLUS: u16 = 0xBB;
+const VK_OEM_MINUS: u16 = 0xBD;
+/// The accessibility settings: magnifier, colour filters, keyboard and mouse.
+const EASE: &str = r"C:\SHZ\SYS64\EASE.EXE";
 
 /// The snipping tool: PrtSc captures the whole screen, Win+Shift+S a dragged rectangle.
 const SNIP: &str = "C:\\SHZ\\SYS64\\SNIP.EXE";
@@ -322,6 +331,10 @@ impl Shell {
             SetTimer(Some(self.bar_s.hwnd), TIMER_STATUS, 500, None);
             SetTimer(Some(self.bar_s.hwnd), TIMER_CORNER, 150, None);
         }
+        // Keyboard, mouse and screen settings last until sign-out: apply this account's choices again.
+        if std::env::var_os("APPDATA").is_some_and(|a| std::path::PathBuf::from(a).join(r"ShizukuOS\ease.cfg").exists()) {
+            self.ease("/apply");
+        }
         for item in catalog::startup_items() {
             sys::log(format!("startup: {item}"));
             if !sys::shell_open(&item) {
@@ -353,7 +366,7 @@ impl Shell {
 
     fn register_keys(&mut self) {
         let win = MOD_WIN | MOD_NOREPEAT;
-        let keys: [(i32, HOT_KEY_MODIFIERS, u16); 22] = [
+        let keys: [(i32, HOT_KEY_MODIFIERS, u16); 26] = [
             (HK_WIN, win, VK_LWIN.0),
             (HK_SEARCH, win, VK_SPACE.0),
             (HK_APPS, MOD_CONTROL | MOD_NOREPEAT, VK_ESCAPE.0),
@@ -376,6 +389,10 @@ impl Shell {
             (HK_RUN, win, VK_R.0),
             (HK_LOCK, win, VK_L.0),
             (HK_OVERVIEW2, MOD_CONTROL | MOD_NOREPEAT, VK_UP.0),
+            (HK_ZOOM_IN, win, VK_OEM_PLUS),
+            (HK_ZOOM_OUT, win, VK_OEM_MINUS),
+            (HK_ZOOM_OFF, win, VK_ESCAPE.0),
+            (HK_FILTER, win | MOD_CONTROL, VK_C),
         ];
         let mut on = 0;
         for (id, m, vk) in keys {
@@ -1100,6 +1117,12 @@ impl Shell {
         self.idle_locked = idle;
     }
 
+    fn ease(&mut self, args: &str) {
+        if !sys::spawn(EASE, args) {
+            self.notify("손쉬운 사용", "설정을 적용할 수 없습니다", EASE);
+        }
+    }
+
     fn snip(&mut self, args: &str) {
         self.dismiss();
         if !sys::spawn(SNIP, args) {
@@ -1245,6 +1268,10 @@ impl Shell {
             HK_RECORD => self.snip("/record"),
             HK_RUN => self.toggle_search(),
             HK_LOCK => self.lock(),
+            HK_ZOOM_IN => self.ease("/zoom-in"),
+            HK_ZOOM_OUT => self.ease("/zoom-out"),
+            HK_ZOOM_OFF => self.ease("/zoom-off"),
+            HK_FILTER => self.ease("/filter"),
             _ => {}
         }
     }
@@ -1264,7 +1291,7 @@ impl Shell {
                 }
             }
             TIMER_WIN => {
-                let other = (0x30..=0x5Au16).chain([VK_LEFT.0, VK_RIGHT.0, VK_UP.0, VK_DOWN.0, VK_TAB.0, VK_SPACE.0]).any(key_down);
+                let other = (0x30..=0x5Au16).chain([VK_LEFT.0, VK_RIGHT.0, VK_UP.0, VK_DOWN.0, VK_TAB.0, VK_SPACE.0, VK_OEM_PLUS, VK_OEM_MINUS, VK_ESCAPE.0]).any(key_down);
                 if other {
                     self.win_pending = false;
                 }

@@ -15,6 +15,7 @@
  */
 #include "fs.h"
 #include "auth_policy.h"
+#include "gfx.h"
 #include "saw.h"
 #include "net.h"
 #include "vfs_mounts.h"
@@ -203,7 +204,7 @@ unsigned k64_desktop(void)
             reaped=proc_wait(pid,&code,&faulted);
             kprintf("K64 desktop: authenticated exit=%x faulted=%d reaped=%d\n",(uint32_t)code,faulted,reaped);
             session=shz_auth_logoff_take();
-            if(session){shz_auth_end_session(session);kprintf("K64 desktop: signed out session %u\n",session);}
+            if(session){shz_auth_end_session(session);gin_access_reset();kprintf("K64 desktop: signed out session %u\n",session);}
             flush=vfs_flush_all();kprintf("K64 desktop: volume flush rc %d\n",flush);
             if(!session)return helper_failure||reaped||code||faulted||flush?1:0;
             ++round;
