@@ -26,12 +26,14 @@ typedef struct mc_ui {
     DWORD anim_start;
     int player_item, player_generation;   /* library index of the track, -1 none */
     int photo_item, slideshow;
+    DWORD osd_until;                      /* video: the controls stay on screen until then */
     DWORD slide_due;
     WCHAR toast[160];
     DWORD toast_until;
     WCHAR notice[NOTICES][160];
     WORD notice_time[NOTICES];            /* hour << 8 | minute */
     int notices, unread;
+    int pad;                              /* the last input came from a controller: the hints show its buttons */
     mc_hit hit[128];
     int hits;
 } mc_ui;

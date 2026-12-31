@@ -46,7 +46,7 @@ fn main() {
             let desk = wallpaper::procedural(sw as u32, sh as u32, dark);
             let mut a = Apps::new();
             a.set_screen(sw, sh, scale);
-            a.set_catalogue(names.iter().map(|n| AppItem { name: n.to_string(), target: n.to_string() }), ru);
+            a.set_catalogue(names.iter().map(|n| AppItem { name: n.to_string(), target: n.to_string(), words: String::new() }), ru);
             a.note_used("Paint");
             a.note_used("Google Chrome");
             a.note_used("Steam");

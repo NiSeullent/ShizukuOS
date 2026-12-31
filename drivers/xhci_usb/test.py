@@ -27,7 +27,7 @@ MANIFEST = HID_SOURCES + [HERE / 'hid_interrupt.h', HERE / 'test_hid_interrupt.c
     ROOT / 'drivers/xhci_native/xhci_internal.h', ROOT / 'drivers/usb_native/ntwu_usb.h',
     HERE / 'xhci_usb.h', HERE / 'test_usb_xhci.c', HERE / 'test.py', HERE / 'README.md',
     HERE / 'hid_keyboard.c', HERE / 'hid_keyboard.h', HERE / 'test_hid_keyboard.c',
-    HERE / 'hid_host.c', HERE / 'hid_host.h']
+    HERE / 'hid_host.c', HERE / 'hid_host.h', HERE / 'usb_msc.c', HERE / 'usb_msc.h', HERE / 'test_usb_msc.c']
 
 
 def digest(path):
@@ -99,6 +99,18 @@ def main():
         if ' 0 failed' not in output:
             raise RuntimeError('USB keyboard translation test failed: ' + output)
         result['hid_keyboard'][label] = {'passed': True, 'output': output.strip()}
+    result['usb_msc'] = {}
+    for compiler, label, extra in (
+        ('gcc', 'gcc', []),
+        ('clang', 'clang_sanitized', ['-fsanitize=address,undefined', '-fno-omit-frame-pointer'])
+    ):
+        executable = BUILD / (label + '-msc-test')
+        run([compiler, *STRICT, *extra, '-I' + str(HERE), HERE / 'usb_msc.c', HERE / 'test_usb_msc.c', '-o', executable])
+        output = run([executable], dict(os.environ, ASAN_OPTIONS='detect_leaks=1:abort_on_error=1',
+                                        UBSAN_OPTIONS='halt_on_error=1'))
+        if ' 0 failed' not in output:
+            raise RuntimeError('USB mass storage model failed: ' + output)
+        result['usb_msc'][label] = {'passed': True, 'output': output.strip()}
     for compiler, target in (('gcc', ['-m32']),
                              ('clang', ['--target=i386-unknown-none-elf'])):
         objects = []

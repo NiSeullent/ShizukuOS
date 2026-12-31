@@ -7,8 +7,10 @@
 
 /* ---- appearance flags: kept by the window manager, set by the desktop shell (NtUserWindowOp) ---- */
 #define SHZ_LOOK_DARK    1u             /* dark palette for frames and system colours */
-#define SHZ_LOOK_SHADOWS 2u             /* drop shadows under top-level windows and pop-ups */
-#define SHZ_LOOK_MASK    (SHZ_LOOK_DARK | SHZ_LOOK_SHADOWS)
+#define SHZ_LOOK_SHADOWS 2u             /* the composed desktop: shadows, rounded glass frames, window animations */
+#define SHZ_LOOK_NO_GLASS 4u            /* reduce effects: glass is drawn as a plain tint, nothing is blurred */
+#define SHZ_LOOK_NO_ANIM  8u            /* reduce effects: windows open, close and resize at once */
+#define SHZ_LOOK_MASK    (SHZ_LOOK_DARK | SHZ_LOOK_SHADOWS | SHZ_LOOK_NO_GLASS | SHZ_LOOK_NO_ANIM)
 
 /* ---- depth ---- */
 #define SHZ_SHADOW_SIZE 20              /* how far the shadow reaches, in pixels */

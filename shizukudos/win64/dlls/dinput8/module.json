@@ -1,0 +1,4 @@
+{
+  "description": "DirectInput 8",
+  "libs": ["user32"]
+}

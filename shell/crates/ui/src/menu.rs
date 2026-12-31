@@ -183,6 +183,9 @@ pub(crate) fn separator(dark: bool) -> Color {
 pub(crate) fn sheet(pm: &mut Pixmap, ctx: &Ctx, backdrop: Option<&Backdrop>, shape: Shape, s: f32) {
     let dark = ctx.theme.dark;
     let Shape { x, y, w, h, r } = shape;
+    if ctx.pane(x, y, w, h, r, crate::Material::Menu) {
+        return;
+    }
     ctx.shadow(r, 14.0 * s).draw(pm, x, y + 8.0 * s, w, h, gfx::fade(ctx.theme.shadow(), 0.7));
     match backdrop {
         Some(b) => b.draw(pm, shape, &GlassStyle::menu(dark, s)),

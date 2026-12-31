@@ -29,9 +29,11 @@
  */
 #include "gfx.h"
 #include "gfx_auth.h"
+#include "gfx_fx.h"
 #include "../dead_screen/native.h"
 #include "pci.h"
 #include "laptop_input_native.h"
+#include "pad.h"
 #include "../win64/include/shzpointer.h"
 #include "../win64/include/shzkbd.h"
 
@@ -127,6 +129,7 @@ static shz_rect_t sh_rect;
 
 static uint64_t now_ms(void) { return shz_time_ns() / 1000000ull; }    /* the GetTickCount clock */
 static void note_input(void) { g_last_input_ms = now_ms(); }
+void gin_note_input(void) { note_input(); }                /* gfx_lock held (pad.c) */
 
 /* ---------------------------------------------------------------- i8042 (polling during setup, IRQ afterwards) */
 #ifdef SHZ_STANDALONE
@@ -808,7 +811,7 @@ static void mouse_byte(uint8_t b)
 #endif
 
 /* ---------------------------------------------------------------- pointer sprite */
-static void pointer_update(void)
+static void pointer_sprite(void)
 {
     int captured, idx, vis;
     gwin_t *w;
@@ -829,8 +832,26 @@ static void pointer_update(void)
     old = sh_rect;
     old_vis = sh_vis;
     sh_idx = idx; sh_vis = vis; sh_ver = c->ver; sh_rect = nr;
-    if (old_vis) wm_damage(&old);
-    if (vis) wm_damage(&nr);
+    if (old_vis) fx_damage(&old, FX_ORIGIN_POINTER);
+    if (vis) fx_damage(&nr, FX_ORIGIN_POINTER);
+}
+
+static void pointer_update(void)
+{
+    pointer_sprite();
+    if (ptr_live && g_fb.ready) fx_pointer(g_ptr_x, g_ptr_y);       /* caption buttons light up under the pointer */
+}
+
+static uint32_t g_under_pointer[32 * 32];                   /* the composed pixels the sprite was last drawn over */
+
+void gin_pointer_erase(uint32_t *row, int y, int left, int right)
+{
+    int x, from, to;
+    if (!ptr_live || !sh_vis || sh_idx < 0 || y < sh_rect.top || y >= sh_rect.bottom) return;
+    from = left > sh_rect.left ? left : sh_rect.left;
+    to = right < sh_rect.right ? right : sh_rect.right;
+    for (x = from; x < to; ++x)
+        row[x - left] = g_under_pointer[(y - sh_rect.top) * g_curs[sh_idx].w + (x - sh_rect.left)];
 }
 
 void gin_draw_pointer(const shz_rect_t *clip)
@@ -845,6 +866,7 @@ void gin_draw_pointer(const shz_rect_t *clip)
         const uint32_t *s = c->px + (y - sh_rect.top) * c->w + (o.left - sh_rect.left);
         for (x = o.left; x < o.right; ++x, ++d, ++s) {
             const uint32_t a = *s >> 24;
+            g_under_pointer[s - c->px] = *d;
             if (a == 255) *d = *s & 0x00ffffffu;
             else if (a) {
                 const uint32_t p = *d;
@@ -1020,6 +1042,7 @@ int32_t gfx_syscall_input(process_t *cur, uint64_t arg)
         break;
     }
     switch (in.op) {
+    case SHZ_IN_PADGET: case SHZ_IN_PADRUMBLE: st = k64_pad_syscall(cur, &in); break;
     case SHZ_IN_GETKEYSTATE: in.out0 = q->keys[in.a & 0xff]; break;
     case SHZ_IN_GETKEYBOARDSTATE:
         if (in.buf_len < 256 || copy_to_user(cur, in.buf, q->keys, 256)) st = STATUS_ACCESS_VIOLATION;

@@ -1,5 +1,6 @@
 //! Thin wrappers over the Win32 calls the desktop needs.
 
+use macrust_ui::{Material, Pane};
 use std::sync::OnceLock;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LUID};
@@ -66,14 +67,12 @@ pub fn spawn(exe: &str, args: &str) -> bool {
     }
 }
 
-/// Weekday (0 = Sunday), day, month (0..11), year, hour, minute.
+/// Weekday (0 = Sunday), day, month (0..11), year.
 pub struct Now {
     pub weekday: usize,
     pub day: u32,
     pub month: usize,
     pub year: i32,
-    pub hour: u32,
-    pub minute: u32,
 }
 
 /// The time `zone` minutes east of UTC.
@@ -84,8 +83,6 @@ pub fn now(zone: i32) -> Now {
         day: t.day,
         month: (t.month as usize).saturating_sub(1),
         year: t.year as i32,
-        hour: t.hour,
-        minute: t.minute,
     }
 }
 
@@ -150,6 +147,66 @@ pub fn set_appearance(dark: bool, glass: bool, animations: bool) {
             let f: unsafe extern "system" fn(u32) -> i32 = std::mem::transmute(f);
             f(flags);
         }
+    }
+}
+
+/// dwmapi's slab of liquid glass under a layered window (`shz_glass_t`).
+#[repr(C)]
+struct Glass {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    radius: u32,
+    material: u32,
+    tint: u32,
+    flags: u32,
+}
+
+const GLASS_MAX: usize = 16;
+const GLASS_NO_RIM: u32 = 4;
+const LOOK_GLASS_OFF: u32 = 4;
+
+type SetGlass = unsafe extern "system" fn(HWND, *const Glass, u32) -> i32;
+
+fn set_glass_proc() -> Option<SetGlass> {
+    static SET: OnceLock<Option<SetGlass>> = OnceLock::new();
+    // SAFETY: the documented signature of DwmShzSetGlass.
+    *SET.get_or_init(|| proc("dwmapi.dll", b"DwmShzSetGlass\0").map(|f| unsafe { std::mem::transmute(f) }))
+}
+
+/// Whether the system draws glass under windows and the look has it on.
+pub fn glass_available() -> bool {
+    let Some(get) = proc("dwmapi.dll", b"DwmShzGetAppearance\0") else { return false };
+    let mut flags = 0u32;
+    // SAFETY: it writes one DWORD and returns an HRESULT.
+    let hr = unsafe {
+        let get: unsafe extern "system" fn(*mut u32) -> i32 = std::mem::transmute(get);
+        get(&mut flags)
+    };
+    hr >= 0 && flags & LOOK_SHADOWS != 0 && flags & LOOK_GLASS_OFF == 0 && set_glass_proc().is_some()
+}
+
+/// Puts glass under `panes` of the layered window `hwnd`; none removes it.
+pub fn set_glass(hwnd: HWND, panes: &[Pane]) {
+    let Some(set) = set_glass_proc() else { return };
+    let slabs: Vec<Glass> = panes
+        .iter()
+        .take(GLASS_MAX)
+        .map(|p| Glass {
+            x: p.x.round() as i32,
+            y: p.y.round() as i32,
+            w: p.w.round() as i32,
+            h: p.h.round() as i32,
+            radius: p.radius.round().max(0.0) as u32,
+            material: p.material as u32,
+            tint: 0,
+            flags: if p.material == Material::MenuBar { GLASS_NO_RIM } else { 0 },
+        })
+        .collect();
+    // SAFETY: `slabs` holds `len` entries for the length of the call.
+    unsafe {
+        set(hwnd, slabs.as_ptr(), slabs.len() as u32);
     }
 }
 

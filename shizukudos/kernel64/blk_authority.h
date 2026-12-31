@@ -20,6 +20,7 @@ typedef struct blk_authority_claim blk_authority_claim_t;
 /* Internal registry and shared backend serialization, all enter successes must
  * leave exactly once. Driver callbacks cannot recursively invoke blk_* here. */
 int blk_authority_register(blk_dev_t *);
+int blk_authority_media_change(blk_dev_t *d); /* removable only, never a claimed device */
 int blk_authority_enter(blk_dev_t *, int mutation);
 int blk_authority_mark_mounted(blk_dev_t *);
 void blk_authority_leave(blk_dev_t *, int result, int changed_epoch);

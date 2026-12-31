@@ -68,6 +68,8 @@
 #include "gfx_present_layout.h"
 #include "gfx_written_coverage.h"
 #include "../win64/include/shzdesign.h"
+#include "gfx_fx.h"
+#include "gfx_capture.h"
 
 #define WS_EX_LAYERED_ 0x00080000u
 #define CS_DROPSHADOW_ 0x00020000u
@@ -192,6 +194,7 @@ void wm_client_origin(gwin_t *w, int32_t *sx, int32_t *sy)
 /* Which windows cast a drop shadow: captioned top-level windows and CS_DROPSHADOW pop-ups, when the shell asks. */
 static int casts_shadow(const gwin_t *w)
 {
+    if (fx_modern()) return w->parent == DESKTOP && !w->msgonly && fx_shadow_wanted(w);
     if (!(g_look & SHZ_LOOK_SHADOWS) || w->parent != DESKTOP || (w->style & (SHZ_WS_MAXIMIZE | SHZ_WS_CHILD)) || w->msgonly ||
         (w->exstyle & WS_EX_LAYERED_))
         return 0;
@@ -207,7 +210,10 @@ int wm_screen_rect(gwin_t *w, shz_rect_t *r)
     shz_rect_t scr = { 0, 0, (int32_t)g_fb.width, (int32_t)g_fb.height };
     abs_origin(w, &ox, &oy);
     r->left = ox; r->top = oy; r->right = ox + w->w; r->bottom = oy + w->h;
-    if (casts_shadow(w)) {
+    if (casts_shadow(w) && fx_modern()) {
+        r->left -= GL_SHADOW_REACH; r->right += GL_SHADOW_REACH;
+        r->top -= GL_SHADOW_REACH; r->bottom += GL_SHADOW_REACH + GL_SHADOW_DROP;
+    } else if (casts_shadow(w)) {
         r->left -= SHZ_SHADOW_SIZE; r->right += SHZ_SHADOW_SIZE;
         r->top -= SHZ_SHADOW_SIZE; r->bottom += SHZ_SHADOW_SIZE + SHZ_SHADOW_DROP;
     }
@@ -237,6 +243,16 @@ static int render_authorized(const gwin_t *w)
 static inline uint32_t *tgt_at(int x, int y) { return tgt_px + (uint64_t)(uint32_t)y * tgt_w + (uint32_t)x; }
 
 static int is_active_root(const gwin_t *w) { return g_fg_q && g_fg_q->active == w->handle; }
+
+uint32_t wm_look(void) { return g_look; }
+int wm_is_active(const gwin_t *w) { return is_active_root(w); }
+int wm_render_ok(const gwin_t *w) { return render_authorized(w); }
+gl_img_t wm_target(int *is_screen)
+{
+    const gl_img_t t = { tgt_px, (int32_t)tgt_w, (int32_t)tgt_h, (int32_t)tgt_w };
+    *is_screen = tgt_px == g_fb.back;
+    return t;
+}
 
 static void fillc(int l, int t, int r, int b, uint32_t c, const shz_rect_t *clip)
 {
@@ -399,6 +415,7 @@ static void draw_nc(gwin_t *w, int ox, int oy, const shz_rect_t *clip)
     const uint32_t line = NC_DARK ? SHZ_DARK_LINE : NC_LINE;
     const int rad = corner_radius(w);
     int frame;
+    if (fx_modern() && w->parent == DESKTOP) { fx_frame_chrome(w, ox, oy, clip); return; }
     if (!(w->ncl | w->nct | w->ncr | w->ncb)) return;
     frame = shz_frame_w(w->style, w->exstyle);
     fill_nc(wr.left, wr.top, wr.right, cy, face, &wr, rad, clip);
@@ -531,6 +548,7 @@ static void compose_win(gwin_t *w, int ox, int oy, const shz_rect_t *clip)
 {
     shz_rect_t wr = { ox, oy, ox + w->w, oy + w->h }, c;
     if (!render_authorized(w) || w->msgonly || !(w->style & SHZ_WS_VISIBLE) || (w->style & SHZ_WS_MINIMIZE)) return;
+    if (tgt_px == g_fb.back && w->parent == DESKTOP && fx_window_hidden(w)) return;  /* cloaked, or an animation draws it */
     if (!rc_isect(clip, &wr, &c)) return;
     if (w->rgn) {                                                   /* SetWindowRgn: compose once per region rectangle */
         uint32_t i;
@@ -545,6 +563,7 @@ static void compose_win(gwin_t *w, int ox, int oy, const shz_rect_t *clip)
         return;
     }
     if (is_layered(w) && tgt_px == g_fb.back) {
+        if (w->lmode) fx_glass_regions(w, &c);                       /* liquid glass lies under the window's pixels */
         if (w->lmode == 2) { blend_layer(w, ox, oy, &c); return; }
         if (w->lmode == 1 && g_under) {
             int x, y;
@@ -578,6 +597,7 @@ static void compose_plain(gwin_t *w, int ox, int oy, const shz_rect_t *c)
     cx = ox + w->ncl;
     cy = oy + w->nct;
     cr.left = cx; cr.top = cy; cr.right = cx + client_w(w); cr.bottom = cy + client_h(w);
+    if (fx_modern() && w->parent == DESKTOP) fx_frame_edges(w, ox, oy, c);
     if (!rc_isect(c, &cr, &cc)) return;
     if(has_transparent_client(w)) blit_written_surface(w,cx,cy,&cc);
     else blit_surface(w->surf, w->sw, w->sh, cx, cy, &cc);
@@ -590,16 +610,20 @@ static void compose_plain(gwin_t *w, int ox, int oy, const shz_rect_t *c)
 static int covers_opaquely(const gwin_t *w, const shz_rect_t *r)
 {
     if (!render_authorized(w) || w->msgonly || !(w->style & SHZ_WS_VISIBLE) || (w->style & SHZ_WS_MINIMIZE) || w->rgn || is_layered(w) ||
-        has_transparent_client(w)) return 0;
+        has_transparent_client(w) || fx_window_hidden(w)) return 0;
+    if (fx_modern() && (w->style & SHZ_WS_CAPTION) == SHZ_WS_CAPTION && r->top < w->y + w->nct) return 0;  /* glass caption */
     {
-        const int rad = corner_radius(w);                       /* what is below shows through the rounded corners */
+        const int rad = fx_modern() ? fx_radius(w) : corner_radius(w);                       /* what is below shows through the rounded corners */
         if (rad && (r->left < w->x + rad || r->right > w->x + w->w - rad) && (r->top < w->y + rad || r->bottom > w->y + w->h - rad))
             return 0;
     }
     return r->left >= w->x && r->top >= w->y && r->right <= w->x + w->w && r->bottom <= w->y + w->h;
 }
 
-void wm_damage(const shz_rect_t *r0)
+int wm_covers_opaquely(const gwin_t *w, const shz_rect_t *r) { return covers_opaquely(w, r); }
+
+/* Compose everything inside r0 and present it. Callers damage through wm_damage(), which decides when. */
+void wm_compose(const shz_rect_t *r0)
 {
     shz_rect_t scr = { 0, 0, (int32_t)g_fb.width, (int32_t)g_fb.height }, r;
     gwin_t *w, *top = 0;
@@ -615,23 +639,61 @@ void wm_damage(const shz_rect_t *r0)
     if (!top) {
         if (DESKTOP->surf) blit_surface(DESKTOP->surf, DESKTOP->sw, DESKTOP->sh, 0, 0, &r);
         else fillc(r.left, r.top, r.right, r.bottom, SHZ_DESKTOP_RGB, &r);
+        fx_slot(0, &r);
         for (w = DESKTOP->child; w && w->next; w = w->next) { }
     } else {
         w = top;
     }
     for (; w; w = w->prev) {
-        if (casts_shadow(w) && (w->style & SHZ_WS_VISIBLE) && !(w->style & SHZ_WS_MINIMIZE) && render_authorized(w))
-            draw_shadow(w, &r);
-        compose_win(w, w->x, w->y, &r);
+        if (!fx_window_hidden(w)) {
+            if (casts_shadow(w) && (w->style & SHZ_WS_VISIBLE) && !(w->style & SHZ_WS_MINIMIZE) && render_authorized(w)) {
+                if (fx_modern()) fx_shadow(w, &r);
+                else draw_shadow(w, &r);
+            }
+            if (render_authorized(w) && !w->msgonly) {
+                fx_window_begin(w, &r);
+                compose_win(w, w->x, w->y, &r);
+                fx_window_end(w, &r);
+            }
+        }
+        fx_slot(w, &r);                                             /* animations at this window's z position */
     }
+    fx_orphans(&r);
     gin_draw_pointer(&r);
     gfx_fb_present(r.left, r.top, r.right - r.left, r.bottom - r.top);
 }
+
+void wm_damage(const shz_rect_t *r) { fx_damage(r, 0); }
 
 void wm_damage_window(gwin_t *w)
 {
     shz_rect_t r;
     if (wm_screen_rect(w, &r)) wm_damage(&r);
+}
+
+/* only w's own content changed: glass above it is redone, glass in and below it is kept */
+static void damage_content(gwin_t *w, const shz_rect_t *r)
+{
+    fx_damage(r, w == DESKTOP ? DESKTOP : wm_toplevel(w));
+    if (w != DESKTOP) fx_source_changed(wm_toplevel(w));
+}
+
+/* A picture of one window (frame, client, children) with nothing below it, into w->w x w->h pixels. */
+void wm_render_alone(gwin_t *w, uint32_t *buf)
+{
+    uint32_t *const px = tgt_px;
+    const uint32_t tw = tgt_w, th = tgt_h;
+    process_t *const subject = tgt_subject;
+    const shz_rect_t all = { 0, 0, w->w, w->h };
+    uint64_t i;
+    tgt_px = buf; tgt_w = (uint32_t)w->w; tgt_h = (uint32_t)w->h;
+    for (i = 0; i < (uint64_t)tgt_w * tgt_h; ++i) buf[i] = 0;
+    if (is_layered(w) && w->lmode == 2) {
+        if (w->layer) blend_layer(w, 0, 0, &all);
+    } else {
+        compose_plain(w, 0, 0, &all);
+    }
+    tgt_px = px; tgt_w = tw; tgt_h = th; tgt_subject = subject;
 }
 
 /* ---------------------------------------------------------------- tree and z-order */
@@ -701,6 +763,7 @@ static void foreground_changed(gqueue_t *before)
     /* Discard shared pixels and historical input before a different authority
      * gets the screen. Existing per-window surfaces remain kernel-owned. */
     n=(uint64_t)g_fb.width*g_fb.height;
+    fx_reset();
     if(g_fb.back)memset(g_fb.back,0,(size_t)n*4);
     if(g_under)memset(g_under,0,(size_t)n*4);
     if(DESKTOP->surf)for(i=0;i<(uint64_t)(uint32_t)DESKTOP->sw*(uint32_t)DESKTOP->sh;i++)DESKTOP->surf[i]=SHZ_DESKTOP_RGB;
@@ -827,6 +890,7 @@ static void layer_free(gwin_t *w)
 
 static void free_window_memory(gwin_t *w)
 {
+    fx_window_gone(w);
     layer_free(w);
     if (w->rgn) kfree(w->rgn);
     w->rgn = 0;
@@ -843,6 +907,7 @@ void wm_destroy_tree(gwin_t *w)
     int had = 0;
     if (!w || w == DESKTOP || !w->used) return;
     if (wm_is_visible(w) && wm_screen_rect(w, &dmg)) had = 1;
+    if (had && w->parent == DESKTOP) fx_will_hide(w);                /* the picture it closes with */
     if (w->handle == shell_window) shell_window = 0;
     w->destroying = 1;
     while (w->child) wm_destroy_tree(w->child);
@@ -865,6 +930,7 @@ static void win_set_title(gwin_t *w, const uint16_t *t, uint32_t n)
     if (w->title) kfree(w->title);
     w->title = nt;
     w->title_len = n;
+    fx_title_changed(w);
 }
 
 static gclass_t *class_find(uint32_t atom, uint32_t pid, uint64_t hinstance)
@@ -1387,9 +1453,15 @@ static int32_t sys_showwindow(process_t *cur, uint64_t arg)
     memset(&before, 0, sizeof before);
     if (wm_is_visible(w)) wm_screen_rect(w, &before);
     s.was_visible = was_vis;
+    const uint32_t old_style = w->style;
+    const shz_rect_t from = { w->x, w->y, w->x + w->w, w->y + w->h };
     switch (s.cmd) {
-    case SW_HIDE: w->style &= ~SHZ_WS_VISIBLE; break;
+    case SW_HIDE:
+        if (wm_is_visible(w)) fx_will_hide(w);
+        w->style &= ~SHZ_WS_VISIBLE;
+        break;
     case SW_SHOWMINIMIZED: case SW_MINIMIZE: case SW_SHOWMINNOACTIVE: case SW_FORCEMINIMIZE:
+        if (wm_is_visible(w)) fx_will_minimise(w);
         if (!(w->style & (SHZ_WS_MINIMIZE | SHZ_WS_MAXIMIZE))) {
             w->restore.left = w->x; w->restore.top = w->y; w->restore.right = w->x + w->w; w->restore.bottom = w->y + w->h;
             w->has_restore = 1;
@@ -1432,6 +1504,11 @@ static int32_t sys_showwindow(process_t *cur, uint64_t arg)
         s.prev_active = wm_activate(w, 1);
         s.activated = 1;
     }
+    if (w->parent == DESKTOP && wm_is_visible(w)) {                /* open, restore and maximise animate */
+        if (!was_vis) fx_shown(w);
+        else if (old_style & SHZ_WS_MINIMIZE) fx_restored(w);
+        else if ((old_style ^ w->style) & SHZ_WS_MAXIMIZE) fx_morph(w, &from);
+    }
     if (wm_is_visible(w) && wm_screen_rect(w, &after)) { if (before.right > before.left) rc_union(&after, &before); wm_damage(&after); }
     else if (before.right > before.left) wm_damage(&before);
     if (!wm_is_visible(w)) wm_fix_activation();
@@ -1466,6 +1543,8 @@ static int32_t sys_setwindowpos(process_t *cur, uint64_t arg)
     if (was_vis) wm_screen_rect(w, &before);
     ocw = client_w(w); och = client_h(w);
     p.changed = 0;
+    const shz_rect_t from = { w->x, w->y, w->x + w->w, w->y + w->h };
+    if ((p.flags & SWP_HIDEWINDOW) && was_vis) fx_will_hide(w);
     if (!(p.flags & SWP_NOMOVE) && (p.x != w->x || p.y != w->y)) { w->x = p.x; w->y = p.y; moved = 1; }
     if (!(p.flags & SWP_NOSIZE) || (p.flags & SWP_FRAMECHANGED)) {
         const int32_t nw = (p.flags & SWP_NOSIZE) ? w->w : (p.cx < 0 ? 0 : p.cx);
@@ -1501,8 +1580,16 @@ static int32_t sys_setwindowpos(process_t *cur, uint64_t arg)
         !(w->exstyle & SHZ_WS_EX_NOACTIVATE) && !(w->style & SHZ_WS_DISABLED) && gfx_auth_activate(cur,w))
         p.prev_active = wm_activate(w, 0);
     p.new_rect.left = w->x; p.new_rect.top = w->y; p.new_rect.right = w->x + w->w; p.new_rect.bottom = w->y + w->h;
-    if (wm_is_visible(w) && wm_screen_rect(w, &after)) { if (was_vis) rc_union(&after, &before); wm_damage(&after); }
-    else if (was_vis) wm_damage(&before);
+    if (w->parent == DESKTOP && wm_is_visible(w)) {
+        if (!was_vis) fx_shown(w);
+        else if (p.flags & SHZ_SWP_ANIMATE) fx_morph(w, &from);
+    }
+    if (wm_is_visible(w) && wm_screen_rect(w, &after)) {
+        if (was_vis) rc_union(&after, &before);
+        /* a plain move or resize leaves what lies below the windows under it as it was */
+        if (was_vis && w->parent == DESKTOP && !(p.changed & (SHZ_POS_ZORDER | SHZ_POS_SHOWN))) fx_damage(&after, w);
+        else wm_damage(&after);
+    } else if (was_vis) wm_damage(&before);
     if (!wm_is_visible(w)) wm_fix_activation();
     gin_windows_changed();
 done:
@@ -1625,6 +1712,7 @@ static int hit_transparent(const gwin_t *c, int cx, int cy, int x, int y)
     }
     if (!is_layered(c)) return 0;
     if (c->lmode == 0) return 1;
+    if (fx_glass_hit(c, wx, wy)) return 0;                          /* a glass pane takes input even where clear */
     if (c->lmode == 2) {
         uint32_t p;
         if (!c->layer || wx >= c->lw || wy >= c->lh) return 1;
@@ -1646,7 +1734,7 @@ static gwin_t *hit_test(gwin_t *parent, int ox, int oy, int x, int y)
         if(!gfx_auth_screen_window(c))continue;
         const int cx = ox + c->x, cy = oy + c->y;
         gwin_t *r;
-        if (c->msgonly || !(c->style & SHZ_WS_VISIBLE) || (c->style & SHZ_WS_MINIMIZE)) continue;
+        if (c->msgonly || !(c->style & SHZ_WS_VISIBLE) || (c->style & SHZ_WS_MINIMIZE) || (parent == DESKTOP && fx_cloaked(c))) continue;
         if (x < cx || y < cy || x >= cx + c->w || y >= cy + c->h) continue;
         if (hit_transparent(c, cx, cy, x, y)) continue;
         if (x >= cx + c->ncl && y >= cy + c->nct && x < cx + c->ncl + client_w(c) && y < cy + c->nct + client_h(c) &&
@@ -1666,7 +1754,7 @@ static gwin_t *input_hit(gwin_t *parent, int ox, int oy, int x, int y)
         if(!gfx_auth_screen_window(c))continue;
         const int cx = ox + c->x, cy = oy + c->y;
         gwin_t *r;
-        if (c->msgonly || !(c->style & SHZ_WS_VISIBLE) || (c->style & SHZ_WS_MINIMIZE)) continue;
+        if (c->msgonly || !(c->style & SHZ_WS_VISIBLE) || (c->style & SHZ_WS_MINIMIZE) || (parent == DESKTOP && fx_cloaked(c))) continue;
         if ((c->exstyle & (WS_EX_TRANSPARENT_ | WS_EX_LAYERED_)) == (WS_EX_TRANSPARENT_ | WS_EX_LAYERED_)) continue;
         if (parent != DESKTOP && (c->style & SHZ_WS_DISABLED)) continue;
         if (x < cx || y < cy || x >= cx + c->w || y >= cy + c->h) continue;
@@ -1831,7 +1919,8 @@ int32_t gfx_syscall_present(process_t *cur, uint64_t arg)
         wm_client_origin(w, &sx, &sy);
         dmg.left = r.left + sx; dmg.top = r.top + sy; dmg.right = r.right + sx; dmg.bottom = r.bottom + sy;
         if (w == DESKTOP || (wm_screen_rect(w, &vis) && rc_isect(&dmg, &vis, &dmg))) {
-            wm_damage(&dmg);
+            if (w != DESKTOP) fx_presented(wm_toplevel(w));
+            damage_content(w, &dmg);
             damaged = 1;
         }
     }
@@ -1891,7 +1980,7 @@ static int32_t winop_update_layered(process_t *cur, gwin_t *w, shz_winop_t *o)
     }
     if (wm_is_visible(w) && wm_screen_rect(w, &after)) {
         if (was && (o->pos_flags & (ULW_POS_MOVE | ULW_POS_SIZE))) rc_union(&after, &before);
-        wm_damage(&after);
+        damage_content(w, &after);
     } else if (was) wm_damage(&before);
     gin_windows_changed();
     return STATUS_SUCCESS;
@@ -1970,7 +2059,24 @@ static int32_t sys_winop(process_t *cur, uint64_t arg)
     gwin_t *w;
     int32_t st = STATUS_SUCCESS;
     shz_rect_t *rg = 0;
+    shz_glass_t glass[SHZ_GLASS_MAX];
+    uint8_t *art = 0;
     if (copy_from_user(cur, &o, arg, sizeof o)) return STATUS_ACCESS_VIOLATION;
+    if (o.op == SHZ_WOP_SET_GLASS) {
+        uint32_t i;
+        if (o.count > SHZ_GLASS_MAX) return STATUS_INVALID_PARAMETER;
+        if (o.count && copy_from_user(cur, glass, o.bits, o.count * sizeof *glass)) return STATUS_ACCESS_VIOLATION;
+        for (i = 0; i < o.count; ++i)
+            if (glass[i].w <= 0 || glass[i].h <= 0 || glass[i].w > 8192 || glass[i].h > 8192 || glass[i].x < -8192 ||
+                glass[i].x > 8192 || glass[i].y < -8192 || glass[i].y > 8192 || glass[i].radius > 1024 ||
+                glass[i].material >= SHZ_MAT_CAPTION + 1)
+                return STATUS_INVALID_PARAMETER;
+    }
+    if (o.op == SHZ_WOP_CAPTURE) {
+        st = cap_winop(cur, &o);
+        if (!st && copy_to_user(cur, arg, &o, sizeof o)) return STATUS_ACCESS_VIOLATION;
+        return st;
+    }
     if (o.op == SHZ_WOP_SET_APPEARANCE || o.op == SHZ_WOP_GET_APPEARANCE) {
         st = winop_appearance(cur, &o);
         if (!st && copy_to_user(cur, arg, &o, sizeof o)) return STATUS_ACCESS_VIOLATION;
@@ -1982,15 +2088,27 @@ static int32_t sys_winop(process_t *cur, uint64_t arg)
         if (!rg) return STATUS_NO_MEMORY;
         if (copy_from_user(cur, rg, o.bits, o.count * sizeof *rg)) { kfree(rg); return STATUS_ACCESS_VIOLATION; }
     }
+    if (o.op == SHZ_WOP_SET_TITLE_ART && o.w) {
+        if (o.w < 0 || o.w > SHZ_TITLE_ART_W || o.h <= 0 || o.h > SHZ_TITLE_ART_H) return STATUS_INVALID_PARAMETER;
+        art = kmalloc((size_t)o.w * (size_t)o.h);
+        if (!art) return STATUS_NO_MEMORY;
+        if (copy_from_user(cur, art, o.bits, (uint64_t)o.w * (uint64_t)o.h)) { kfree(art); return STATUS_ACCESS_VIOLATION; }
+    }
     mutex_lock(&gfx_lock);
     w = wm_lookup(o.hwnd);
     if (!w) { st = STATUS_INVALID_HANDLE; goto done; }
     if(!gfx_auth_window(cur,w)){st=STATUS_ACCESS_DENIED;goto done;}
-    if (!wm_owner_ok(cur, w) && o.op != SHZ_WOP_GET_LAYERED && o.op != SHZ_WOP_GET_REGION && o.op != SHZ_WOP_GET_AFFINITY) {
+    if (!wm_owner_ok(cur, w) && o.op != SHZ_WOP_GET_LAYERED && o.op != SHZ_WOP_GET_REGION && o.op != SHZ_WOP_GET_AFFINITY &&
+        o.op != SHZ_WOP_GET_ATTR && o.op != SHZ_WOP_THUMB_QUERY &&
+        !(o.op == SHZ_WOP_PRINT && shz_auth_desktop_data_allowed(cur) && !cap_window_private(w) && !cap_screen_locked())) {
         st = STATUS_ACCESS_DENIED;
         goto done;
     }
     switch (o.op) {
+    case SHZ_WOP_SET_TITLE_ART:
+        fx_title_art(w, art, (uint32_t)o.w, (uint32_t)o.h);
+        art = 0;
+        break;
     case SHZ_WOP_SET_LAYERED:
         if (!(w->exstyle & WS_EX_LAYERED_) || w->lmode == 2) { st = STATUS_INVALID_PARAMETER; break; }
         w->lmode = 1;
@@ -2025,13 +2143,21 @@ static int32_t sys_winop(process_t *cur, uint64_t arg)
         break;
     }
     case SHZ_WOP_PRINT: st = winop_print(cur, w, &o); break;
-    case SHZ_WOP_SET_AFFINITY: w->affinity = o.alpha; break;
+    case SHZ_WOP_SET_AFFINITY:
+        w->affinity = o.alpha;
+        fx_source_changed(wm_toplevel(w));                       /* previews of it are redrawn, without it */
+        break;
     case SHZ_WOP_GET_AFFINITY: o.alpha = w->affinity; break;
+    case SHZ_WOP_SET_GLASS: case SHZ_WOP_SET_ATTR: case SHZ_WOP_GET_ATTR: case SHZ_WOP_THUMB_REGISTER:
+    case SHZ_WOP_THUMB_UPDATE: case SHZ_WOP_THUMB_UNREGISTER: case SHZ_WOP_THUMB_QUERY:
+        st = fx_winop(cur, w, &o, glass);
+        break;
     default: st = STATUS_INVALID_PARAMETER;
     }
 done:
     mutex_unlock(&gfx_lock);
     if (rg) kfree(rg);
+    if (art) kfree(art);
     if (!st && copy_to_user(cur, arg, &o, sizeof o)) return STATUS_ACCESS_VIOLATION;
     return st;
 }
@@ -2102,7 +2228,7 @@ static int32_t wm_init(void)
         d->h = (int32_t)g_fb.height;
         win_gen = 1;
         if (!thread_create("gfxd", gfxd_main, 0)) st = STATUS_NO_MEMORY;
-        else { gin_init(); wm_ready = 1; }
+        else { gin_init(); fx_start(); wm_ready = 1; }
     }
     mutex_unlock(&wm_init_lock);
     return st;

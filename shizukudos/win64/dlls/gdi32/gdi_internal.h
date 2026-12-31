@@ -136,6 +136,10 @@ static inline int dc_lx(const dc_t *dc, int x) { return x + dc_ox(dc); }
 static inline int dc_ly(const dc_t *dc, int y) { return y + dc_oy(dc); }
 void gdi_window_flush(backing_t *b);
 void gdi_window_dc_flush(dc_t *dc);
+void gdi_flush_all_locked(void);                            /* present every window DC's changes */
+int gdi_dc_is_screen(const dc_t *dc);                       /* GetDC(NULL): reads see the composed screen */
+bitmap_t *gdi_screen_snapshot(int x, int y, int w, int h);  /* a copy of that screen rectangle; NULL: not allowed */
+void gdi_screen_discard(bitmap_t *b);
 void gdi_forget_backing(backing_t *b);                      /* detach every DC from a backing that is about to be freed */
 
 /* pixels */

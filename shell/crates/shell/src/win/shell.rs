@@ -14,15 +14,15 @@ use macrust_ui::strings::Strings;
 use macrust_ui::switcher::{Switcher, SwitcherItem};
 use macrust_ui::symbols::Symbol;
 use macrust_ui::theme::Theme;
-use macrust_ui::tiny_skia::{Color, Pixmap};
+use macrust_ui::tiny_skia::Color;
 use macrust_ui::wallpaper::Vibrancy;
 use macrust_ui::{Ctx, Key, Mods, WinRect};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, SetFocus, VK_A,
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey, VK_A,
     VK_BACK, VK_CONTROL, VK_D, VK_DELETE, VK_DOWN, VK_E, VK_END, VK_ESCAPE, VK_HOME, VK_I, VK_LEFT, VK_LWIN, VK_MENU, VK_N,
-    VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP,
+    VK_NEXT, VK_PRIOR, VK_R, VK_RETURN, VK_RIGHT, VK_RWIN, VK_S, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, KillTimer, MA_NOACTIVATE, RegisterWindowMessageW, SM_CXSCREEN, SM_CYSCREEN, SetForegroundWindow, SetTimer, WINDOW_EX_STYLE, WM_CHAR, WM_HOTKEY, WM_KEYDOWN,
@@ -57,6 +57,13 @@ const HK_DOWN: i32 = 15;
 const HK_TASKMGR: i32 = 16;
 const HK_SHOT: i32 = 17;
 const HK_OVERVIEW2: i32 = 18;
+const HK_RUN: i32 = 19;
+const HK_SNIP: i32 = 20;
+
+/// The snipping tool: PrtSc captures the whole screen, Win+Shift+S a dragged rectangle.
+const SNIP: &str = "C:\\SHZ\\SYS64\\SNIP.EXE";
+/// Escape, held only while a menu or panel is open: they never take the focus.
+const HK_ESC: i32 = 21;
 
 const TIMER_STATUS: usize = 1;
 const TIMER_WIN: usize = 2;
@@ -108,6 +115,7 @@ enum Owner {
 enum Target {
     Launch(Program),
     Copy(String),
+    Run(String, String),
 }
 
 pub struct Shell {
@@ -132,6 +140,8 @@ pub struct Shell {
     /// A full-screen app is in front: the bar and Dock are out of its way.
     fullscreen: bool,
 
+    /// Whether HK_ESC is registered.
+    esc_held: bool,
     /// Catches the click outside an open menu or panel.
     shield: Surface,
     menu: Option<PopupMenu>,
@@ -267,6 +277,7 @@ impl Shell {
             apps: Apps::new(),
             apps_list: Vec::new(),
             control: None,
+            esc_held: false,
             center: None,
             banner: None,
             notes: Vec::new(),
@@ -288,6 +299,8 @@ impl Shell {
 
     pub fn start(&mut self) {
         self.apply_appearance();
+        self.ctx.compositor = sys::glass_available();
+        sys::log(format!("glass={}", u8::from(self.ctx.compositor)));
         shz_apps::restore_settings();
         let registered = self.desktop.show();
         self.load_wallpaper();
@@ -296,7 +309,7 @@ impl Shell {
         self.dock.set_screen(w, h, self.scale);
         self.spot.set_screen(w, h, self.scale);
         self.apps.set_screen(w, h, self.scale);
-        self.apps.set_catalogue(self.programs.iter().map(|p| AppItem { name: p.name.into(), target: p.id.into() }), false);
+        self.apps.set_catalogue(self.programs.iter().map(|p| AppItem { name: p.name.into(), target: p.id.into(), words: p.words.into() }), false);
         // The launcher sorts, and speaks of apps by their sorted position.
         self.apps_list = self.apps.items().iter().filter_map(|a| self.programs.iter().find(|p| p.id == a.target).copied()).collect();
         self.refresh(true);
@@ -333,7 +346,7 @@ impl Shell {
 
     fn register_keys(&mut self) {
         let win = MOD_WIN | MOD_NOREPEAT;
-        let keys: [(i32, HOT_KEY_MODIFIERS, u16); 18] = [
+        let keys: [(i32, HOT_KEY_MODIFIERS, u16); 20] = [
             (HK_WIN, win, VK_LWIN.0),
             (HK_SEARCH, win, VK_SPACE.0),
             (HK_APPS, MOD_CONTROL | MOD_NOREPEAT, VK_ESCAPE.0),
@@ -351,6 +364,8 @@ impl Shell {
             (HK_DOWN, win, VK_DOWN.0),
             (HK_TASKMGR, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_ESCAPE.0),
             (HK_SHOT, MOD_NOREPEAT, VK_SNAPSHOT.0),
+            (HK_SNIP, win | MOD_SHIFT, VK_S.0),
+            (HK_RUN, win, VK_R.0),
             (HK_OVERVIEW2, MOD_CONTROL | MOD_NOREPEAT, VK_UP.0),
         ];
         let mut on = 0;
@@ -529,6 +544,13 @@ impl Shell {
         }
     }
 
+    /// The window a Win+arrow shortcut acts on: the one in front now, since
+    /// `front` can lag behind a just-opened one.
+    fn target(&self) -> Option<HWND> {
+        let now = tasks::foreground();
+        if self.wins.iter().any(|w| w.hwnd == now) { Some(now) } else { self.front }
+    }
+
     fn show_desktop(&mut self) {
         let open: Vec<HWND> = self.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();
         if open.is_empty() {
@@ -552,7 +574,7 @@ impl Shell {
     }
 
     fn tile(&mut self, part: u32) {
-        let Some(h) = self.front else { return };
+        let Some(h) = self.target() else { return };
         let a = self.work_area();
         let half = (a.right - a.left) / 2;
         match part {
@@ -851,6 +873,7 @@ impl Shell {
     fn apply_look(&mut self) {
         self.ctx.theme.dark = self.settings.dark;
         self.apply_appearance();
+        self.ctx.compositor = sys::glass_available();
         self.load_wallpaper();
         self.redraw();
     }
@@ -918,10 +941,6 @@ impl Shell {
     fn focus(&self, h: HWND) {
         unsafe {
             let _ = SetForegroundWindow(h);
-            // Activation alone does not always move keyboard focus here: a
-            // window that is already the queue's active one gets no
-            // WM_ACTIVATE, so typing into the launcher would go nowhere.
-            let _ = SetFocus(Some(h));
             SetTimer(Some(self.bar_s.hwnd), TIMER_CARET, 265, None);
         }
     }
@@ -1019,27 +1038,10 @@ impl Shell {
         }
     }
 
-    fn screenshot(&mut self) {
-        let Some(pm) = capture(self.screen) else {
-            self.notify("스크린샷", "화면을 캡처할 수 없습니다", "");
-            return;
-        };
-        let dir = if sys::exists("E:\\SHZ") { "E:\\SHZ\\Pictures" } else { "C:\\SHZ\\Pictures" };
-        let _ = std::fs::create_dir_all(dir);
-        let t = sys::now(self.settings.timezone);
-        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() % 60).unwrap_or(0);
-        let path = format!(
-            "{dir}\\screenshot-{}{:02}{:02}-{:02}{:02}{:02}.png",
-            t.year,
-            t.month + 1,
-            t.day,
-            t.hour,
-            t.minute,
-            secs
-        );
-        match pm.encode_png().ok().and_then(|png| std::fs::write(&path, png).ok()) {
-            Some(()) => self.notify("스크린샷", "스크린샷을 저장했습니다", &path),
-            None => self.notify("스크린샷", "스크린샷을 저장할 수 없습니다", &path),
+    fn snip(&mut self, args: &str) {
+        self.dismiss();
+        if !sys::spawn(SNIP, args) {
+            self.notify("캡처 도구", "캡처 도구를 열 수 없습니다", SNIP);
         }
     }
 
@@ -1149,24 +1151,36 @@ impl Shell {
             HK_SWITCH_BACK => self.switch(true),
             HK_OVERVIEW | HK_OVERVIEW2 => self.toggle_overview(),
             HK_DESKTOP => self.show_desktop(),
-            HK_FILES => self.launch_id("files"),
+            HK_FILES => {
+                self.dismiss();
+                self.launch_id("files");
+            }
             HK_CONTROL => self.toggle_control(),
             HK_NOTES => self.toggle_center(),
-            HK_SETTINGS => self.launch_id("settings"),
+            HK_SETTINGS => {
+                self.dismiss();
+                self.launch_id("settings");
+            }
+            HK_ESC => self.dismiss(),
             HK_LEFT => self.tile(T_TILE_LEFT),
             HK_RIGHT => self.tile(T_TILE_RIGHT),
             HK_UP => {
-                if let Some(h) = self.front {
+                if let Some(h) = self.target() {
                     tasks::toggle_zoom(h);
                 }
             }
             HK_DOWN => {
-                if let Some(h) = self.front {
+                if let Some(h) = self.target() {
                     tasks::minimize(h);
                 }
             }
-            HK_TASKMGR => self.launch_id("taskmgr"),
-            HK_SHOT => self.screenshot(),
+            HK_TASKMGR => {
+                self.dismiss();
+                self.launch_id("taskmgr");
+            }
+            HK_SHOT => self.snip("/full"),
+            HK_SNIP => self.snip(""),
+            HK_RUN => self.toggle_search(),
             _ => {}
         }
     }
@@ -1273,6 +1287,10 @@ impl Shell {
             rows.push(Row { title: text.clone(), subtitle: self.ctx.strings.calc_hint.into(), icon: None, glyph: Glyph::Calculator });
             self.spot_targets.push(Target::Copy(text));
         }
+        if let Some((exe, args)) = run_command(q).filter(|(exe, _)| sys::exists(exe)) {
+            rows.push(Row { title: format!("실행: {}", q.trim()), subtitle: exe.clone(), icon: None, glyph: Glyph::App });
+            self.spot_targets.push(Target::Run(exe, args));
+        }
         if !q.trim().is_empty() {
             let mut seen: Vec<String> = Vec::new();
             for i in self.index.search(q, 24) {
@@ -1294,6 +1312,11 @@ impl Shell {
         self.dismiss();
         match target {
             Target::Launch(p) => self.launch(p),
+            Target::Run(exe, args) => {
+                if !sys::spawn(&exe, &args) {
+                    self.notify("실행", "프로그램을 열 수 없습니다", &exe);
+                }
+            }
             Target::Copy(text) => {
                 if set_clipboard(self.bar_s.hwnd, &text) {
                     self.notify("계산기", self.ctx.strings.copied, &text);
@@ -1393,7 +1416,7 @@ impl Shell {
                     self.dismiss();
                     self.control = None;
                     self.control_s.hide();
-                    self.screenshot();
+                    self.snip("");
                 }
                 ControlEvent::Calculator => {
                     self.dismiss();
@@ -1518,6 +1541,17 @@ impl Shell {
             self.center = None;
             self.center_s.hide();
         }
+        let panel = self.menu.is_some() || self.control.is_some() || self.center.is_some();
+        if panel != self.esc_held {
+            // SAFETY: a hotkey on our own window.
+            self.esc_held = unsafe {
+                if panel {
+                    RegisterHotKey(Some(self.bar_s.hwnd), HK_ESC, MOD_NOREPEAT, VK_ESCAPE.0 as u32).is_ok()
+                } else {
+                    UnregisterHotKey(Some(self.bar_s.hwnd), HK_ESC).is_err()
+                }
+            };
+        }
         if self.banner.as_ref().is_some_and(|b| b.0.finished()) {
             self.banner = None;
             self.banner_s.hide();
@@ -1531,22 +1565,26 @@ impl Shell {
         if !self.fullscreen && self.bar_s.dirty {
             self.bar_s.prepare(self.bar.window_rect());
             self.bar.draw(&mut self.bar_s.pm, &self.ctx);
+            self.bar_s.glass(self.ctx.take_panes());
             self.bar_s.present();
         }
         if !self.fullscreen && self.dock_s.dirty {
             self.dock_s.prepare(self.dock.window_rect());
             self.dock.draw(&mut self.dock_s.pm, &self.ctx);
+            self.dock_s.glass(self.ctx.take_panes());
             self.dock_s.present();
         }
         if self.spot_s.dirty && self.spot.shown() {
             self.spot_s.prepare(self.spot.window_rect());
             self.spot.draw(&mut self.spot_s.pm, &self.ctx);
+            self.spot_s.glass(self.ctx.take_panes());
             self.spot_s.present();
         }
         if self.apps_s.dirty && self.apps.shown() {
             self.apps_s.prepare(self.apps.window_rect());
             let (list, icons) = (&self.apps_list, &self.icons);
             self.apps.draw(&mut self.apps_s.pm, &self.ctx, &|i| list.get(i).and_then(|p| icons.get(p.id).or_else(|| icons.get("app"))));
+            self.apps_s.glass(self.ctx.take_panes());
             self.apps_s.present();
         }
         if self.menu_s.dirty
@@ -1555,6 +1593,7 @@ impl Shell {
             let r = self.menu_s.rect;
             self.menu_s.prepare(r);
             m.draw(&mut self.menu_s.pm, &self.ctx);
+            self.menu_s.glass(self.ctx.take_panes());
             self.menu_s.present();
         }
         if self.control_s.dirty
@@ -1562,12 +1601,14 @@ impl Shell {
         {
             self.control_s.prepare(c.window_rect(self.screen.0, self.bar.height_px()));
             c.draw(&mut self.control_s.pm, &self.ctx);
+            self.control_s.glass(self.ctx.take_panes());
             self.control_s.present();
         }
         if self.center_s.dirty && self.center.is_some() {
             let c = self.center.take().expect("checked");
             self.place_center(&c);
             c.draw(&mut self.center_s.pm, &self.ctx);
+            self.center_s.glass(self.ctx.take_panes());
             self.center_s.present();
             self.center = Some(c);
         }
@@ -1577,6 +1618,7 @@ impl Shell {
             let r = self.banner_s.rect;
             self.banner_s.prepare(r);
             b.draw(&mut self.banner_s.pm, &self.ctx);
+            self.banner_s.glass(self.ctx.take_panes());
             self.banner_s.present();
         }
         if self.switcher_s.dirty
@@ -1585,6 +1627,7 @@ impl Shell {
             let r = self.switcher_s.rect;
             self.switcher_s.prepare(r);
             s.draw(&mut self.switcher_s.pm, &self.ctx);
+            self.switcher_s.glass(self.ctx.take_panes());
             self.switcher_s.present();
         }
         self.overview.render(&self.ctx, self.scale);
@@ -1815,48 +1858,35 @@ impl Shell {
     }
 }
 
-/// The screen as a pixmap.
-fn capture((w, h): (i32, i32)) -> Option<Pixmap> {
-    use windows::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject,
-        GetDC, ReleaseDC, SRCCOPY, SelectObject,
+/// What a query typed like a Run command starts: a path to a program (quoted when it holds spaces) or a program's file
+/// name, then its arguments. Bare names are looked up in the system directory.
+fn run_command(q: &str) -> Option<(String, String)> {
+    let q = q.trim();
+    let (exe, args) = if let Some(rest) = q.strip_prefix('"') {
+        rest.split_once('"')?
+    } else if let Some(end) = q.to_ascii_lowercase().find(".exe").map(|i| i + 4) {
+        q.split_at(end)
+    } else if q.contains('\\') {
+        (q, "")
+    } else {
+        return None;
     };
-    let bmi = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            biHeight: -h,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    unsafe {
-        let screen = GetDC(None);
-        let dc = CreateCompatibleDC(Some(screen));
-        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-        let out = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok().and_then(|bmp| {
-            let old = SelectObject(dc, bmp.into());
-            let copied = BitBlt(dc, 0, 0, w, h, Some(screen), 0, 0, SRCCOPY).is_ok();
-            let pm = copied.then(|| {
-                // SAFETY: the section holds w * h 32-bit pixels.
-                let src = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
-                let mut pm = Pixmap::new(w as u32, h as u32)?;
-                for (d, s) in pm.data_mut().chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                    d.copy_from_slice(&[s[2], s[1], s[0], 255]);
-                }
-                Some(pm)
-            });
-            SelectObject(dc, old);
-            let _ = DeleteObject(bmp.into());
-            pm.flatten()
-        });
-        let _ = DeleteDC(dc);
-        ReleaseDC(None, screen);
-        out
+    if !args.is_empty() && !args.starts_with(' ') {
+        return None;
     }
+    let exe = if exe.contains('\\') {
+        exe.to_string()
+    } else {
+        // Names Windows users type for programs that have another one here.
+        let name = match exe.to_ascii_lowercase().as_str() {
+            "notepad.exe" => "EDITOR.EXE",
+            "mspaint.exe" => "PAINT.EXE",
+            "snippingtool.exe" => "SNIP.EXE",
+            _ => exe,
+        };
+        format!("C:\\SHZ\\SYS64\\{name}")
+    };
+    Some((exe, args.trim().to_string()))
 }
 
 fn set_clipboard(owner: HWND, text: &str) -> bool {

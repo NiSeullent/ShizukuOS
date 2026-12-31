@@ -70,6 +70,8 @@ pub struct AppItem {
     pub name: String,
     /// What to open (`shell:AppsFolder\…`).
     pub target: String,
+    /// Other words to find it by, separated by spaces.
+    pub words: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -226,7 +228,7 @@ impl Apps {
         list.dedup_by(|a, b| a.0 == b.0);
         self.items = list.into_iter().map(|(_, a)| a).collect();
         self.index = Index::default();
-        self.index.extend(self.items.iter().map(|a| Entry::new(a.name.clone(), a.target.clone(), Kind::App)));
+        self.index.extend(self.items.iter().map(|a| Entry::new(a.name.clone(), a.target.clone(), Kind::App).with_words(&a.words)));
         self.loaded = true;
         self.hover = None;
         self.pressed = None;
@@ -755,7 +757,12 @@ impl Apps {
         let s = self.scale;
         let th = ctx.theme;
         let key = ChromeKey { w: pm.width(), h: pm.height(), scale: s.to_bits(), dark: th.dark, backdrop: self.backdrop_id };
-        {
+        if ctx.compositor {
+            // Nothing costly to cache, and the glass slab is reported on
+            // every drawing.
+            pm.data_mut().fill(0);
+            self.draw_chrome(pm, ctx);
+        } else {
             let mut chrome = self.chrome.borrow_mut();
             if chrome.as_ref().is_none_or(|(k, _)| *k != key) {
                 *chrome = Pixmap::new(key.w, key.h).map(|mut c| {
@@ -915,7 +922,7 @@ mod tests {
     use crate::{strings::Strings, text::Text, theme::Theme};
 
     fn item(name: &str) -> AppItem {
-        AppItem { name: name.into(), target: format!("t:{name}") }
+        AppItem { name: name.into(), target: format!("t:{name}"), words: String::new() }
     }
 
     fn open(n: usize) -> Apps {
@@ -941,6 +948,17 @@ mod tests {
         for _ in 0..600 {
             a.update(1.0 / 120.0);
         }
+    }
+
+    #[test]
+    fn an_english_keyword_finds_a_korean_name() {
+        let mut index = Index::default();
+        index.push(Entry::new("계산기", "calculator", Kind::App).with_words("calc calculator 계산"));
+        index.push(Entry::new("시계", "clock", Kind::App).with_words("clock timer"));
+        assert_eq!(index.search("calc", 8), [0]);
+        assert_eq!(index.search("Tim", 8), [1]);
+        // One letter is too little to search keywords with.
+        assert!(index.search("c", 8).is_empty());
     }
 
     #[test]
