@@ -25,7 +25,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_NEXT, VK_PRIOR, VK_R, VK_RETURN, VK_RIGHT, VK_RWIN, VK_S, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, KillTimer, HWND_BROADCAST, MA_NOACTIVATE, PostMessageW, RegisterWindowMessageW, SM_CXSCREEN, SM_CYSCREEN, SetForegroundWindow, SetTimer, WINDOW_EX_STYLE, WM_CHAR, WM_HOTKEY, WM_KEYDOWN,
+    GetCursorPos, GetSystemMetrics, KillTimer, HWND_BROADCAST, MA_NOACTIVATE, PostMessageW, RegisterWindowMessageW, SM_CXSCREEN, SM_CYSCREEN, SetForegroundWindow, SetTimer, WINDOW_EX_STYLE, WM_CHAR, WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SYSKEYDOWN,
     WM_TIMER, WS_EX_NOACTIVATE,
 };
@@ -225,6 +225,19 @@ fn map_key(vk: u16) -> Option<Key> {
     })
 }
 
+fn screen_size() -> (i32, i32) {
+    // SAFETY: no arguments that can fail.
+    unsafe { (GetSystemMetrics(SM_CXSCREEN).max(480), GetSystemMetrics(SM_CYSCREEN).max(480)) }
+}
+
+fn scale_for(screen: (i32, i32)) -> f32 {
+    match screen.1 {
+        h if h >= 2000 => 2.0,
+        h if h >= 1350 => 1.5,
+        _ => 1.0,
+    }
+}
+
 fn mods() -> Mods {
     Mods { ctrl: key_down(VK_CONTROL.0), shift: key_down(VK_SHIFT.0), alt: key_down(VK_MENU.0) }
 }
@@ -232,12 +245,8 @@ fn mods() -> Mods {
 impl Shell {
     pub fn new() -> Self {
         let settings = settings::load();
-        let screen = unsafe { (GetSystemMetrics(SM_CXSCREEN).max(640), GetSystemMetrics(SM_CYSCREEN).max(480)) };
-        let scale = match screen.1 {
-            h if h >= 2000 => 2.0,
-            h if h >= 1350 => 1.5,
-            _ => 1.0,
-        };
+        let screen = screen_size();
+        let scale = scale_for(screen);
         let ctx = Ctx::new(fonts::load(), Theme { dark: settings.dark }, &Strings::KO);
         let programs = catalog::installed();
         let mut index = Index::default();
@@ -926,6 +935,27 @@ impl Shell {
         self.dock.set_screen(self.screen.0 as f32, self.screen.1 as f32, self.scale);
         self.apply_work_area();
         self.redraw();
+    }
+
+    /// A new resolution or rotation: everything is laid out again for it.
+    fn screen_changed(&mut self) {
+        let screen = screen_size();
+        if screen == self.screen {
+            return;
+        }
+        self.dismiss();
+        self.screen = screen;
+        self.scale = scale_for(screen);
+        let (w, h) = (screen.0 as f32, screen.1 as f32);
+        self.desktop.resize(screen.0, screen.1);
+        self.load_wallpaper();
+        self.dock.set_screen(w, h, self.scale);
+        self.spot.set_screen(w, h, self.scale);
+        self.apps.set_screen(w, h, self.scale);
+        self.apply_work_area();
+        self.redraw();
+        self.refresh(true);
+        sys::log(format!("screen={}x{}", screen.0, screen.1));
     }
 
     fn set_dock_hidden(&mut self, hidden: bool) {
@@ -1875,6 +1905,8 @@ impl Shell {
             return Some(LRESULT(0));
         }
         match msg {
+            // Every top-level window is told; the shell lays out once.
+            WM_DISPLAYCHANGE if hwnd == self.desktop.hwnd => self.screen_changed(),
             WM_PAINT if hwnd == self.desktop.hwnd => {
                 self.desktop.paint();
                 return Some(LRESULT(0));

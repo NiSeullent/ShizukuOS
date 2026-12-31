@@ -869,6 +869,16 @@ static void pointer_update(void)
 
 static uint32_t g_under_pointer[GIN_CURSOR_MAX * GIN_CURSOR_MAX];                   /* the composed pixels the sprite was last drawn over */
 
+/* gfx_lock held: the desktop changed size. The pointer stays on it and ClipCursor is dropped. */
+void gin_screen_resized(void)
+{
+    g_clip_on = 0;
+    if (g_ptr_x >= (int32_t)g_fb.width) g_ptr_x = (int32_t)g_fb.width - 1;
+    if (g_ptr_y >= (int32_t)g_fb.height) g_ptr_y = (int32_t)g_fb.height - 1;
+    sh_vis = 0;                                             /* nothing of the old screen to give back */
+    pointer_update();
+}
+
 void gin_pointer_erase(uint32_t *row, int y, int left, int right)
 {
     int x, from, to;

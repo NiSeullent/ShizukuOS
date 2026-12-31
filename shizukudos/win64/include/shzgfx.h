@@ -28,6 +28,20 @@ typedef struct {
 #define SHZ_DISP_QUERY 0                /* initialise the display on first use, return the info */
 #define SHZ_DISP_TESTPATTERN 1          /* draw the kernel test pattern (see gfx_fb.c) and present it, bypassing the compositor */
 #define SHZ_DISP_RECOMPOSE 2            /* redraw the whole screen from the window tree (undoes the test pattern) */
+/* Runtime display modes (NtUserQueryDisplay with a shz_display_mode_t, kernel64/gfx_mode.c). A mode is the desktop
+ * size plus the picture's rotation on the panel (0..3 = DMDO_DEFAULT/90/180/270). */
+#define SHZ_DISP_ENUMMODE 3             /* in: index (or SHZ_MODE_CURRENT / SHZ_MODE_REGISTRY); out: width, height, rotate */
+#define SHZ_DISP_SETMODE 4              /* in: width, height, rotate, flags */
+#define SHZ_MODE_CURRENT 0xffffffffu
+#define SHZ_MODE_REGISTRY 0xfffffffeu
+#define SHZ_MODE_TEST 0x1u              /* only say whether the mode can be set */
+#define SHZ_MODE_PERSIST 0x2u           /* this is the mode to come back to (in memory; not saved across restarts) */
+#define SHZ_MODE_TEMPORARY 0x4u         /* undone when the calling process ends (full-screen games) */
+#define SHZ_MODE_RESTORE 0x8u           /* go back to the persistent mode; width/height/rotate are ignored */
+typedef struct {
+    uint32_t size;                      /* sizeof(shz_display_mode_t), set by the caller */
+    uint32_t index, width, height, rotate, flags;
+} shz_display_mode_t;
 #define SHZ_DESKTOP_RGB 0x00008080u
 
 /* ---- geometry / message layouts (identical to the Windows x64 RECT, POINT and MSG) ---- */

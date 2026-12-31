@@ -2271,6 +2271,7 @@ static void gfxd_main(void *arg)
         mutex_lock(&gfx_lock);
         gq_reap_dead();
         gin_tick();
+        gfx_mode_tick();
         for (i = 0; i < GFX_MAX_CLASSES; ++i) {
             gclass_t *c = &g_cls[i];
             process_t *p;
@@ -2284,6 +2285,64 @@ static void gfxd_main(void *arg)
         gin_windows_changed();
         mutex_unlock(&gfx_lock);
     }
+}
+
+/* ---------------------------------------------------------------- the desktop changed size */
+/* gfx_lock held, right after gfx_fb_set_mode(): everything sized to the screen is made again. Windows move and resize
+ * themselves through their own message loops (SHZ_WM_ASYNCPOS), so their procedures see the usual size messages. */
+void wm_screen_resized(uint32_t old_w, uint32_t old_h)
+{
+    const int32_t W = (int32_t)g_fb.width, H = (int32_t)g_fb.height;
+    const shz_rect_t all = { 0, 0, W, H };
+    gwin_t *w;
+    fx_reset();
+    if (g_under) {                                      /* reallocated at the next compose that needs it */
+        gfx_pages_free(g_under, (uint64_t)old_w * old_h * 4);
+        g_under = 0;
+    }
+    if (DESKTOP->surf) {
+        const uint64_t n = (uint64_t)g_fb.width * g_fb.height;
+        uint32_t *s = gfx_pages_alloc(n * 4);
+        uint64_t i;
+        int32_t y;
+        if (s) {
+            for (i = 0; i < n; ++i) s[i] = SHZ_DESKTOP_RGB;
+            for (y = 0; y < H && y < DESKTOP->sh; ++y)
+                memcpy(s + (uint64_t)y * (uint32_t)W, DESKTOP->surf + (uint64_t)y * (uint32_t)DESKTOP->sw,
+                       (size_t)(W < DESKTOP->sw ? W : DESKTOP->sw) * 4);
+        }
+        gfx_pages_free(DESKTOP->surf, (uint64_t)DESKTOP->sw * (uint64_t)DESKTOP->sh * 4);
+        DESKTOP->surf = s;                              /* 0: the plain desktop colour until it is drawn on again */
+        DESKTOP->sw = s ? W : 0;
+        DESKTOP->sh = s ? H : 0;
+    }
+    DESKTOP->w = W;
+    DESKTOP->h = H;
+    for (w = DESKTOP->child; w; w = w->next) {
+        int32_t x = w->x, y = w->y, cx = w->w, cy = w->h;
+        uint32_t flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        if (!w->q) continue;
+        gq_post(w->q, w->handle, 0x007e /* WM_DISPLAYCHANGE */, 32,
+                (int64_t)(((uint32_t)(uint16_t)W) | ((uint32_t)(uint16_t)H << 16)));
+        if (w->style & SHZ_WS_MINIMIZE) continue;
+        if (w->style & SHZ_WS_MAXIMIZE) {
+            x = y = 0;
+            cx = W;
+            cy = H;
+            flags |= SHZ_SWP_KEEPSTATE;                 /* it stays maximised */
+        } else if (x > W - 64 || y > H - 32) {          /* would be out of reach: bring it back on screen */
+            if (x > W - 64) x = W - cx > 0 ? W - cx : 0;
+            if (y > H - 32) y = H - cy > 0 ? H - cy : 0;
+            flags |= SWP_NOSIZE;
+        } else {
+            continue;
+        }
+        gq_post(w->q, w->handle, SHZ_WM_ASYNCPOS,
+                (uint64_t)(uint16_t)x | (uint64_t)(uint16_t)y << 16 | (uint64_t)(uint16_t)cx << 32 |
+                (uint64_t)(uint16_t)cy << 48, (int64_t)flags);
+    }
+    gin_screen_resized();
+    wm_damage(&all);
 }
 
 int gfx_tables_init(void)

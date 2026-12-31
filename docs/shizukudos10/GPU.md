@@ -97,7 +97,7 @@ Win64 앱 ──shzgpu.dll──► NtShzGpu* (0xd0-0xd9, 0x114-0x117) ──►
 ```
 
 - 백엔드 선택: `gfx_fb.c`의 표 `{virtio-gpu, Bochs VBE}`를 순서대로 시도한다. virtio-gpu가 있으면(QEMU `-device virtio-vga`)
-  그것을, 없으면 BGA를 쓴다. 모드(1024x768x32)와 백 버퍼는 공통이다.
+  그것을, 없으면 BGA를 쓴다. 부팅 모드는 1024x768x32이고 실행 중에 바꿀 수 있다(아래).
 - virtio-gpu 바탕 화면: `RESOURCE_CREATE_2D`(B8G8R8X8)의 게스트 백킹이 **합성기의 백 버퍼 그 자체**이고(`ATTACH_BACKING`,
   물리 연속 구간으로 합침) 스캔아웃 0에 연결된다. present는 두 명령을 한 번의 doorbell로 보내고 두 응답을 모두 받은 뒤 반환하므로,
   반환 시점에 그 사각형은 호스트 화면에 있다.
@@ -136,6 +136,19 @@ v2 구조체는 크기 필드를 가지며 크기가 다르면 `STATUS_INFO_LENG
 호스트가 GLSL로 변환), vertex elements/buffers, inline write, viewport, clear, 비인덱스 draw. 텍스처 샘플링, 쿼리, streamout,
 compute, 인덱스 draw는 없다.
 
+### 해상도 변경과 화면 회전
+
+- `EnumDisplaySettings`/`ChangeDisplaySettings(Ex)`가 `NtGdiDisplayConfig`의 `SHZ_DISP_ENUMMODE`/`SETMODE`
+  (`win64/include/shzgfx.h`, `kernel64/gfx_mode.c`)를 부른다. 목록은 640x480부터 2560x1600까지이고 0/90/180/270도 회전을 받는다.
+  `CDS_TEST`, `CDS_UPDATEREGISTRY`(메모리에만 저장, 재부팅하면 사라짐), `CDS_FULLSCREEN`(프로세스가 끝나면 되돌림)을 지원한다.
+- virtio-gpu와 Bochs VBE는 실제 모드를 바꾼다. UEFI GOP와 같이 고정된 패널은 그보다 작은 바탕 화면만 확대해서 보여주며(비율 유지,
+  검은 여백), 패널보다 큰 모드는 거절한다.
+- 전환하면 백 버퍼, 유리 효과 버퍼, 바탕 화면 표면을 새로 만들고 최상위 창에 `WM_DISPLAYCHANGE`를 보낸다. 최대화 창은 새 크기에
+  맞추고 화면 밖에 남는 창은 안으로 옮긴다. 터치와 절대 좌표 포인터는 회전·확대를 거꾸로 적용한다.
+- 증거 등급 GUEST_RUN: `T_DISP_MODES`와 `run_k64_gui.py`의 `mode-800`, `mode-rot90` 화면 비교(QEMU TCG, `--display vga`,
+  `--display virtio`). GOP 확대 경로와 실제 모니터는 시험하지 않았다.
+- 없는 것: 여러 모니터, 모니터가 알려 주는 모드(EDID)를 목록에 넣기, 주사율 선택, 8/16비트 색.
+
 ## 5. 없는 것과 앞으로의 경로 (ICD 로드맵)
 
 현재 Windows 프로그램이 GPU를 쓸 방법은 없다(OpenGL·Vulkan·D3D는 별도 작업에서 진행 중). 제안하는 순서와 대략의 노력(추정이며 측정값이 아님):
@@ -157,7 +170,7 @@ compute, 인덱스 draw는 없다.
 
 ## 6. 알려진 한계
 
-- 스캔아웃 1개, 모드 고정(1024x768). 디스플레이 변경 이벤트는 세기만 한다. blob 리소스, 컨텍스트 타입, MSI-X, 간접
+- 스캔아웃 1개(모니터 한 대). 호스트의 디스플레이 변경 이벤트는 세기만 한다. blob 리소스, 컨텍스트 타입, MSI-X, 간접
   디스크립터, `EVENT_IDX` 없음.
 - v1 리소스는 버퍼와 32비트 2D 텍스처만(백킹 16 MiB). v2는 형식 제한이 없고 호스트가 검증한다. 스트림 최대 256 KiB/제출.
 - fence 대기는 커널 안의 대기이며 `WaitForMultipleObjects`에 넣을 수 있는 객체가 아니다.

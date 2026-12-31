@@ -566,6 +566,26 @@ def verify_orphan1(img, rep):
     compare_screen(img, rep, "orphan1: the window of another process is composited (whole screen matches)", s)
 
 
+def verify_mode_800(img, rep):
+    """T_DISP_MODES at 800x600: the panel is that size; the red popup at the top left, white maximised window below."""
+    rep.check("mode-800: the panel is 800x600", (img.w, img.h) == (800, 600), f"{img.w}x{img.h}")
+    if (img.w, img.h) == (800, 600):
+        got = [img.px(20, 20), img.px(99, 49), img.px(700, 100)]
+        rep.check("mode-800: red popup 100x50 at the top left over the white window",
+                  got == [(255, 0, 0), (255, 0, 0), (255, 255, 255)], f"{got}")
+
+
+def verify_mode_rot90(img, rep):
+    """T_DISP_MODES, 768x1024 turned a quarter turn clockwise on the 1024x768 panel: the desktop's top-left popup
+    (x 0..99, y 0..49) is at panel x 974..1023, y 0..99."""
+    rep.check("mode-rot90: the panel stays 1024x768", (img.w, img.h) == (W, H), f"{img.w}x{img.h}")
+    if (img.w, img.h) == (W, H):
+        got = [img.px(1000, 20), img.px(975, 99), img.px(1023, 0), img.px(973, 20), img.px(1000, 100), img.px(20, 20)]
+        red = (255, 0, 0)
+        rep.check("mode-rot90: the popup is at the panel's top right, turned", got[:3] == [red] * 3 and red not in got[3:],
+                  f"{got}")
+
+
 def verify_orphan2(img, rep):
     compare_screen(img, rep, "orphan2: after its process died the kernel removed the window: bare desktop (whole screen matches)", Screen())
 
@@ -721,6 +741,7 @@ def drive_input(q, what):
 
 SCENES = {"gpu2d-a": verify_gpu2d_a, "gpu2d-b": verify_gpu2d_b, "status": verify_status, "sys-layer": verify_sys_layer, "input-ptr": verify_input_ptr, "input-noptr": verify_input_noptr, "input-hwptr": verify_input_hwptr,
           "fb": verify_fb, "window": verify_window, "z1": verify_z1, "z2": verify_z2, "z3": verify_z3, "z4": verify_z4,
+          "mode-800": verify_mode_800, "mode-rot90": verify_mode_rot90,
           "orphan1": verify_orphan1, "orphan2": verify_orphan2, "gdi": verify_gdi,
           "c1": verify_c1, "c2": verify_c2, "c3": verify_c3, "c4": verify_c4}
 
