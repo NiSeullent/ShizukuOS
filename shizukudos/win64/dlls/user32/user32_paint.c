@@ -36,6 +36,7 @@ DLLAPI HDC WINAPI BeginPaint(HWND hwnd, LPPAINTSTRUCT ps)
     st = NtUserPaint(&p);
     if (st < 0) { u32_err(st); return 0; }
     if (!u32_wq(hwnd, SHZ_WQ_CLIENT, 0, &q)) return 0;
+    u32_caret_paint(hwnd, 1);
     hdc = ShzGdiWindowDC(hwnd, q.rect.right, q.rect.bottom, (const RECT *)p.rects, (int)p.nrects);
     if (!hdc) return 0;
     memset(ps, 0, sizeof *ps);
@@ -47,9 +48,11 @@ DLLAPI HDC WINAPI BeginPaint(HWND hwnd, LPPAINTSTRUCT ps)
 
 DLLAPI BOOL WINAPI EndPaint(HWND hwnd, const PAINTSTRUCT *ps)
 {
-    (void)hwnd;
+    BOOL ok;
     if (!ps) return FALSE;
-    return ShzGdiWindowDCRelease(ps->hdc);
+    ok = ShzGdiWindowDCRelease(ps->hdc);
+    u32_caret_paint(hwnd, 0);
+    return ok;
 }
 
 static BOOL inval(HWND hwnd, const RECT *rects, unsigned n, uint32_t flags)
@@ -217,23 +220,43 @@ static const COLORREF flat_colors[31] = {
     RGB(236, 236, 236), RGB(246, 246, 246), RGB(0, 100, 210), RGB(246, 246, 247)
 };
 
+
+/* The selection and link colours follow the theme's accent once the shell has set a theme. */
+static COLORREF sys_color(int index)
+{
+    if (index == COLOR_HIGHLIGHT || index == COLOR_HOTLIGHT || index == COLOR_MENUHILIGHT) {
+        shz_theme_t t;
+        if (u32_theme(&t)) {
+            const uint32_t c = t.light.accent;
+            return RGB(c >> 16 & 255, c >> 8 & 255, c & 255);
+        }
+    }
+    return flat_colors[index];
+}
+
 COLORREF u32_syscolor(int index)
 {
-    return index >= 0 && index < 31 ? flat_colors[index] : 0;
+    return index >= 0 && index < 31 ? sys_color(index) : 0;
 }
 
 static HBRUSH g_sysbrush[31];
+static COLORREF g_sysbrush_rgb[31];
 HBRUSH u32_sysbrush(int index)
 {
+    COLORREF rgb;
     if (index < 0 || index >= 31) return 0;
-    if (!g_sysbrush[index]) g_sysbrush[index] = ShzGdiCreateStockSolidBrush(flat_colors[index]);
+    rgb = sys_color(index);
+    if (!g_sysbrush[index] || g_sysbrush_rgb[index] != rgb) {   /* an old accent brush is left to live: callers hold it */
+        g_sysbrush[index] = ShzGdiCreateStockSolidBrush(rgb);
+        g_sysbrush_rgb[index] = rgb;
+    }
     return g_sysbrush[index];
 }
 
 DLLAPI DWORD WINAPI GetSysColor(int index)
 {
     if (index < 0 || index >= 31) return 0;
-    return flat_colors[index];
+    return sys_color(index);
 }
 
 DLLAPI HBRUSH WINAPI GetSysColorBrush(int index) { return u32_sysbrush(index); }

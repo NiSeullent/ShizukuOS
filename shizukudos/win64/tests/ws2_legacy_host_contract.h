@@ -50,11 +50,13 @@ struct protoent { char *p_name; char **p_aliases; short p_proto; };
 struct hostent { char *h_name; char **h_aliases; short h_addrtype, h_length; char **h_addr_list; };
 typedef struct { uint32_t Data1; uint16_t Data2, Data3; uint8_t Data4[8]; } GUID;
 struct sockaddr_in { uint16_t family, port; uint32_t addr; char zero[8]; };
+struct sockaddr_in6 { uint16_t family, port; uint32_t flowinfo; uint8_t addr[16]; uint32_t scope_id; };
 #define PROTOCOL_FIELDS DWORD dwServiceFlags1, dwServiceFlags2, dwServiceFlags3, dwServiceFlags4, dwProviderFlags; GUID ProviderId; DWORD dwCatalogEntryId; struct { int ChainLen; DWORD ChainEntries[7]; } ProtocolChain; int iVersion, iAddressFamily, iMaxSockAddr, iMinSockAddr, iSocketType, iProtocol, iProtocolMaxOffset, iNetworkByteOrder, iSecurityScheme; DWORD dwMessageSize, dwProviderReserved
 typedef struct { PROTOCOL_FIELDS; char szProtocol[256]; } WSAPROTOCOL_INFOA, *LPWSAPROTOCOL_INFOA;
 typedef struct { PROTOCOL_FIELDS; WCHAR szProtocol[256]; } WSAPROTOCOL_INFOW;
 #undef PROTOCOL_FIELDS
 #define AF_INET 2
+#define AF_INET6 23
 #define IPPROTO_TCP 6
 #define IPPROTO_UDP 17
 #define SOCK_STREAM 1

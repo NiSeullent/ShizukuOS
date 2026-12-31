@@ -13,6 +13,7 @@ static volatile int g_locked, g_supervising;
 static volatile uint32_t g_pid;
 
 uint32_t k64_lock_pid(void) { return g_locked ? g_pid : 0; }
+int k64_lock_active(void) { return g_locked; }
 
 static void supervise(void *unused)
 {
@@ -83,6 +84,7 @@ int32_t k64_lock_engage(const shz_subject *who, const char *name)
 
 void k64_lock_release(void)
 {
+    if (!g_locked) return;
     g_locked = 0;
     wm_lockscreen(0, 0);
     kprintf("K64 lock: unlocked\n");

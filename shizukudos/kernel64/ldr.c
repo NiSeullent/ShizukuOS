@@ -60,6 +60,7 @@
  */
 #include "fs.h"
 #include "auth_policy.h"
+#include "box.h"
 #include "saw.h"
 #include "kwin.h"
 #include "apiset.h"
@@ -702,7 +703,7 @@ int ldr_image_fault(process_t *p, vad_t *v, uint64_t addr)
         pmm_free(pa); result = STATUS_ACCESS_VIOLATION;
     } else if (vm_lookup(p->pml4, va, 0)) pmm_free(pa);
     else if (vm_map(p->pml4, va, pa, prot_to_ptflags(v->prot))) { pmm_free(pa); result = STATUS_NO_MEMORY; }
-    else { ++im->pages_in; im->bytes_read += n; }
+    else { ++im->pages_in; im->bytes_read += n; vad_share_page(p, va); }
     vad_unlock(p, g);
 done:
     flags = irq_save();
@@ -1483,6 +1484,15 @@ int32_t ldr_create_process(process_t *parent, const char *image_path, const char
     return ldr_create_process_ex(parent, image_path, cmdline, cwd, 0, out_proc, out_thread);
 }
 
+/* Sandbox compartments (box.c); the weak bodies serve host tests that build the loader alone. */
+__attribute__((weak)) int32_t shz_box_inherit(process_t *creator, process_t *parent, process_t *child)
+{
+    (void)creator; (void)parent; (void)child;
+    return STATUS_SUCCESS;
+}
+__attribute__((weak)) int shz_box_is_app(const fsnode_t *node) { (void)node; return 0; }
+__attribute__((weak)) uint32_t shz_auth_trusted_env(process_t *p, uint16_t env[512]) { (void)p; env[0] = env[1] = 0; return 2; }
+
 /* A process that failed to load never ran a thread: release it here (teardown + creation reference). */
 int32_t ldr_create_process_ex(process_t *parent, const char *image_path, const char *cmdline, const char *cwd,
                               const ldr_create_ex_t *ex, process_t **out_proc, thread_t **out_thread)
@@ -1518,6 +1528,23 @@ int32_t ldr_create_process_ex(process_t *parent, const char *image_path, const c
     p->console_sink = parent ? parent->console_sink : 0;       /* bridged console follows the process tree */
     p->console_sink_gen = parent ? parent->console_sink_gen : 0;
     if (!st) st = shz_auth_inherit(parent,p);
+    if (!st) st = shz_box_inherit(current_process(), parent, p);
+    /* The Sandbox program holds the password and keys: guard it before any handle to it exists, and give it a
+     * kernel-built environment and directory, so whoever started it cannot steer what it loads or where it saves. */
+    ldr_create_ex_t guarded;
+    uint16_t guard_env[512];
+    if (!st && !p->box && shz_box_is_app(node)) {
+        if (ex) guarded = *ex;
+        else memset(&guarded, 0, sizeof guarded);
+        p->box_guard = 1;
+        guarded.env = guard_env;
+        guarded.env_chars = shz_auth_trusted_env(p, guard_env);
+        guarded.cwd = 0;
+        guarded.cwd_chars = 0;
+        guarded.use_std_handles = 0;
+        cwd = "C:\\SHZ\\SYS64";
+        ex = &guarded;
+    }
     if (!st) st = ldr_create_process_body(parent, image_path, cmdline, cwd, ex, p, out_thread);
     if (st) {
         process_terminate(p, st, 0);
@@ -1527,7 +1554,6 @@ int32_t ldr_create_process_ex(process_t *parent, const char *image_path, const c
         ob_deref(p->object);                                        /* frees the slot (ipc_object_free) */
         return st;
     }
-    if(!ex||!ex->hold_pending)shz_auth_process_ready(p);
     if (out_proc) *out_proc = p;
     return STATUS_SUCCESS;
 }
@@ -1615,6 +1641,9 @@ static int32_t ldr_create_process_body(process_t *parent, const char *image_path
         st = STATUS_ENTRYPOINT_NOT_FOUND;
         goto failed;
     }
+    vad_share_images(p);
+    /* Before the first thread exists: it may run at once, and a process whose identity is still pending is refused. */
+    if (!ex || !ex->hold_pending) shz_auth_process_ready(p);
     st = process_start_thread3(p, p->ntdll_process_start, p->entry, 0, exe->info.stack_reserve ? exe->info.stack_reserve : 0x100000,
                                ex && ex->suspended, &t);
     if (st) { st = STATUS_NO_MEMORY; goto failed; }
@@ -1683,6 +1712,8 @@ int32_t ldr_load_module_runtime(process_t *p, const char *name, uint32_t flags, 
     { uint16_t count = m->life.root || m->life.pinned ? 0xffff : (uint16_t)m->life.refs;
       if (m->entry_va) uwrite(p, m->entry_va + 0x6c, &count, 2); }
     tls_extend_threads(p, tls_mark);
+    if (p->modules != mark)                             /* new images were mapped */
+        vad_share_images(p);
     mutex_unlock(&p->ldr_lock);
     kfree(c);
     *base_out = m->base;

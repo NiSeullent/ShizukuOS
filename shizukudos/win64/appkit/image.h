@@ -184,13 +184,12 @@ static inline void ak_image_blit(uint32_t *dst, int dst_w, int dst_h, const ak_i
 {
     int i, j;
     if (w <= 0 || h <= 0) return;
-    for (j = 0; j < h; ++j) {
+    /* only the part that lands inside dst: a zoomed picture can be far larger than the window */
+    for (j = y < 0 ? -y : 0; j < h && y + j < dst_h; ++j) {
         int dy = y + j, sy = (int)((long long)j * img->h / h);
-        if (dy < 0 || dy >= dst_h) continue;
-        for (i = 0; i < w; ++i) {
+        for (i = x < 0 ? -x : 0; i < w && x + i < dst_w; ++i) {
             int dx = x + i, sx = (int)((long long)i * img->w / w);
             uint32_t c, a, bg;
-            if (dx < 0 || dx >= dst_w) continue;
             c = img->px[(size_t)sy * img->w + sx];
             a = c >> 24;
             if (a < 255) {

@@ -30,6 +30,7 @@ void *kmalloc(size_t n) { return malloc(n); }
 void kfree(void *p) { free(p); }
 void kprintf(const char *fmt, ...) { (void)fmt; }
 uint64_t pmm_alloc(void) { return (uintptr_t)calloc(1, PAGE_SIZE); }
+void vad_share_page(process_t *p, uint64_t va) { (void)p; (void)va; }  /* sharing is checked in the guest (t_cow.c) */
 void pmm_free(uint64_t pa) { free((void *)(uintptr_t)pa); }
 uint64_t prot_to_ptflags(uint32_t p) { return p; }
 /* Success makes an accidental ASLR admission choose a different real range,

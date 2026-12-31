@@ -139,6 +139,7 @@ version = "0.10.1"
 dependencies = [
  "flate2",
  "macrust-ui",
+ "shz-theme",
  "windows-sys",
  "zune-jpeg",
 ]
@@ -149,9 +150,14 @@ version = "0.10.1"
 dependencies = [
  "macrust-ui",
  "shz-apps",
+ "shz-theme",
  "windows",
  "zune-jpeg",
 ]
+
+[[package]]
+name = "shz-theme"
+version = "0.1.0"
 
 [[package]]
 name = "simd-adler32"

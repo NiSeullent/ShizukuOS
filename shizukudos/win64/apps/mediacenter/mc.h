@@ -8,6 +8,7 @@
 #include "appkit.h"
 #include "image.h"
 #include "shzdesign.h"
+#include "shzgames.h"
 
 /* Desktop design tokens (win64/design); the fallbacks carry the same values for a tree that has not got them yet. */
 #ifndef SHZ_DARK_ACCENT
@@ -51,8 +52,9 @@ typedef struct mc_item {
     uint64_t used;                 /* FILETIME of the last open, 0 = never */
     int favourite;
     int playable;                  /* 0: listed, but this OS cannot play it yet */
-    int cover_state;               /* 0 not tried, 1 loaded, -1 none */
-    ak_image cover;                /* decoded picture (photos and music folder art), already downscaled */
+    int cover_state;               /* 0 not tried, 1 picture, 2 a game program's icon, -1 none */
+    ak_image cover;                /* decoded picture (photos, music folder art, game covers), already downscaled */
+    int game;                      /* index into mc_games for MC_GAME, else -1 */
 } mc_item;
 
 typedef struct mc_library {
@@ -62,11 +64,35 @@ typedef struct mc_library {
 } mc_library;
 
 extern mc_library mc_lib;
+mc_item *mc_library_add(int kind, const WCHAR *title, const WCHAR *path, uint64_t size);
 void mc_library_scan(void);
 void mc_library_save(void);
 void mc_library_touch(int index);
 /* one cover per call, for idle time; returns 1 when something was decoded */
 int mc_library_load_cover(int index);
+
+/* ---------------------------------------------------------------- games (games.c, overlay.c) */
+
+extern shzg_library mc_games;
+shzg_game *mc_game_of(const mc_item *it);
+void mc_games_add(void);
+void mc_games_refresh(void);
+int mc_game_start(int index);      /* 1 when the game was started */
+int mc_game_running(void);
+int mc_game_poll(void);            /* 1 once, when the running game has ended */
+void mc_game_focus(void);
+void mc_game_quit(void);
+void mc_game_abandon(void);        /* we are closing while a game runs */
+HWND mc_game_window(void);
+const shzg_game *mc_game_current(void);
+HANDLE mc_game_process(void);
+DWORD mc_game_process_id(void);
+ULONGLONG mc_game_seconds(void);
+void mc_overlay_open(int from_pad);
+void mc_overlay_key(WPARAM vk, int from_pad);
+void mc_screenshot(void);          /* the whole screen, once the in-game menu has left it (main.c) */
+void mc_overlay_close(int back_to_game);
+int mc_overlay_visible(void);
 
 /* ---------------------------------------------------------------- artwork */
 

@@ -12,6 +12,12 @@ int shz_auth_registry_subject(process_t *,shz_subject *,int *);
 int32_t shz_auth_object_name(process_t *,char *,size_t);
 int shz_auth_gui_take_entry(process_t *);
 int shz_auth_process_access(process_t *,process_t *);
+/* The account policy alone, without the sandbox walls: what the one screen may show and click. */
+int shz_auth_process_visible(process_t *,process_t *);
+/* One activation grant, so a launched program can come to the front. */
+void shz_auth_gui_grant(process_t *);
+/* The environment block of a program the kernel starts on the subject's behalf; returns UTF-16 units used. */
+uint32_t shz_auth_trusted_env(process_t *,uint16_t env[512]);
 int shz_auth_saw_process_access(process_t *,process_t *);
 int shz_auth_sound_control_allowed(process_t *); /* actual normal/elevated session; no bootstrap/sandbox grant */
 int shz_auth_saw_force_allowed(process_t *); /* enrolled, elevated administrator only */
@@ -36,6 +42,8 @@ int32_t shz_auth_bootstrap_prepare(process_t *,void *);
 /* Kernel boot supervisor only; ctx is the loader-verified immutable RAM fsnode. */
 int32_t shz_auth_logon_prepare(process_t *,void *);
 int shz_auth_logon_child_pid(void);
+uint32_t shz_auth_logoff_take(void);       /* the session that signed out, or 0 */
+void shz_auth_end_session(uint32_t session);
 int32_t shz_auth_syscall(process_t *,uint64_t,uint64_t,uint64_t,uint64_t);
 /* ---- Persistent account store (implemented by the SFS/fs worker) ----
  * load: copy the last committed record into buf; 0 + *len, SHZ_AUTH_STORE_ABSENT

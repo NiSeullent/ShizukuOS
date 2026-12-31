@@ -9,6 +9,7 @@ authors.workspace = true
 
 [dependencies]
 macrust-ui = { path = "../ui" }
+shz-theme = { path = "../theme" }
 # Both already in the tree through tiny-skia's PNG code; writes the archives of "Compress".
 flate2 = "1.1.11"
 # Wallpaper thumbnails (MIT OR Apache-2.0 OR Zlib).

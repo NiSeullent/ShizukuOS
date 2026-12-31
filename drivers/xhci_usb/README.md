@@ -259,15 +259,55 @@ descriptor, boot fallback), USB 2 hubs with transaction translators, hot plug, l
 Intel 7/8/9-series ports are routed from EHCI to xHCI.
 
 Evidence: GUEST_RUN. In QEMU (`run_k64_gui.py --usb`, no i8042) a keyboard and a mouse behind a USB hub delivered the
-key, pointer, button and wheel input of `T_GUI_INPUT`. Not run on physical hardware. Absent: SuperSpeed hubs, EHCI-only
+key, pointer, button and wheel input of `T_GUI_INPUT`. Not run on physical hardware. Absent: EHCI-only
 machines, mass storage, and devices other than HID input.
 
 ## USB storage (`usb_msc.c`, `shizukudos/kernel64/usb_storage.c`)
 
 Bulk-Only mass storage (class 08/06/50): sticks, disks and card readers appear as `usb0`..`usb3`, and their FAT32
 volumes take the next free drive letters as removable drives. Unplugging (or taking a card out) frees the letter; open
-handles then fail. SuperSpeed devices on a USB 3 root port are driven; SuperSpeed hubs are not. `test_usb_msc.c` runs
+handles then fail. SuperSpeed devices on a USB 3 root port are driven, and
+SuperSpeed hubs (hub descriptor 2Ah, `SET_HUB_DEPTH`, warm reset of a stuck link). `test_usb_msc.c` runs
 the protocol against a host model that also answers with random bytes; `shizukudos/tests/run_k64_usb_storage.py` plugs,
 unplugs and replugs a QEMU stick while a Windows program reads and writes it (`--high-speed` for USB 2). Not run on
 physical hardware. Limits: LUN 0 only, FAT32 only, 512-byte sectors for mounting, no "safely remove" (wait for a copy to
 finish), and no host endpoint reset after a Bulk-Only reset recovery.
+
+## USB speakers and headsets
+
+`usb_audio.c` reads a USB Audio Class 1 configuration and converts the PCM service's 48 kHz stereo to the device's
+format; `shizukudos/kernel64/usb_sound.c` sends it on an isochronous endpoint (`xhcih_fn_iso_*` in `usb_function.h`)
+and presents it to `audio.c` as one more backend. A plugged USB output takes over from the PCI sound device when no
+stream is open, and gives it back when it is removed. A device unplugged during playback leaves the stream running
+silently until it is closed.
+
+Tests: `test_usb_audio.c` (host, run by `test.py`) and `shizukudos/tests/run_k64_usb_audio.py` (QEMU's `usb-audio`,
+captured to WAV). No real headset has run it. Not done: USB Audio Class 2 and 3, microphones, volume keys and the
+device's own volume, choosing between several outputs.
+
+## MIDI keyboards and interfaces
+
+USB-MIDI 1.0 devices (class 1, subclass 3) are claimed by `kernel64/midi.c`. Each cable of a device is a port; a
+program opens a port for input or output through the MIDI ops of `NtShzSound` (`shizukudos/abi/shz_audio.h`) and moves
+raw MIDI bytes, running status and SysEx included. One program at a time holds a port in one direction; the port is
+released when the program exits, and reads and writes fail once the device is unplugged. `usb_midi.c` converts between
+the byte stream and the 4-byte event packets (`test_usb_midi.c`).
+
+Test: `shizukudos/tests/run_k64_usb_midi.py` (an emulated device behind usb-redir; QEMU has no MIDI device). Not tried
+on real hardware. winmm's midiIn/midiOut do not use these ports yet. Not done: MIDI 2.0 endpoints (devices are used in
+their 1.0 setting) and devices that need their own vendor protocol.
+
+## SuperSpeed hubs
+
+A USB 3 hub is two hubs: the USB 2 one was already driven, the SuperSpeed one now is too, so a fast stick or camera
+behind it runs at its own speed. Test: `shizukudos/tests/run_k64_usb_hub.py` checks the SuperSpeed hub requests
+against an emulated hub (usb-redir) and a keyboard behind QEMU's USB 2 hub. QEMU cannot place a device behind the
+emulated hub, so enumeration through a SuperSpeed hub has not run anywhere yet.
+
+## Webcams (`usb_video.c`, `shizukudos/kernel64/camera.c`)
+
+USB Video Class cameras with YUY2 or Motion-JPEG modes on an isochronous endpoint. Programs use `NtShzCamera`
+(`shizukudos/abi/shz_camera.h`): list, open one mode, read the newest frame, close. `CAMERA.EXE` shows the picture and
+saves photos to `Pictures\Camera`. Microphones of webcams, H.264 modes, bulk-endpoint cameras and camera controls
+(brightness, focus) are not handled. Tests: `test.py` (descriptor and frame parser) and
+`shizukudos/tests/run_k64_usb_camera.py` (emulated camera in QEMU; no real webcam has been used).

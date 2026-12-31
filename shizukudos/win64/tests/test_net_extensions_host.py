@@ -60,11 +60,13 @@ def main():
     irp += function(io, "ipc_set_completion_info") + function(io, "ipc_query_completion_info")
     # Real handle authorization gate (sysk32_auth.c) consulted by the real objects.c handle bodies.
     auth = function(sources["sysk32_auth.c"], "shz_auth_handle_allowed")
-    objects = "".join(function(sources["objects.c"], n) for n in ("handle_insert", "handle_ref", "handle_close", "obj_signaled"))
-    core = "".join(function(sources["ipc_core.c"], n) for n in ("ipc_handle_opened", "ipc_give_handle", "ipc_handle_closed"))
-    sock = "".join(function(sources["net_sock.c"], n) for n in ("sock_close_locked", "net_socket_handle_closing", "net_socket_last_handle_closed", "get_sock", "read_sa", "sock_initial_flags"))
+    objects = "".join(function(sources["objects.c"], n) for n in ("handle_insert_locked", "handle_insert", "handle_ref", "handle_close", "obj_signaled"))
+    core = "".join(function(sources["ipc_core.c"], n) for n in ("handle_count_drop", "ipc_handle_opened", "ipc_give_handle", "ipc_handle_closed"))
+    sock = "".join(function(sources["net_sock.c"], n) for n in ("sock_close_locked", "net_socket_handle_closing", "net_socket_last_handle_closed", "get_sock", "read_sa", "sa_family_check", "sock_initial_flags"))
     net = sources["net.h"]
-    types = net[net.index("enum { SK_STREAM"):net.index("/* ---- syscall front end ---- */")]
+    types = net[net.index("/* ---- transport addresses"):net.index("/* ---- configuration and counters ---- */")]
+    types += "".join(line + "\n" for line in net.splitlines() if line.startswith(("struct shz_sockaddr_in", "#define SHZ_IFINDEX_ETH")))
+    types += net[net.index("enum { SK_STREAM"):net.index("/* ---- syscall front end ---- */")]
     ipc = sources["ipc.h"]
     types += ipc[ipc.index("enum { IRP_READ"):ipc.index("/* Posts a completion packet")]
     with tempfile.TemporaryDirectory(prefix="win98-net-extensions-") as folder:

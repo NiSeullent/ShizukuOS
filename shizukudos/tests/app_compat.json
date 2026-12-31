@@ -1,0 +1,235 @@
+{
+ "comment": "Programs of the M5 compatibility suite (tests/run_app_compat.py). Downloaded from their publishers at test time; nothing of them is committed or packed into an image.",
+ "apps": [
+  {
+   "id": "sqlite-x64",
+   "title": "SQLite 3.47.2 명령줄 (x64)",
+   "arch": "x64",
+   "files": [
+    {
+     "url": "https://www.sqlite.org/2024/sqlite-tools-win-x64-3470200.zip",
+     "sha256": "8c7fffbf4eec1f43e63153cca6deb018e4360d4d6b0d99bbdd2a541c53b7fa1c",
+     "unzip": true
+    }
+   ],
+   "steps": [
+    "run 120 D:\\app\\sqlite3.exe D:\\work\\t.db \"create table t(a,b); insert into t values(6,7);\"",
+    "run 120 D:\\app\\sqlite3.exe D:\\work\\t.db \"select 'SUM='||(a*b) from t;\""
+   ],
+   "expect": [
+    "SUM=42"
+   ]
+  },
+  {
+   "id": "lua-x64",
+   "title": "Lua 5.4.2 (x64)",
+   "arch": "x64",
+   "files": [
+    {
+     "url": "https://downloads.sourceforge.net/project/luabinaries/5.4.2/Tools%20Executables/lua-5.4.2_Win64_bin.zip",
+     "sha256": "5f1e1385ed95a3643f7ed67c4f3767942b2f0f388b66f63e5667e9c3d96293f5",
+     "unzip": true
+    }
+   ],
+   "write": {
+    "t.lua": "local f=assert(io.open(\"D:\\\\work\\\\o.txt\",\"w\")) f:write(\"LUA=\"..tostring(6*7)..\"\\n\") f:close() for l in io.lines(\"D:\\\\work\\\\o.txt\") do print(l) end print(os.date(\"!%Y\"))\n"
+   },
+   "steps": [
+    "run 120 D:\\app\\lua54.exe D:\\app\\t.lua"
+   ],
+   "expect": [
+    "LUA=42"
+   ]
+  },
+  {
+   "id": "ripgrep-x64",
+   "title": "ripgrep 14.1.1 (x64, Rust)",
+   "arch": "x64",
+   "files": [
+    {
+     "url": "https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/ripgrep-14.1.1-x86_64-pc-windows-msvc.zip",
+     "sha256": "d0f534024c42afd6cb4d38907c25cd2b249b79bbe6cc1dbee8e3e37c2b6e25a1",
+     "unzip": true,
+     "strip": 1
+    }
+   ],
+   "write": {
+    "data/a.txt": "alpha\nneedle-42\n"
+   },
+   "steps": [
+    "run 120 D:\\app\\rg.exe --no-heading --color never -n needle D:\\app\\data"
+   ],
+   "expect": [
+    "needle-42"
+   ]
+  },
+  {
+   "id": "python-x64",
+   "title": "Python 3.12.8 embeddable (x64)",
+   "arch": "x64",
+   "files": [
+    {
+     "url": "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip",
+     "sha256": "8d3f33be9eb810f23c102f08475af2854e50484b8e4e06275e937be61ce3d2fb",
+     "unzip": true
+    }
+   ],
+   "write": {
+    "t.py": "import json,os,sys,threading,subprocess,pathlib\np=pathlib.Path(r\"D:\\work\\o.json\"); p.write_text(json.dumps({\"v\":6*7}))\nprint(\"PY=%d\" % json.loads(p.read_text())[\"v\"], sys.version_info[:2])\nr=[];t=threading.Thread(target=lambda:r.append(1));t.start();t.join();print(\"THREAD\",len(r))\nprint(\"CHILD\", subprocess.run([sys.executable,\"-c\",\"print(5)\"],capture_output=True,text=True).stdout.strip())\n"
+   },
+   "steps": [
+    "run 300 D:\\app\\python.exe D:\\app\\t.py"
+   ],
+   "expect": [
+    "PY=42",
+    "THREAD 1",
+    "CHILD 5"
+   ]
+  },
+  {
+   "id": "plink-x64",
+   "title": "PuTTY plink 0.83 (x64)",
+   "arch": "x64",
+   "files": [
+    {
+     "url": "https://the.earth.li/~sgtatham/putty/0.83/w64/plink.exe",
+     "sha256": "50479953865b30775056441b10fdcb984126ba4f98af4f64756902a807b453e7",
+     "as": "plink.exe"
+    }
+   ],
+   "steps": [
+    "run 120 D:\\app\\plink.exe -V"
+   ],
+   "expect": [
+    "plink: Release 0\\.83"
+   ]
+  },
+  {
+   "id": "putty-x64",
+   "title": "PuTTY 0.83 (x64, GUI)",
+   "arch": "x64",
+   "files": [
+    {
+     "url": "https://the.earth.li/~sgtatham/putty/0.83/w64/putty.exe",
+     "sha256": "16cbe40fb24ce2d422afddb5a90a5801ced32ef52c22c2fc77b25a90837f28ad",
+     "as": "putty.exe"
+    }
+   ],
+   "steps": [
+    "gui 120 D:\\app\\putty.exe"
+   ],
+   "expect": [
+    "title=\"PuTTY Configuration\""
+   ]
+  },
+  {
+   "id": "sumatrapdf-x64",
+   "title": "SumatraPDF 3.5.2 (x64, GUI)",
+   "arch": "x64",
+   "files": [
+    {
+     "url": "https://www.sumatrapdfreader.org/dl/rel/3.5.2/SumatraPDF-3.5.2-64.zip",
+     "sha256": "66ccb395c9184dce6822dfbb9970c877383b3ead6d9417b5106a844aac512989",
+     "unzip": true
+    }
+   ],
+   "steps": [
+    "gui 240 D:\\app\\SumatraPDF-3.5.2-64.exe"
+   ],
+   "expect": [
+    "title=\"[^\"]*SumatraPDF"
+   ]
+  },
+  {
+   "id": "notepadpp-x64",
+   "title": "Notepad++ 8.7.5 portable (x64, GUI)",
+   "arch": "x64",
+   "files": [
+    {
+     "url": "https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.7.5/npp.8.7.5.portable.x64.zip",
+     "sha256": "63e57c907ba20e3a29753810945b42528beff1c029c2f0723a2882458994ed8e",
+     "unzip": true
+    }
+   ],
+   "write": {
+    "hello.txt": "hello from ShizukuOS\n"
+   },
+   "steps": [
+    "gui 240 D:\\app\\notepad++.exe D:\\app\\hello.txt"
+   ],
+   "expect": [
+    "title=\"[^\"]*hello\\.txt - Notepad\\+\\+"
+   ]
+  },
+  {
+   "id": "7zip-x64",
+   "title": "7-Zip 24.09 설치 프로그램 (x86 설치기, x64 프로그램)",
+   "arch": "x86",
+   "files": [
+    {
+     "url": "https://www.7-zip.org/a/7z2409-x64.exe",
+     "sha256": "bdd1a33de78618d16ee4ce148b849932c05d0015491c34887846d431d29f308e",
+     "as": "7z-setup.exe"
+    }
+   ],
+   "write": {
+    "data.txt": "seven zip round trip\n"
+   },
+   "steps": [
+    "run 300 D:\\app\\7z-setup.exe /S /D=D:\\7zip",
+    "has D:\\7zip\\7z.exe",
+    "run 180 D:\\7zip\\7z.exe a D:\\work\\a.7z D:\\app\\data.txt",
+    "run 180 D:\\7zip\\7z.exe x D:\\work\\a.7z -oD:\\work\\out",
+    "type D:\\work\\out\\data.txt"
+   ],
+   "expect": [
+    "seven zip round trip"
+   ]
+  },
+  {
+   "id": "7zip-x86",
+   "title": "7-Zip 24.09 (x86 설치와 실행)",
+   "arch": "x86",
+   "files": [
+    {
+     "url": "https://www.7-zip.org/a/7z2409.exe",
+     "sha256": "e35e4374100b52e697e002859aefdd5533bcbf4118e5d2210fae6de318947c41",
+     "as": "7z-setup.exe"
+    }
+   ],
+   "write": {
+    "data.txt": "seven zip round trip\n"
+   },
+   "steps": [
+    "run 300 D:\\app\\7z-setup.exe /S /D=D:\\7zip",
+    "has D:\\7zip\\7z.exe",
+    "run 180 D:\\7zip\\7z.exe a D:\\work\\a.7z D:\\app\\data.txt",
+    "run 180 D:\\7zip\\7z.exe x D:\\work\\a.7z -oD:\\work\\out",
+    "type D:\\work\\out\\data.txt"
+   ],
+   "expect": [
+    "seven zip round trip"
+   ]
+  },
+  {
+   "id": "notepadpp-setup",
+   "title": "Notepad++ 8.7.5 설치 프로그램 (NSIS x86 설치기)",
+   "arch": "x86",
+   "files": [
+    {
+     "url": "https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.7.5/npp.8.7.5.Installer.x64.exe",
+     "sha256": "595c75a188fad1b7b3f6f4372a796d1fee9c3799d065bf0888bbc4efff4c1173",
+     "as": "npp-setup.exe"
+    }
+   ],
+   "steps": [
+    "run 420 D:\\app\\npp-setup.exe /S /D=D:\\npp",
+    "has D:\\npp\\notepad++.exe",
+    "gui 240 D:\\npp\\notepad++.exe"
+   ],
+   "expect": [
+    "title=\"[^\"]*Notepad\\+\\+"
+   ]
+  }
+ ]
+}

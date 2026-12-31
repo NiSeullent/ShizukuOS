@@ -26,6 +26,8 @@ Makefile.in: *.idl -> widl (header; typelib/regtypelib/register resources; ident
 a dlldata.c without NDR code, see DLLDATA_SHIM), *.y -> bison, *.l -> flex, EXTRAINCL, PARENTSRC and per-file
 <obj>_EXTRADEFS / <obj>_EXTRAIDLFLAGS, with $(VAR) references expanded from Wine's configured top-level Makefile.
 Modules without the key keep the original rules (the .c and .rc files of SOURCES, module EXTRADEFS).
+"own_crt": true marks a module that is itself a C runtime (msvcrt): it is linked without libshzwcrt.
+"forwards": {"name": "dll.symbol"} exports a spec entry as a forwarder to another DLL.
 An entry with "placeholder": true only reserves its place in the module order and keeps its "dir" in the sparse
 checkout; it is never built (another part of the tree defines the module).
 
@@ -1032,10 +1034,14 @@ def build_module(wine, rt, m, base, provided, trees, probe=False, notes=None):
     for e in entries:                                   # "export_stubs": stubs that another module here links against
         if e.name in m.get("export_stubs", []) and e.kind == "stub":
             e.kind, e.reason = "semistub", e.reason
+    for e in entries:                                   # "forwards": served by another Shizuku DLL
+        if e.name in m.get("forwards", {}):
+            e.kind, e.target = "forward", m["forwards"][e.name]
     for e in entries:                                   # real in Wine, but the work is done by the Unix side we lack
         if e.name in m.get("unported", {}):
             e.kind, e.reason = "unported", m["unported"][e.name]
-    defined = symbols_defined(objs) | symbols_defined([rt["shzwine0"]])
+    defined = (symbols_defined(objs) | symbols_defined([rt["shzwine0"]])      # static libraries too: msvcrt's
+               | symbols_defined([WOUT / "lib" / f"lib{s}.a" for s in m.get("static", [])]))    # maths is musl's
     for e in entries:
         impl = e.target or e.name
         if e.kind in ("real", "semistub", "unlocated") and impl not in defined:
@@ -1093,8 +1099,8 @@ def build_module(wine, rt, m, base, provided, trees, probe=False, notes=None):
                "-Wl,--gc-sections",
                "-Wl,--subsystem,windows", "-Wl,--disable-auto-import", "-o", binary, *objs, deffile,
                *statics, *[x for l in libdirs for x in ("-L", l)],
-               "-Wl,--start-group", rt["shzwine0"], rt["shzwcrt"], *delay_libs, "-Wl,--end-group", *libs,
-               "-lkernel32", "-lntdll", "-lgcc"]
+               "-Wl,--start-group", rt["shzwine0"], *([] if m.get("own_crt") else [rt["shzwcrt"]]), *delay_libs,
+               "-Wl,--end-group", *libs, "-lkernel32", "-lntdll", "-lgcc"]
     r = subprocess.run([str(x) for x in cmd], capture_output=True, text=True)
     if r.returncode:
         undef = sorted(set(re.findall(r"undefined reference to `([^']+)'", r.stderr)))

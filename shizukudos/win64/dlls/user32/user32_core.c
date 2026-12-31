@@ -65,6 +65,8 @@ HWND u32_desktop(void)
 
 LRESULT u32_call(uint64_t proc, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    if (msg == WM_CLIPBOARDUPDATE && hwnd == u32_clip_viewer()) msg = WM_DRAWCLIPBOARD;
+    if (u32_is_ansi_proc(proc)) return u32_call_ansi(proc, hwnd, msg, wp, lp);
     return ((WNDPROC)(uintptr_t)proc)(hwnd, msg, wp, lp);
 }
 
@@ -222,6 +224,7 @@ DLLAPI LRESULT WINAPI DispatchMessageW(const MSG *msg)
     }
     if (!msg->hwnd) return 0;
     if (!u32_wq(msg->hwnd, SHZ_WQ_WNDPROC, 0, &q)) return 0;
+    if (msg->message == WM_THEMECHANGED) u32_cursor_push();   /* the theme may have restyled the pointer */
     return u32_call(q.v0, msg->hwnd, msg->message, msg->wParam, msg->lParam);
 }
 
@@ -336,6 +339,7 @@ DLLAPI LRESULT WINAPI SendMessageTimeoutW(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 DLLAPI LRESULT WINAPI CallWindowProcW(WNDPROC proc, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (!proc) return 0;
+    if (u32_is_ansi_proc((uint64_t)(uintptr_t)proc)) return u32_call_ansi((uint64_t)(uintptr_t)proc, hwnd, msg, wp, lp);
     return proc(hwnd, msg, wp, lp);
 }
 
@@ -430,7 +434,9 @@ static LRESULT def_nchittest(HWND hwnd, LPARAM lp)
         shz_wnd_t s, e;
         const uint32_t style = u32_wq(hwnd, SHZ_WQ_STYLE, 0, &s) ? (uint32_t)s.v0 : 0;
         const uint32_t ex = u32_wq(hwnd, SHZ_WQ_EXSTYLE, 0, &e) ? (uint32_t)e.v0 : 0;
-        switch (shz_capbtn_at(style, ex, x - wr.left, y - wr.top)) {
+        shz_theme_t th;
+        u32_theme(&th);
+        switch (shz_capbtn_at(style, ex, x - wr.left, y - wr.top, wr.right - wr.left, th.button_side, th.button_style)) {
         case SHZ_CAPBTN_CLOSE: return HTCLOSE;
         case SHZ_CAPBTN_MINIMIZE: return HTMINBUTTON;
         case SHZ_CAPBTN_ZOOM: return HTMAXBUTTON;

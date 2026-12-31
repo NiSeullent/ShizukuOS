@@ -28,6 +28,13 @@ parks the pointer at the bottom-right pixel (`INPUT-PARKED`), later scenes are c
   virtio-gl  virtio-gpu with virgl 3D (-device virtio-vga-gl -display egl-headless): additionally T_GPU_3D must render and
              read back its triangle through the host GPU driver. QEMU needs a DRM render node (/dev/dri/renderD*) for
              this; without one QEMU refuses to start and the run is reported BLOCKED (exit 2), never PASS.
+  virtio-gl-x11  the same device with -display sdl,gl=on, for hosts without a render node: run under an X server
+             (`xvfb-run -a -s "-screen 0 1280x1024x24" python3 tests/run_k64_gui.py --display virtio-gl-x11`; Mesa
+             llvmpipe then renders on the CPU). QMP has no screendump of a GL scanout there, so NO PIXELS ARE CHECKED;
+             only what the guest programs verify themselves and QEMU's command trace.
+
+With either virgl display the kernel gets `shz.gpu.hangtest`, so T_GPU_V2 also hangs the GPU on purpose and checks the
+reset and recovery.
 """
 import argparse
 import json
@@ -53,7 +60,9 @@ DISPLAYS = {
     "vga": ["-vga", "std", "-display", "none"],
     "virtio": ["-vga", "none", "-device", "virtio-vga,xres=1024,yres=768", "-display", "none"],
     "virtio-gl": ["-vga", "none", "-device", "virtio-vga-gl,xres=1024,yres=768", "-display", "egl-headless"],
+    "virtio-gl-x11": ["-vga", "none", "-device", "virtio-vga-gl,xres=1024,yres=768", "-display", "sdl,gl=on"],
 }
+VIRGL_DISPLAYS = ("virtio-gl", "virtio-gl-x11")
 
 
 USB_INPUT = ["-device", "qemu-xhci,id=xhci", "-device", "usb-hub,bus=xhci.0,port=1",
@@ -748,10 +757,15 @@ def verify_gpu(rep, display, serial, trace, trace_at):
     rep.check("the 32x16 (512 px) invalidation reached the display as <= 2 rectangles, 512..1024 px (full frame = 786432)",
               1 <= d["presents"] <= 2 and 512 <= d["pixels"] <= 1024, str(d))
     g3 = re.search(r"\] GPU-3D: (unavailable|triangle verified)", serial)
-    if display == "virtio-gl":
+    v2 = re.findall(r"\] GPU-V2: (.*)$", serial, re.M)
+    if display in VIRGL_DISPLAYS:
+        rep.check("T_GPU_V2: shared resources, asynchronous submission, fences, isolation", "verified" in v2, "; ".join(v2))
+        rep.check("T_GPU_V2: a hung GPU is reset and rendering works again", "recovered after a hang" in v2, "; ".join(v2))
         rep.check("T_GPU_3D rendered the triangle on the host GPU and read it back pixel-exact", bool(g3 and g3.group(1) == "triangle verified"),
                   g3.group(0)[2:] if g3 else "no GPU-3D line")
     else:
+        rep.check("T_GPU_V2: without VIRGL every v2 call is refused", any(x.startswith("unavailable") for x in v2),
+                  "; ".join(v2) or "no GPU-V2 line")
         rep.check("T_GPU_3D: without VIRGL every 3D call is refused (STATUS_NOT_SUPPORTED)", bool(g3 and g3.group(1) == "unavailable"),
                   g3.group(0)[2:] if g3 else "no GPU-3D line")
     if not virtio:
@@ -818,7 +832,8 @@ def main():
     ap.add_argument("--png", action="store_true", help="also write every screendump as PNG next to result.json (needs Pillow)")
     ap.add_argument("--display", choices=tuple(DISPLAYS), default="vga",
                     help="vga: Bochs VBE (-vga std); virtio: paravirtual virtio-gpu 2D (-device virtio-vga); virtio-gl: "
-                         "virtio-gpu with virgl 3D (-device virtio-vga-gl -display egl-headless; needs a DRM render node)")
+                         "virtio-gpu with virgl 3D (-device virtio-vga-gl -display egl-headless; needs a DRM render node); "
+                         "virtio-gl-x11: the same under an X server with -display sdl,gl=on, without pixel checks")
     ap.add_argument("--pnp", action="store_true",
                     help="also attach QEMU's Intel e1000 NIC and carry the ReactOS e1000 driver package, ndis.sys and "
                          "T_DRV_PNP.EXE in the initrd (as tests/run_k64_pnp.py composes it), so the real driver is installed "
@@ -853,6 +868,8 @@ def main():
     cmd = [args.qemu, "-machine", "pc,i8042=off" if args.usb else "pc", "-accel", accel, "-cpu", "max", "-m", args.memory, "-nodefaults",
            *DISPLAYS[args.display], *pnp_devices, "-kernel", str(stub), "-initrd", f"{kernel},{initrd}", "-serial", f"file:{serial_path}",
            "-qmp", f"unix:{sock},server=on,wait=off", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-no-reboot"]
+    if args.display in VIRGL_DISPLAYS:
+        cmd += ["-append", "shz.gpu.hangtest"]
     if args.display != "vga":                             # host-side record of every virtio-gpu command QEMU processed
         cmd += ["-trace", "enable=virtio_gpu_*", "-D", str(trace_path)]
     rep = Report()
@@ -886,6 +903,10 @@ def main():
                 parked = tuple(int(v) for v in re.findall(r"\d+", hit.group(0).split(":", 1)[1])[:2])
                 continue
             scene = hit.group(2)
+            if args.display == "virtio-gl-x11":          # no screendump of a GL scanout
+                trace_at[scene] = trace_path.stat().st_size if trace_path.exists() else 0
+                seen.add(scene)
+                continue
             shot = out / f"shot-{scene}.ppm"
             shot.unlink(missing_ok=True)
             q.call("stop")                              # freeze the guest: the scene cannot change while we look
@@ -929,7 +950,7 @@ def main():
     qemu_out = (proc.stdout.read() if proc.stdout else b"").decode(errors="replace")
     serial = serial_path.read_text(errors="replace") if serial_path.exists() else ""
     exit_code = parse_serial(serial)
-    if args.display == "virtio-gl" and proc.returncode not in (0, None) and not seen and not serial.strip():
+    if args.display in VIRGL_DISPLAYS and proc.returncode not in (0, None) and not seen and not serial.strip():
         # QEMU refused the GL display before the guest ran: an environment limit, not a result of the code under test
         record = {"profile": "kernel64-standalone + virtio-vga-gl (virgl)", "display": args.display, "accel": accel,
                   "status": "BLOCKED", "reason": qemu_out.strip()[-800:], "command": cmd, "utc": shzlib.utc_now(),
@@ -980,7 +1001,8 @@ def main():
                   any(d.strip() == "ntdrv:e1000" for d in e1000), "; ".join(e1000) or "not listed")
     verify_gpu(rep, args.display, serial, trace, trace_at)
     for scene in sorted(SCENES):
-        rep.check(f"scene {scene} was shown and verified", scene in seen)
+        rep.check(f"scene {scene} was shown (pixels NOT checked)" if args.display == "virtio-gl-x11" else
+                  f"scene {scene} was shown and verified", scene in seen)
     rep.check("the input program asked for keyboard, mouse and wheel input and got it", driven == ["keys", "mouse", "wheel"], f"{driven}")
     verify_input_echo(serial, rep)
     status = "PASS" if all(x["status"] == "PASS" for x in rep.items) else "FAIL"

@@ -69,6 +69,29 @@ DLLAPI BOOL WINAPI UnregisterClassW(LPCWSTR name, HINSTANCE inst)
     return TRUE;
 }
 
+/* Edit, list box, combo box and the common-control classes live in comctl32 (the Wine version 6 controls). As on Windows,
+ * user32 asks comctl32 to register one when a lookup of its name fails; comctl32 is loaded for it when needed. */
+int u32_load_control_class(LPCWSTR name)
+{
+    static const WCHAR *const known[] = {
+        L"Edit", L"ListBox", L"ComboBox", L"ComboLBox", L"ComboBoxEx32", L"SysListView32", L"SysTreeView32",
+        L"SysTabControl32", L"SysHeader32", L"ToolbarWindow32", L"ReBarWindow32", L"msctls_statusbar32",
+        L"msctls_progress32", L"msctls_trackbar32", L"msctls_updown32", L"msctls_hotkey32", L"tooltips_class32",
+        L"SysDateTimePick32", L"SysMonthCal32", L"SysIPAddress32", L"SysPager", L"SysAnimate32", L"SysLink",
+        L"NativeFontCtl", L"flatsb_class32" };
+    BOOL(WINAPI * reg)(const WCHAR *);
+    HMODULE m;
+    unsigned i;
+    if (!name || (ULONG_PTR)name < 0x10000) return 0;
+    for (i = 0; i < ARRAYSIZE(known); ++i)
+        if (!lstrcmpiW(known[i], name)) break;
+    if (i == ARRAYSIZE(known)) return 0;
+    m = LoadLibraryW(L"comctl32.dll");
+    if (!m) return 0;
+    reg = (void *)GetProcAddress(m, "RegisterClassNameW");
+    return reg && reg(name);
+}
+
 static ATOM lookup(HINSTANCE inst, LPCWSTR name, shz_classop_t *o)
 {
     int32_t st;
@@ -79,6 +102,7 @@ static ATOM lookup(HINSTANCE inst, LPCWSTR name, shz_classop_t *o)
     set_name(o, name);
     o->hinstance = (uint64_t)(uintptr_t)inst;
     st = NtUserClassOp(o);
+    if ((uint32_t)st == 0xC0000034 && u32_load_control_class(name)) st = NtUserClassOp(o);
     if (st < 0) { if ((uint32_t)st == 0xC0000034) SetLastError(ERROR_CLASS_DOES_NOT_EXIST); else u32_err(st); return 0; }
     return (ATOM)o->atom;
 }

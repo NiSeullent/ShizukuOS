@@ -19,8 +19,11 @@
  *   0x87 SockShutdown(h, how)   0x88 SockName(h, which 0=local 1=peer, sockaddr*, PULONG len)
  *   0x89 SockSetOpt(h, level, opt, val*, [len])   0x8a SockGetOpt(h, level, opt, val*, [PULONG len])
  *   0x8b SockIoctl(h, cmd, in*, inlen, [out*, outlen, PULONG returned])   0x8c SockPoll(shz_pollent*, count, timeout_ms, PULONG ready)
- *   0x8d NetResolve(name*, namelen, results*, max, [PULONG count, server_be, server_port])
+ *   0x8d NetResolve(name*, namelen, results*, max, [PULONG count, server_be, server_port])   (namelen flags: see net.h)
  *   0x8e NetQuery(class, buf, len, PULONG returned)          0x8f NetPing(dst_be, id<<16|seq, payload_len, timeout_ms, [PULONG rtt_ms])
+ *
+ * Address families: AF_INET sockets take and return sockaddr_in, AF_INET6 sockets sockaddr_in6. An AF_INET6 socket with
+ * IPV6_V6ONLY cleared (the Windows default is set) also carries IPv4 traffic, as ::ffff:a.b.c.d.
  */
 #include "net.h"
 #include "ipc.h"
@@ -34,6 +37,8 @@ static void sock_acceptex_poll(void);
 
 #define SOL_SOCKET 0xffff
 #define IPPROTO_TCP_L 6
+#define IPPROTO_IPV6_L 41
+#define IPV6_V6ONLY_L 27
 enum { SO_ACCEPTCONN = 0x0002, SO_REUSEADDR = 0x0004, SO_KEEPALIVE = 0x0008, SO_BROADCAST = 0x0020, SO_LINGER = 0x0080,
        SO_SNDBUF = 0x1001, SO_RCVBUF = 0x1002, SO_SNDTIMEO = 0x1005, SO_RCVTIMEO = 0x1006, SO_ERROR = 0x1007, SO_TYPE = 0x1008,
        SO_DONTLINGER = 0xff7f, SO_EXCLUSIVEADDRUSE = 0xfffb };
@@ -53,6 +58,8 @@ sock_t *sock_new(int type, int kernel_owned)
     if (!s)
         return 0;
     s->type = type;
+    s->family = SHZ_AF_INET;
+    s->v6only = 1;
     s->refs = 1;
     s->kernel_owned = kernel_owned ? 1 : 0;
     s->rcvbuf = 65536;
@@ -91,13 +98,37 @@ static int32_t wsa_of(int32_t st)
     return ((uint32_t)st & 0xffff0000u) == 0xE0A00000u ? (int32_t)((uint32_t)st & 0xffffu) : (int32_t)WSAEINVAL;
 }
 
-int sock_port_in_use(int type, ip4_t lip, uint16_t lport, const sock_t *except, int reuse)
+int sock_local_score(const sock_t *s, const ip6_t *dst)
+{
+    const int v4 = ip6_is_v4(dst);
+    int score = 0;
+    if (v4 ? s->family == SHZ_AF_INET6 && s->v6only : s->family != SHZ_AF_INET6)
+        return -1;
+    if (!ip6_is_any(&s->lip) && !(v4 && ip6_is_v4(&s->lip) && !ip6_to4(&s->lip))) {
+        if (!ip6_eq(&s->lip, dst))
+            return -1;
+        score += 2;
+    }
+    return score + (s->family == (v4 ? SHZ_AF_INET : SHZ_AF_INET6));
+}
+
+/* Does `s` bound to `lip` receive IPv4 (v4) or native IPv6 (!v4) traffic? */
+static int covers(const sock_t *s, const ip6_t *lip, int v4)
+{
+    if (v4)
+        return s->family == SHZ_AF_INET || (!s->v6only && (ip6_is_any(lip) || ip6_is_v4(lip)));
+    return s->family == SHZ_AF_INET6 && !ip6_is_v4(lip);
+}
+
+int sock_port_in_use(const sock_t *s, const ip6_t *lip, uint16_t lport, int reuse)
 {
     const sock_t *o;
     for (o = g_socks; o; o = o->next) {
-        if (o == except || o->type != type || o->dead || !o->bound || o->lport != lport)
+        if (o == s || o->type != s->type || o->dead || !o->bound || o->lport != lport)
             continue;
-        if (o->lip && lip && o->lip != lip)
+        if (!(covers(s, lip, 1) && covers(o, &o->lip, 1)) && !(covers(s, lip, 0) && covers(o, &o->lip, 0)))
+            continue;                                       /* e.g. 0.0.0.0:p and a v6-only [::]:p coexist */
+        if (!ip6_is_null(&o->lip) && !ip6_is_null(lip) && !ip6_eq(&o->lip, lip))
             continue;                                       /* different specific addresses do not overlap */
         if (reuse && o->reuse && !o->listening && !o->exclusive)
             continue;
@@ -112,7 +143,11 @@ uint16_t sock_alloc_port(int type)
     for (i = 0; i < 4000; ++i) {
         const uint16_t p = (uint16_t)(49152 + net_rand32() % 16384);
         const tcb_t *t;
-        if (sock_port_in_use(type, 0, p, 0, 0))
+        const sock_t *o;
+        for (o = g_socks; o; o = o->next)
+            if (o->type == type && !o->dead && o->bound && o->lport == p)
+                break;
+        if (o)
             continue;
         if (type == SK_STREAM) {
             for (t = g_tcbs; t; t = t->next)
@@ -280,7 +315,7 @@ static int32_t wait_step(sock_t *s, uint64_t deadline)
     return 0;
 }
 
-int32_t ksock_recvfrom(sock_t *s, uint8_t *buf, uint32_t cap, uint32_t *got, ip4_t *from, uint16_t *fport, uint32_t timeout_ms)
+int32_t ksock_recvfrom(sock_t *s, uint8_t *buf, uint32_t cap, uint32_t *got, ip6_t *from, uint16_t *fport, uint32_t timeout_ms)
 {
     const uint64_t deadline = timeout_ms ? net_now() + timeout_ms : 0;
     for (;;) {
@@ -308,39 +343,67 @@ int32_t ksock_recvfrom(sock_t *s, uint8_t *buf, uint32_t cap, uint32_t *got, ip4
 }
 
 /* ---------------------------------------------------------------- address helpers */
-static int32_t read_sa(process_t *p, uint64_t uva, uint64_t len, ip4_t *ip, uint16_t *port)
+/* A sockaddr_in or sockaddr_in6 from user space, in the internal address form. IPv4 0.0.0.0 becomes "any" (all zero). The
+ * only zone is the Ethernet interface: a link-local address may carry scope id 0 or SHZ_IFINDEX_ETH. */
+static int32_t read_sa(process_t *p, uint64_t uva, uint64_t len, uint16_t *family, ip6_t *ip, uint16_t *port)
 {
-    struct shz_sockaddr_in sa;
-    if (!uva || len < sizeof sa)
+    struct shz_sockaddr_in6 sa;
+    if (!uva || len < sizeof(struct shz_sockaddr_in))
+        return NET_ERR(WSAEFAULT);
+    if (copy_from_user(p, &sa, uva, sizeof(struct shz_sockaddr_in)))
+        return STATUS_ACCESS_VIOLATION;
+    *family = sa.family;
+    *port = bs16(sa.port_be);
+    if (sa.family == SHZ_AF_INET) {
+        const struct shz_sockaddr_in *v4 = (const struct shz_sockaddr_in *)&sa;
+        *ip = ip6_from4(bs32(v4->addr_be));
+        return 0;
+    }
+    if (sa.family != SHZ_AF_INET6)
+        return NET_ERR(WSAEAFNOSUPPORT);
+    if (len < sizeof sa)
         return NET_ERR(WSAEFAULT);
     if (copy_from_user(p, &sa, uva, sizeof sa))
         return STATUS_ACCESS_VIOLATION;
-    if (sa.family != SHZ_AF_INET)
-        return NET_ERR(WSAEAFNOSUPPORT);
-    *ip = bs32(sa.addr_be);
-    *port = bs16(sa.port_be);
+    memcpy(ip->b, sa.addr, 16);
+    if (ip6_is_linklocal(ip) && sa.scope_id && sa.scope_id != SHZ_IFINDEX_ETH)
+        return NET_ERR(WSAEADDRNOTAVAIL);
     return 0;
 }
 
-static int32_t write_sa(process_t *p, uint64_t uva, uint64_t plen, ip4_t ip, uint16_t port)
+static int32_t write_sa(process_t *p, uint64_t uva, uint64_t plen, int family, const ip6_t *ip, uint16_t port)
 {
-    struct shz_sockaddr_in sa;
-    uint32_t have = 0, n = sizeof sa;
+    union { struct shz_sockaddr_in v4; struct shz_sockaddr_in6 v6; } sa;
+    const uint32_t size = family == SHZ_AF_INET6 ? sizeof sa.v6 : sizeof sa.v4;
+    uint32_t have = 0, n = size;
     if (!uva || !plen)
         return 0;
     if (copy_from_user(p, &have, plen, 4))
         return STATUS_ACCESS_VIOLATION;
     memset(&sa, 0, sizeof sa);
-    sa.family = SHZ_AF_INET;
-    sa.port_be = bs16(port);
-    sa.addr_be = bs32(ip);
+    if (family == SHZ_AF_INET6) {
+        sa.v6.family = SHZ_AF_INET6;
+        sa.v6.port_be = bs16(port);
+        memcpy(sa.v6.addr, ip->b, 16);
+        sa.v6.scope_id = ip6_is_linklocal(ip) ? SHZ_IFINDEX_ETH : 0;
+    } else {
+        sa.v4.family = SHZ_AF_INET;
+        sa.v4.port_be = bs16(port);
+        sa.v4.addr_be = bs32(ip6_to4(ip));
+    }
     if (have < n) n = have;
     if (n && copy_to_user(p, uva, &sa, n))
         return STATUS_ACCESS_VIOLATION;
-    have = sizeof sa;
+    have = size;
     if (copy_to_user(p, plen, &have, 4))
         return STATUS_ACCESS_VIOLATION;
     return 0;
+}
+
+/* A sockaddr given to a socket of the other family: Winsock reports the short sockaddr_in as a fault. */
+static int32_t sa_family_check(const sock_t *s, uint16_t family)
+{
+    return s->family == family ? 0 : NET_ERR(s->family == SHZ_AF_INET6 ? WSAEFAULT : WSAEAFNOSUPPORT);
 }
 
 static int32_t put_u32(process_t *p, uint64_t uva, uint32_t v)
@@ -374,12 +437,14 @@ static int32_t op_socket(process_t *p, uint64_t family, uint64_t type, uint64_t 
     uint32_t h = 0;
     uint64_t hv;
     int32_t st;
-    if (family != SHZ_AF_INET) return NET_ERR(WSAEAFNOSUPPORT);
+    if (family != SHZ_AF_INET && family != SHZ_AF_INET6) return NET_ERR(WSAEAFNOSUPPORT);
     if (type == SK_STREAM) { if (proto && proto != 6) return NET_ERR(WSAEPROTONOSUPPORT); }
     else if (type == SK_DGRAM) { if (proto && proto != 17) return NET_ERR(WSAEPROTONOSUPPORT); }
     else return NET_ERR(WSAESOCKTNOSUPPORT);
     net_lock();
     s = sock_new((int)type, 0);
+    if (s)
+        s->family = (uint8_t)family;
     net_unlock();
     if (!s)
         return NET_ERR(WSAENOBUFS);
@@ -400,19 +465,21 @@ static int32_t op_socket(process_t *p, uint64_t family, uint64_t type, uint64_t 
 
 static int32_t op_bind(process_t *p, uint64_t h, uint64_t sa_uva, uint64_t sa_len)
 {
-    ip4_t ip;
-    uint16_t port;
+    ip6_t ip;
+    uint16_t port, family;
     sock_t *s;
-    int32_t st = read_sa(p, sa_uva, sa_len, &ip, &port);
+    int32_t st = read_sa(p, sa_uva, sa_len, &family, &ip, &port);
     if (st)
         return st;
     net_lock();
     s = get_sock(p, h);
     if (!s) { net_unlock(); return STATUS_INVALID_HANDLE; }
-    if (s->bound || s->tcb || s->listening) st = NET_ERR(WSAEINVAL);
-    else if (ip && !ip_is_local(ip)) st = NET_ERR(WSAEADDRNOTAVAIL);
+    if ((st = sa_family_check(s, family))) {}
+    else if (s->bound || s->tcb || s->listening) st = NET_ERR(WSAEINVAL);
+    else if (s->family == SHZ_AF_INET6 && s->v6only && ip6_is_v4(&ip)) st = NET_ERR(WSAEINVAL);
+    else if (!ip6_is_null(&ip) && !net_is_local(&ip)) st = NET_ERR(WSAEADDRNOTAVAIL);
     else if (!port && !(port = sock_alloc_port(s->type))) st = NET_ERR(WSAEADDRINUSE);
-    else if (sock_port_in_use(s->type, ip, port, s, s->reuse)) st = NET_ERR(WSAEADDRINUSE);
+    else if (sock_port_in_use(s, &ip, port, s->reuse)) st = NET_ERR(WSAEADDRINUSE);
     else { s->lip = ip; s->lport = port; s->bound = 1; }
     sock_release(s);
     net_unlock();
@@ -466,6 +533,8 @@ static int32_t op_accept(process_t *p, uint64_t h, uint64_t uh_new, uint64_t sa_
         return NET_ERR(WSAENOBUFS);
     }
     ns->tcb = t;
+    ns->family = s->family;
+    ns->v6only = s->v6only;
     t->sock = ns;
     ns->lip = t->lip; ns->lport = t->lport; ns->rip = t->rip; ns->rport = t->rport;
     ns->bound = 1; ns->connected = 1;
@@ -477,8 +546,9 @@ static int32_t op_accept(process_t *p, uint64_t h, uint64_t uh_new, uint64_t sa_
     t->rcvq.limit = ns->rcvbuf;
     sock_release(s);
     {   /* fill in the outputs while the lock is held only for the socket bookkeeping */
-        const ip4_t rip = ns->rip;
+        const ip6_t rip = ns->rip;
         const uint16_t rport = ns->rport;
+        const int family = ns->family;
         net_unlock();
         st = new_handle(p, ns, &nh);
         if (st) {
@@ -488,7 +558,7 @@ static int32_t op_accept(process_t *p, uint64_t h, uint64_t uh_new, uint64_t sa_
             return st == STATUS_NO_MEMORY ? NET_ERR(WSAEMFILE) : st;
         }
         hv = nh;
-        if (copy_to_user(p, uh_new, &hv, 8) || write_sa(p, sa_uva, len_uva, rip, rport)) {
+        if (copy_to_user(p, uh_new, &hv, 8) || write_sa(p, sa_uva, len_uva, family, &rip, rport)) {
             handle_close(p, nh);
             return STATUS_ACCESS_VIOLATION;
         }
@@ -498,22 +568,28 @@ static int32_t op_accept(process_t *p, uint64_t h, uint64_t uh_new, uint64_t sa_
 
 static int32_t op_connect(process_t *p, uint64_t h, uint64_t sa_uva, uint64_t sa_len)
 {
-    ip4_t ip;
-    uint16_t port;
+    ip6_t ip;
+    uint16_t port = 0, family = 0;
     sock_t *s;
     tcb_t *t;
     int32_t st = 0;
     uint16_t af = 0;
-    if (sa_uva && sa_len >= 2 && copy_from_user(p, &af, sa_uva, 2) == 0 && af == 0)
-        ip = 0, port = 0;                                   /* AF_UNSPEC: dissolve a UDP association */
-    else if ((st = read_sa(p, sa_uva, sa_len, &ip, &port)))
+    const int unspec = sa_uva && sa_len >= 2 && copy_from_user(p, &af, sa_uva, 2) == 0 && af == 0;
+    memset(&ip, 0, sizeof ip);                              /* AF_UNSPEC: dissolve a UDP association */
+    if (!unspec && (st = read_sa(p, sa_uva, sa_len, &family, &ip, &port)))
         return st;
     net_lock();
     s = get_sock(p, h);
     if (!s) { net_unlock(); return STATUS_INVALID_HANDLE; }
+    if (!unspec) {
+        st = sa_family_check(s, family);
+        if (!st && s->family == SHZ_AF_INET6 && s->v6only && ip6_is_v4(&ip))
+            st = NET_ERR(WSAENETUNREACH);
+        if (st) { sock_release(s); net_unlock(); return st; }
+    }
     if (s->type == SK_DGRAM) {
-        if (af == 0 && sa_uva) { s->connected = 0; s->rip = 0; s->rport = 0; }
-        else if (!ip || !port) st = NET_ERR(WSAEADDRNOTAVAIL);
+        if (unspec) { s->connected = 0; memset(&s->rip, 0, sizeof s->rip); s->rport = 0; }
+        else if (ip6_is_null(&ip) || !port) st = NET_ERR(WSAEADDRNOTAVAIL);
         else {
             if (!s->bound && !(s->lport = sock_alloc_port(SK_DGRAM))) st = NET_ERR(WSAEADDRINUSE);
             else {
@@ -527,7 +603,11 @@ static int32_t op_connect(process_t *p, uint64_t h, uint64_t sa_uva, uint64_t sa
     }
     if (s->listening) { sock_release(s); net_unlock(); return NET_ERR(WSAEINVAL); }
     if (s->extension || s->extension_no_reuse) { sock_release(s); net_unlock(); return NET_ERR(WSAEINVAL); }
-    if (!ip || !port || (ip_is_broadcast(ip) && ip != 0)) { sock_release(s); net_unlock(); return NET_ERR(WSAEADDRNOTAVAIL); }
+    if (ip6_is_null(&ip) || !port || ip6_is_multicast(&ip) || (ip6_is_v4(&ip) && ip_is_broadcast(ip6_to4(&ip)))) {
+        sock_release(s);
+        net_unlock();
+        return NET_ERR(WSAEADDRNOTAVAIL);
+    }
     t = s->tcb;
     if (t) {
         if (t->state == TCPS_SYN_SENT || (t->state == TCPS_SYN_RCVD && !t->passive)) {
@@ -536,7 +616,7 @@ static int32_t op_connect(process_t *p, uint64_t h, uint64_t sa_uva, uint64_t sa
             const int32_t e = t->err;                       /* report the failed attempt once, then allow a retry */
             tcp_sock_closed(s);
             s->connecting = 0;
-            s->rip = 0; s->rport = 0;
+            memset(&s->rip, 0, sizeof s->rip); s->rport = 0;
             sock_release(s);
             net_unlock();
             return e;
@@ -546,7 +626,7 @@ static int32_t op_connect(process_t *p, uint64_t h, uint64_t sa_uva, uint64_t sa
             return NET_ERR(WSAEISCONN);
         }
     } else {
-        t = tcp_connect(s, ip, port, &st);
+        t = tcp_connect(s, &ip, port, &st);
         if (!t) { sock_release(s); net_unlock(); return st; }
         s->connecting = 1;
         s->want_write = 1;
@@ -572,14 +652,16 @@ static int32_t op_connect(process_t *p, uint64_t h, uint64_t sa_uva, uint64_t sa
 
 static int32_t send_udp(process_t *p, sock_t *s, uint64_t buf, uint32_t len, uint64_t to, uint64_t tolen, uint32_t *sent)
 {
-    ip4_t dip = s->rip;
+    ip6_t dip = s->rip;
     uint16_t dport = s->rport;
     uint8_t small[1536], *tmp = small;
     int32_t st;
-    if (len > 65507)
+    if (len > 65527)                                        /* IPv6 limit; udp_emit applies the smaller IPv4 one */
         return NET_ERR(WSAEMSGSIZE);
     if (to) {
-        st = read_sa(p, to, tolen, &dip, &dport);
+        uint16_t family = 0;
+        st = read_sa(p, to, tolen, &family, &dip, &dport);
+        if (!st) st = sa_family_check(s, family);
         if (st) return st;
     } else if (!s->connected) {
         return NET_ERR(WSAEDESTADDRREQ);
@@ -597,7 +679,7 @@ static int32_t send_udp(process_t *p, sock_t *s, uint64_t buf, uint32_t len, uin
         if (tmp != small) kfree(tmp);
         return STATUS_ACCESS_VIOLATION;
     }
-    st = udp_send(s, dip, dport, tmp, len, 0);
+    st = udp_send(s, &dip, dport, tmp, len);
     if (tmp != small) kfree(tmp);
     if (!st) *sent = len;
     return st;
@@ -664,8 +746,10 @@ static int32_t op_recv(process_t *p, struct regs *r, uint64_t h, uint64_t buf, u
     int32_t st = 0;
     uint64_t deadline;
     const int peek = (flags & MSG_PEEK) != 0;
-    ip4_t src_ip = 0;
+    ip6_t src_ip;
     uint16_t src_port = 0;
+    int family;
+    memset(&src_ip, 0, sizeof src_ip);
     if (len > 0xffffffffull)
         len = 0xffffffffull;
     net_lock();
@@ -673,6 +757,7 @@ static int32_t op_recv(process_t *p, struct regs *r, uint64_t h, uint64_t buf, u
     if (!s) { net_unlock(); return STATUS_INVALID_HANDLE; }
     if (s->extension) { sock_release(s); net_unlock(); return NET_ERR(WSAEINPROGRESS); }
     deadline = s->rcvtimeo ? net_now() + s->rcvtimeo : 0;
+    family = s->family;
     if (s->type == SK_DGRAM) {
         if (!s->bound) { sock_release(s); net_unlock(); return NET_ERR(WSAEINVAL); }
         for (;;) {
@@ -740,7 +825,7 @@ static int32_t op_recv(process_t *p, struct regs *r, uint64_t h, uint64_t buf, u
         return st;
     {
         int32_t st2 = put_u32(p, pgot, got);
-        if (!st2 && from) st2 = write_sa(p, from, fromlen, src_ip, src_port);
+        if (!st2 && from) st2 = write_sa(p, from, fromlen, family, &src_ip, src_port);
         return st2 ? st2 : st;                              /* WSAEMSGSIZE still reports the truncated byte count */
     }
 }
@@ -775,9 +860,11 @@ static int32_t op_shutdown(process_t *p, uint64_t h, uint64_t how)
 static int32_t op_name(process_t *p, uint64_t h, uint64_t which, uint64_t sa_uva, uint64_t len_uva)
 {
     sock_t *s;
-    ip4_t ip = 0;
+    ip6_t ip;
     uint16_t port = 0;
     int32_t st = 0;
+    int family;
+    memset(&ip, 0, sizeof ip);
     net_lock();
     s = get_sock(p, h);
     if (!s) { net_unlock(); return STATUS_INVALID_HANDLE; }
@@ -795,9 +882,15 @@ static int32_t op_name(process_t *p, uint64_t h, uint64_t which, uint64_t sa_uva
     } else {
         st = NET_ERR(WSAENOTCONN);
     }
+    if (!st && which == 0 && s->type == SK_DGRAM && s->connected && ip6_is_null(&ip)) {
+        ip6_t src;                                          /* Windows reports the source a connected UDP socket uses */
+        if (!net_route_src(&s->rip, &src, 0))
+            ip = src;
+    }
+    family = s->family;
     sock_release(s);
     net_unlock();
-    return st ? st : write_sa(p, sa_uva, len_uva, ip, port);
+    return st ? st : write_sa(p, sa_uva, len_uva, family, &ip, port);
 }
 
 static int32_t op_setopt(process_t *p, struct regs *r, uint64_t h, uint64_t level, uint64_t opt, uint64_t val)
@@ -866,6 +959,9 @@ static int32_t op_setopt(process_t *p, struct regs *r, uint64_t h, uint64_t leve
         case TCP_KEEPCNT: s->ka_cnt = v; break;
         default: st = NET_ERR(WSAENOPROTOOPT); break;
         }
+    } else if (level == IPPROTO_IPV6_L && opt == IPV6_V6ONLY_L && s->family == SHZ_AF_INET6) {
+        if (s->bound || s->tcb || s->listening) st = NET_ERR(WSAEINVAL);    /* only before bind/connect, as on Windows */
+        else s->v6only = v != 0;
     } else {
         st = NET_ERR(WSAENOPROTOOPT);
     }
@@ -912,6 +1008,8 @@ static int32_t op_getopt(process_t *p, struct regs *r, uint64_t h, uint64_t leve
         case TCP_KEEPCNT: v[0] = s->ka_cnt ? s->ka_cnt : 10; break;
         default: st = NET_ERR(WSAENOPROTOOPT); break;
         }
+    } else if (level == IPPROTO_IPV6_L && opt == IPV6_V6ONLY_L && s->family == SHZ_AF_INET6) {
+        v[0] = s->v6only;
     } else {
         st = NET_ERR(WSAENOPROTOOPT);
     }
@@ -1089,12 +1187,19 @@ static int32_t op_poll(process_t *p, uint64_t uents, uint64_t count, uint64_t ti
 
 static int32_t op_resolve(process_t *p, struct regs *r, uint64_t name_uva, uint64_t namelen, uint64_t res_uva, uint64_t maxres)
 {
-    const uint64_t pcount = (uint64_t)stack_arg(p, r, 5), server_be = (uint64_t)stack_arg(p, r, 6), server_port = (uint64_t)stack_arg(p, r, 7);
+    const uint64_t pcount = (uint64_t)stack_arg(p, r, 5), server_arg = (uint64_t)stack_arg(p, r, 6), server_port = (uint64_t)stack_arg(p, r, 7);
+    const int ex = (namelen & SHZ_RESOLVE_EX) != 0;
+    const unsigned want = !ex ? DNS_WANT_A
+        : ((namelen & SHZ_RESOLVE_A) ? DNS_WANT_A : 0) | ((namelen & SHZ_RESOLVE_AAAA) ? DNS_WANT_AAAA : 0);
     char name[260];
-    ip4_t addrs[8];
-    uint32_t be[8], i;
-    unsigned count = 0;
+    ip6_t addrs[2 * DNS_MAX_ADDR], server;
+    int have_server = 0;
+    uint32_t i;
+    unsigned count = 0, max;
     int32_t st;
+    namelen &= ~(uint64_t)(SHZ_RESOLVE_EX | SHZ_RESOLVE_A | SHZ_RESOLVE_AAAA);
+    if (!want)
+        return NET_ERR(WSAEINVAL);
     if (namelen == 0 || namelen > 253 || maxres == 0)
         return NET_ERR(WSAHOST_NOT_FOUND);
     if (copy_from_user(p, name, name_uva, namelen))
@@ -1103,20 +1208,43 @@ static int32_t op_resolve(process_t *p, struct regs *r, uint64_t name_uva, uint6
     for (i = 0; i < namelen; ++i)
         if ((uint8_t)name[i] < 0x21 || (uint8_t)name[i] > 0x7e)
             return NET_ERR(WSAHOST_NOT_FOUND);              /* only ASCII host names (IDNA is the caller's business) */
-    st = dns_resolve(name, addrs, maxres > 8 ? 8 : (unsigned)maxres, &count, bs32((uint32_t)server_be), (uint16_t)server_port);
+    if (server_arg && ex) {
+        if (copy_from_user(p, server.b, server_arg, 16))
+            return STATUS_ACCESS_VIOLATION;
+        have_server = !ip6_is_null(&server);
+    } else if (server_arg) {
+        server = ip6_from4(bs32((uint32_t)server_arg));
+        have_server = !ip6_is_null(&server);
+    }
+    max = ex ? 2 * DNS_MAX_ADDR : DNS_MAX_ADDR;
+    if (maxres < max)
+        max = (unsigned)maxres;
+    st = dns_resolve(name, want, addrs, max, &count, have_server ? &server : 0, (uint16_t)server_port);
     if (st)
         return st;
-    for (i = 0; i < count; ++i)
-        be[i] = bs32(addrs[i]);
-    if (copy_to_user(p, res_uva, be, count * 4ull) || put_u32(p, pcount, count))
-        return STATUS_ACCESS_VIOLATION;
-    return 0;
+    for (i = 0; i < count; ++i) {
+        if (ex) {
+            struct shz_addr a;
+            memset(&a, 0, sizeof a);
+            a.family = ip6_is_v4(&addrs[i]) ? SHZ_AF_INET : SHZ_AF_INET6;
+            a.scope_id = ip6_is_linklocal(&addrs[i]) ? SHZ_IFINDEX_ETH : 0;
+            memcpy(a.addr, addrs[i].b, 16);
+            if (copy_to_user(p, res_uva + i * sizeof a, &a, sizeof a))
+                return STATUS_ACCESS_VIOLATION;
+        } else {
+            const uint32_t be = bs32(ip6_to4(&addrs[i]));
+            if (copy_to_user(p, res_uva + i * 4ull, &be, 4))
+                return STATUS_ACCESS_VIOLATION;
+        }
+    }
+    return put_u32(p, pcount, count);
 }
 
 static int32_t op_query(process_t *p, uint64_t cls, uint64_t buf, uint64_t len, uint64_t pret)
 {
     int32_t st = 0;
     uint32_t ret = 0;
+    if (p->box && cls > 1) return STATUS_ACCESS_DENIED;       /* a box sees its adapter, not the host's connections */
     net_lock();
     switch (cls) {
     case 0: {
@@ -1163,7 +1291,7 @@ static int32_t op_query(process_t *p, uint64_t cls, uint64_t buf, uint64_t len, 
         if (len < 4 || copy_from_user(p, &op, buf, 4)) { st = NET_ERR(WSAEFAULT); break; }
         if (op == 1) dhcp_renew_now();
         else if (op == 2) dns_flush_cache();
-        else if (op == 3) net_arp_flush();
+        else if (op == 3) { net_arp_flush(); nd6_flush_neighbors(); ip6_flush_pmtu(); }
         else st = NET_ERR(WSAEINVAL);
         break;
     }
@@ -1191,6 +1319,30 @@ static int32_t op_query(process_t *p, uint64_t cls, uint64_t buf, uint64_t len, 
         ret = sizeof m;
         break;
     }
+    case 6: {                                               /* IPv6 configuration and counters */
+        struct shz_net6_info *in;
+        if (len < sizeof *in) { st = STATUS_BUFFER_TOO_SMALL; break; }
+        in = kzalloc(sizeof *in);
+        if (!in) { st = STATUS_NO_MEMORY; break; }
+        nd6_get_info(in);
+        st = copy_to_user(p, buf, in, sizeof *in) ? STATUS_ACCESS_VIOLATION : 0;
+        ret = sizeof *in;
+        kfree(in);
+        break;
+    }
+    case 7: {                                               /* source address selection for a destination */
+        ip6_t dst, src;
+        if (len < 32) { st = STATUS_BUFFER_TOO_SMALL; break; }
+        if (copy_from_user(p, dst.b, buf, 16)) { st = STATUS_ACCESS_VIOLATION; break; }
+        st = net_route_src(&dst, &src, 0);
+        if (st)
+            break;
+        if (ip6_is_v4(&dst))
+            src = ip6_mapped(ip6_to4(&src));
+        st = copy_to_user(p, buf + 16, src.b, 16) ? STATUS_ACCESS_VIOLATION : 0;
+        ret = 32;
+        break;
+    }
     default:
         st = STATUS_INVALID_INFO_CLASS;
         break;
@@ -1206,8 +1358,22 @@ static int32_t op_ping(process_t *p, struct regs *r, uint64_t dst_be, uint64_t i
     const uint64_t prtt = (uint64_t)stack_arg(p, r, 5);
     uint32_t rtt = 0;
     int32_t st;
+    ip6_t dst;
+    if (payload & SHZ_PING_EX) {
+        struct shz_addr a;
+        if (copy_from_user(p, &a, dst_be, sizeof a))
+            return STATUS_ACCESS_VIOLATION;
+        memcpy(dst.b, a.addr, 16);
+        if (ip6_is_linklocal(&dst) && a.scope_id && a.scope_id != SHZ_IFINDEX_ETH)
+            return NET_ERR(WSAEADDRNOTAVAIL);
+        payload &= ~(uint64_t)SHZ_PING_EX;
+    } else {
+        dst = ip6_mapped(bs32((uint32_t)dst_be));
+    }
+    if (ip6_is_null(&dst) || ip6_is_multicast(&dst))
+        return NET_ERR(WSAEADDRNOTAVAIL);
     net_lock();
-    st = net_ping(bs32((uint32_t)dst_be), (uint16_t)(idseq >> 16), (uint16_t)idseq, (uint32_t)payload,
+    st = net_ping(&dst, (uint16_t)(idseq >> 16), (uint16_t)idseq, (uint32_t)payload,
                   timeout_ms ? (uint32_t)timeout_ms : 1000, &rtt);
     net_unlock();
     if (st)

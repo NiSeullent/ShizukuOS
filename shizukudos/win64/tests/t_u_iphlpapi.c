@@ -19,6 +19,13 @@ struct shz_net_info {
     unsigned lease_secs, lease_remaining_secs, dhcp_state;
 };
 
+static int is_loop6(const struct sockaddr_in6 *a)
+{
+    unsigned i;
+    for (i = 0; i < 15; ++i) if (a->sin6_addr.s6_addr[i]) return 0;
+    return a->sin6_addr.s6_addr[15] == 1;
+}
+
 static unsigned bs32(unsigned v) { return (v >> 24) | ((v >> 8) & 0xff00) | ((v << 8) & 0xff0000) | (v << 24); }
 
 static volatile LONG g_cb_calls, g_cb_initial;
@@ -68,10 +75,17 @@ int main(void)
         if (lo) {
             const IP_ADAPTER_UNICAST_ADDRESS *u = lo->FirstUnicastAddress;
             U_CHECK("loopback: Length = sizeof(IP_ADAPTER_ADDRESSES), IfIndex 1, OperStatus up, MTU 0xffffffff, no MAC", lo->Length == sizeof *lo && lo->IfIndex == 1 && lo->OperStatus == IfOperStatusUp && lo->Mtu == 0xffffffffu && lo->PhysicalAddressLength == 0);
-            U_CHECK("loopback: exactly one unicast address, 127.0.0.1/8 with a 16-byte sockaddr_in", u && !u->Next && u->Address.iSockaddrLength == sizeof(struct sockaddr_in) && u->Address.lpSockaddr->sa_family == AF_INET && ((struct sockaddr_in *)u->Address.lpSockaddr)->sin_addr.s_addr == bs32(0x7f000001u) && u->OnLinkPrefixLength == 8);
+            const IP_ADAPTER_UNICAST_ADDRESS *u6 = u ? u->Next : 0;
+            U_CHECK("loopback: two unicast addresses, 127.0.0.1/8 (16-byte sockaddr_in) then ::1/128 (sockaddr_in6)", u && u6 && !u6->Next && u6->Address.iSockaddrLength == sizeof(struct sockaddr_in6) && u6->Address.lpSockaddr->sa_family == AF_INET6 && is_loop6((const struct sockaddr_in6 *)u6->Address.lpSockaddr) && u6->OnLinkPrefixLength == 128 && u->Address.iSockaddrLength == sizeof(struct sockaddr_in) && u->Address.lpSockaddr->sa_family == AF_INET && ((struct sockaddr_in *)u->Address.lpSockaddr)->sin_addr.s_addr == bs32(0x7f000001u) && u->OnLinkPrefixLength == 8);
             U_CHECK("loopback: LUID type 24 / index 0, NetLuidIndex-based name, GUID text as AdapterName", lo->Luid.Info.IfType == IF_TYPE_SOFTWARE_LOOPBACK && lo->Luid.Info.NetLuidIndex == 0 && lo->AdapterName && lo->AdapterName[0] == '{' && strlen(lo->AdapterName) == 38);
             U_CHECK("loopback: Description and FriendlyName are set, DnsSuffix is an empty string", lo->Description && lo->Description[0] && lo->FriendlyName && lo->FriendlyName[0] && lo->DnsSuffix && !lo->DnsSuffix[0]);
-            U_CHECK("loopback: three prefixes (subnet /8, host /32, broadcast /32) as Windows lists them", lo->FirstPrefix && lo->FirstPrefix->PrefixLength == 8 && lo->FirstPrefix->Next && lo->FirstPrefix->Next->PrefixLength == 32 && lo->FirstPrefix->Next->Next && lo->FirstPrefix->Next->Next->PrefixLength == 32 && !lo->FirstPrefix->Next->Next->Next);
+            {
+                const IP_ADAPTER_PREFIX *p = lo->FirstPrefix;
+                static const unsigned len[5] = { 8, 32, 32, 128, 128 };
+                unsigned k;
+                for (k = 0; p && k < 5 && p->PrefixLength == len[k] && p->Address.lpSockaddr->sa_family == (k < 3 ? AF_INET : AF_INET6); ++k) p = p->Next;
+                U_CHECK("loopback: prefixes are IPv4 subnet /8, host /32, broadcast /32, then ::1/128 twice", k == 5 && !p);
+            }
             U_CHECK("loopback: no gateway, no DNS server, Ipv4Enabled, NoMulticast", !lo->FirstGatewayAddress && !lo->FirstDnsServerAddress && lo->Ipv4Enabled && lo->NoMulticast);
         }
         if (nic && eth) {
@@ -83,14 +97,18 @@ int main(void)
                 U_CHECK("ethernet: the gateway (GAA_FLAG_INCLUDE_GATEWAYS) and first DNS server match the kernel", (!in.gw_be || (eth->FirstGatewayAddress && ((struct sockaddr_in *)eth->FirstGatewayAddress->Address.lpSockaddr)->sin_addr.s_addr == in.gw_be)) && (!in.dns0_be || (eth->FirstDnsServerAddress && ((struct sockaddr_in *)eth->FirstDnsServerAddress->Address.lpSockaddr)->sin_addr.s_addr == in.dns0_be)));
                 if (in.flags & 8) U_CHECK("ethernet: Dhcpv4Server is the DHCP server the lease came from", eth->Dhcpv4Server.lpSockaddr && ((struct sockaddr_in *)eth->Dhcpv4Server.lpSockaddr)->sin_addr.s_addr == in.dhcp_server_be);
             } else {
-                U_CHECK("ethernet without an address: no unicast address", !u);
+                U_CHECK("ethernet without an IPv4 address: no IPv4 unicast address", !u || u->Address.lpSockaddr->sa_family == AF_INET6);
             }
         }
     }
     {
         ULONG s6 = sizeof buf;
         rc = GetAdaptersAddresses(AF_INET6, 0, 0, (PIP_ADAPTER_ADDRESSES)buf, &s6);
-        U_CHECK("GetAdaptersAddresses(AF_INET6) lists the adapters but no addresses (IPv4-only stack)", rc == NO_ERROR && !((PIP_ADAPTER_ADDRESSES)buf)->FirstUnicastAddress);
+        {
+            const IP_ADAPTER_ADDRESSES *a6 = (const IP_ADAPTER_ADDRESSES *)buf;
+            const IP_ADAPTER_UNICAST_ADDRESS *u = rc == NO_ERROR ? a6->FirstUnicastAddress : 0;
+            U_CHECK("GetAdaptersAddresses(AF_INET6): the loopback has exactly ::1", u && !u->Next && u->Address.lpSockaddr->sa_family == AF_INET6 && is_loop6((const struct sockaddr_in6 *)u->Address.lpSockaddr));
+        }
     }
 
     /* ---------------- MIB_IF_ROW2 / MIB_IF_TABLE2 ---------------- */
@@ -164,8 +182,9 @@ int main(void)
             if (want == 2) U_CHECK("...the Ethernet row carries the kernel's address and the DHCP origin", t->Table[1].Address.Ipv4.sin_addr.s_addr == in.ip_be && t->Table[1].InterfaceIndex == 2 && t->Table[1].PrefixOrigin == ((in.flags & 8) ? IpPrefixOriginDhcp : IpPrefixOriginManual));
             FreeMibTable(t);
         }
-        U_CHECK("GetUnicastIpAddressTable(AF_INET6) is empty", GetUnicastIpAddressTable(AF_INET6, &t) == NO_ERROR && t && t->NumEntries == 0);
-        FreeMibTable(t);
+        rc = GetUnicastIpAddressTable(AF_INET6, &t);
+        U_CHECKF("GetUnicastIpAddressTable(AF_INET6): ::1/128 on interface 1 first, the adapter's link-local address after it", rc == NO_ERROR && t && t->NumEntries >= (ULONG)(1 + (nic && (in.flags & 2) ? 1 : 0)) && t->Table[0].Address.si_family == AF_INET6 && is_loop6(&t->Table[0].Address.Ipv6) && t->Table[0].OnLinkPrefixLength == 128 && t->Table[0].InterfaceIndex == 1 && (t->NumEntries < 2 || (t->Table[1].InterfaceIndex == 2 && t->Table[1].Address.Ipv6.sin6_addr.s6_addr[0] == 0xfe)), "rc=%u n=%u", (unsigned)rc, t ? (unsigned)t->NumEntries : 0u);
+        if (rc == NO_ERROR) FreeMibTable(t);
         U_CHECK("GetIpInterfaceTable(AF_INET) has every interface with Family AF_INET", GetIpInterfaceTable(AF_INET, &it) == NO_ERROR && it && it->NumEntries == (ULONG)(1 + nic) && it->Table[0].Family == AF_INET && it->Table[0].Connected);
         FreeMibTable(it);
         memset(&ir, 0, sizeof ir);
@@ -194,7 +213,7 @@ int main(void)
             U_CHECK("GetBestInterface(192.0.2.1) without an uplink is ERROR_NETWORK_UNREACHABLE", GetBestInterface(bs32(0xc0000201u), &idx) == ERROR_NETWORK_UNREACHABLE);
         }
         dst.si_family = AF_INET6;
-        U_CHECK("GetBestRoute2(IPv6 destination) is ERROR_NETWORK_UNREACHABLE (no IPv6)", GetBestRoute2(0, 0, 0, &dst, 0, &route, &src) == ERROR_NETWORK_UNREACHABLE);
+        U_CHECK("GetBestRoute2(::) is ERROR_NETWORK_UNREACHABLE", GetBestRoute2(0, 0, 0, &dst, 0, &route, &src) == ERROR_NETWORK_UNREACHABLE);
         U_CHECK("GetBestRoute2(NULL destination) is ERROR_INVALID_PARAMETER", GetBestRoute2(0, 0, 0, 0, 0, &route, &src) == ERROR_INVALID_PARAMETER);
     }
     {
