@@ -957,7 +957,9 @@ unsigned run_pma_self_tests(void)
     test_events();
     test_many();
     sched_get_stats(&stats);
-    PMA_CHECK("final scheduler snapshot reports UP and intact queues", stats.cpu_count == 1 && sched_validate());
+    /* shz.smp=user: the other CPUs stay online for programs, so the snapshot reports all of them. */
+    PMA_CHECK("final scheduler snapshot reports UP and intact queues",
+              (sched_user_mode() ? stats.cpu_count > 1 : stats.cpu_count == 1) && sched_validate());
     kprintf("K64 PMA summary: failures=%u ticks=%llu switches=%llu preemptions=%llu wakeups=%llu timeouts=%llu ready=%u live=%u cpus=%u\n",
             pma_failures, stats.ticks, stats.context_switches, stats.preemptions, stats.wakeups, stats.timeouts,
             stats.ready_threads, stats.live_threads, stats.cpu_count);

@@ -514,7 +514,19 @@
     "ZwShzSetupTarget": 511,
     "NtShutdownSystem": 512,
     "ZwShutdownSystem": 513,
-    "NtShzBluetooth": 514,
-    "ZwShzBluetooth": 515
+    "NtShzPortCreate": 514,
+    "ZwShzPortCreate": 515,
+    "NtShzPortOpen": 516,
+    "ZwShzPortOpen": 517,
+    "NtShzPortSend": 518,
+    "ZwShzPortSend": 519,
+    "NtShzPortCall": 520,
+    "ZwShzPortCall": 521,
+    "NtShzPortReceive": 522,
+    "ZwShzPortReceive": 523,
+    "NtShzPortReply": 524,
+    "ZwShzPortReply": 525,
+    "NtShzBluetooth": 526,
+    "ZwShzBluetooth": 527
   }
 }

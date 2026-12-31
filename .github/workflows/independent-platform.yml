@@ -67,11 +67,6 @@ jobs:
         # Compiler fault models and an actual i486 PE32/import audit; no guest.
         run: python3 ntwin32/win64/tests/test_runner_result.py --out build/ntw64run-ci
 
-      - name: Build and test the original LE VxD bridge
-        run: |
-          python3 ntwrapper/vxd/build.py
-          python3 ntwrapper/vxd/test.py
-
       - name: Test graphics and verify freestanding objects
         run: |
           make -C ntwddm test freestanding freestanding32
@@ -195,6 +190,46 @@ jobs:
           drivers, boot firmware, use OS installation media, or publish packages.
           Native Windows compatibility requires separate guest evidence.
           SUMMARY
+
+  vxd-bridge:
+    name: Original Win98 LE VxD bridge (derived-owner profile failing since e521bf5)
+    # Its own job so that this known failure cannot stop the other host checks from running.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - name: Check out the tested revision without retaining credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          lfs: false
+          submodules: false
+
+      - name: Install host and cross-compilation tools
+        timeout-minutes: 8
+        run: |
+          sudo apt-get update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
+            gcc-multilib clang lld mingw-w64 nasm make binutils python3
+
+      - name: Build and test the original LE VxD bridge
+        run: |
+          python3 ntwrapper/vxd/build.py
+          python3 ntwrapper/vxd/test.py
+
+      # test.py stops at its dependency scan while one profile does not compile. Run every unit test as well, so
+      # that a new failure elsewhere in the bridge shows up by name in this job's log.
+      - name: List every VxD unit test result when the gate fails
+        if: failure()
+        run: |
+          NTWV_HOST_TEST_OUT="$PWD/ntwrapper/vxd/build" python3 -B -m unittest discover -s ntwrapper/vxd/tests -v
 
   public-website:
     name: Public nginx website from an external runner
@@ -353,11 +388,6 @@ jobs:
       - name: Measure driver import coverage against the provider export tables
         run: python3 shizukudos/win64/tools/import_coverage.py build/shizukudos/win64/ntdrv --ntoskrnl build/shizukudos/win64/ntdrv
 
-      - name: Host suite (DOS16 reproducibility, upstream pins)
-        # Fetches the pinned FreeDOS trees and the Open Watcom snapshot (network).
-        timeout-minutes: 20
-        run: python3 shizukudos/tools/shz.py test --suite host
-
       - name: Keep the guest serial logs and results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -367,5 +397,53 @@ jobs:
             build/shizukudos/kernel64s/run/
             build/shizukudos/kernel64s/ntdrv-run/
             build/shizukudos/kernel32s/run/
-            build/shizukudos/results/
+          if-no-files-found: warn
+
+  shizukudos10-host-suite:
+    name: ShizukuDOS 10 host suite (DOS16 needs the pinned Open Watcom archive, not available in CI)
+    # Its own job so that the guest results above are not hidden behind the missing toolchain archive.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Check out the tested revision without retaining credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          lfs: false
+          submodules: false
+
+      - name: Install cross-compilers, QEMU and image tools
+        timeout-minutes: 8
+        run: |
+          sudo apt-get update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
+            gcc gcc-multilib clang libclang-rt-18-dev mingw-w64 nasm make binutils python3 python3-pil \
+            qemu-system-x86 ovmf mtools dosfstools xorriso \
+            python3-pefile lld llvm flex bison
+          # python3-pefile: independent PE reader for test_pe_real.py; lld: lld-link for the MSVC-ABI C++ tests
+          # (tests/t_*.cpp) and test_pe_real's fixtures; llvm: llvm-dlltool (test_pe_real); flex/bison: Wine's host
+          # configure (widl/wrc) for the Wine DLL ports
+
+      - name: Build Kernel32, Kernel64 (Supervisor + standalone) and the Win64 runtime
+        run: |
+          python3 shizukudos/win64/build.py
+          python3 shizukudos/kbuild.py
+
+      - name: Host suite (DOS16 reproducibility, upstream pins)
+        # Fetches the pinned FreeDOS trees and the Open Watcom snapshot (network).
+        timeout-minutes: 20
+        run: python3 shizukudos/tools/shz.py test --suite host
+
+      - name: Keep the host suite results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: shizukudos10-host-suite-results
+          path: build/shizukudos/results/
           if-no-files-found: warn

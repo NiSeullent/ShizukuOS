@@ -22,4 +22,8 @@ void k64_hid_input(int id, const uint8_t *report, uint32_t length);
 void k64_hid_poll(int id);
 /* Releases everything the device holds down. */
 void k64_hid_detach(int id);
+/* For transports: whether the device numbers its reports (output report framing). */
+int k64_hid_numbered(int id);
+/* Mouse buttons held on all devices attached here. */
+uint8_t k64_hid_buttons(void);
 #endif

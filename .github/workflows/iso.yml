@@ -53,6 +53,8 @@ jobs:
         run: |
           python3 -B tools/build_ci_iso.py --boot-test
           grep -qa TERRASPHERE.PAK build/shizukudos/win64/WIN64.IMG || { echo "::error::the browser is not in WIN64.IMG"; exit 1; }
+          # The builder drops the installer with only a warning when it cannot go on the medium; do not ship that silently.
+          python3 -c "import glob,json,sys; why=json.load(open(glob.glob('build/ci-iso/shizukuos-*.json')[0]))['installer_omitted_because']; sys.exit('::error::the installer is not on the ISO: '+why if why else 0)"
       - name: Keep the ISO
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
