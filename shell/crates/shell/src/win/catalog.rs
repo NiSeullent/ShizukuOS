@@ -44,6 +44,7 @@ pub const ALL: &[Program] = &[
     p("mines", "지뢰 찾기", "C:\\SHZ\\SYS64\\GAMES.EXE", "", "games mines 게임", false),
     p("snake", "뱀 게임", "C:\\SHZ\\SYS64\\SNAKE.EXE", "", "snake game 게임", false),
     p("reversi", "리버시", "C:\\SHZ\\SYS64\\REVERSI.EXE", "", "reversi othello 오셀로 게임", false),
+    p("camera", "카메라", "C:\\SHZ\\SYS64\\CAMERA.EXE", "", "camera webcam photo 웹캠 사진", false),
     p("accounts", "사용자 계정", "C:\\SHZ\\SYS64\\LOCK.EXE", "--accounts", "account user 사용자 계정 추가 삭제", false),
     p("password", "암호 바꾸기", "C:\\SHZ\\SYS64\\LOCK.EXE", "--password", "password 암호 비밀번호 계정 account", false),
     p("snip", "캡처 도구", "C:\\SHZ\\SYS64\\SNIP.EXE", "", "snip screenshot capture 스크린샷 화면 캡처", false),

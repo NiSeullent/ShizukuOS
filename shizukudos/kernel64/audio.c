@@ -405,6 +405,14 @@ static int32_t sound_locked(process_t *cur, uint32_t op, uint64_t uin, uint32_t 
     }
 }
 
+/* MIDI ports of USB devices (midi.c, standalone kernel). */
+int32_t __attribute__((weak)) k64_midi_call(process_t *cur, uint32_t op, uint64_t uin, uint32_t in_len, uint64_t uout,
+                                            uint64_t out_len, uint64_t uret)
+{
+    (void)cur; (void)op; (void)uin; (void)in_len; (void)uout; (void)out_len; (void)uret;
+    return STATUS_INVALID_PARAMETER;
+}
+
 int32_t sys_ext_audio(process_t *cur, struct regs *r, uint32_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4)
 {
     int32_t s;
@@ -413,6 +421,9 @@ int32_t sys_ext_audio(process_t *cur, struct regs *r, uint32_t num, uint64_t a1,
     if (a1 > 0xff || a3 > 0xffffffffull) return STATUS_INVALID_PARAMETER;
     out_len = (uint32_t)stack_arg(cur, r, 5);
     uret = (uint64_t)stack_arg(cur, r, 6);
+    if (a1 >= SHZ_SND_OP_MIDI_INFO && cur->box) return STATUS_ACCESS_DENIED;      /* a box gets no MIDI devices */
+    if (a1 >= SHZ_SND_OP_MIDI_INFO)     /* its own lock: reads wait for input */
+        return k64_midi_call(cur, (uint32_t)a1, a2, (uint32_t)a3, a4, out_len, uret);
     mutex_lock(&audio_lock);
     s = sound_locked(cur, (uint32_t)a1, a2, (uint32_t)a3, a4, out_len, uret);
     mutex_unlock(&audio_lock);
