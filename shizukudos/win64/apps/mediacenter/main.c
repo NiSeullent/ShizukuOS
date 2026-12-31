@@ -732,7 +732,11 @@ static void pad_press(uint32_t press)
     }
 }
 
-/* One press while the in-game menu is up. */
+/* One press while the in-game menu is up. A, B and Guide may hand the screen back to the game, which reads the same
+ * controller: they act when let go (pad_poll), so the game does not get the press too. */
+static uint32_t menu_pending;
+static DWORD menu_pending_user;
+
 static void pad_menu(uint32_t press)
 {
     switch (press) {
@@ -740,9 +744,9 @@ static void pad_menu(uint32_t press)
     case MCP_DOWN: mc_overlay_key(VK_DOWN, 1); break;
     case MCP_LEFT: mc_overlay_key(VK_LEFT, 1); break;
     case MCP_RIGHT: mc_overlay_key(VK_RIGHT, 1); break;
-    case MCP_A: mc_overlay_key(VK_RETURN, 1); break;
+    case MCP_A:
     case MCP_B:
-    case MCP_GUIDE: mc_overlay_key(VK_ESCAPE, 1); break;
+    case MCP_GUIDE: menu_pending = press; break;
     case MCP_X: mc_overlay_key('M', 1); break;
     case MCP_LT: mc_overlay_key(VK_OEM_MINUS, 1); break;
     case MCP_RT: mc_overlay_key(VK_OEM_PLUS, 1); break;
@@ -753,6 +757,13 @@ static void pad_menu(uint32_t press)
 static int pad_in_game(void)
 {
     return mc_game_running() && GetForegroundWindow() != wnd;
+}
+
+static void pad_released(void)
+{
+    const uint32_t press = menu_pending;
+    menu_pending = 0;
+    if (mc_overlay_visible()) mc_overlay_key(press == MCP_A ? VK_RETURN : VK_ESCAPE, 1);
 }
 
 static void pad_route(uint32_t press, uint32_t held)
@@ -783,6 +794,7 @@ static void pad_poll(void)
         const int was = pad_nav[user].present;
         uint32_t press, bit;
         if (pad_get(user, &state) != ERROR_SUCCESS) {
+            if (menu_pending_user == user) menu_pending = 0;
             mcp_step(&pad_nav[user], NULL, active, GetTickCount());
             gone |= was;
             continue;
@@ -795,10 +807,14 @@ static void pad_poll(void)
         p.lx = state.Gamepad.sThumbLX;
         p.ly = state.Gamepad.sThumbLY;
         press = mcp_step(&pad_nav[user], &p, active, GetTickCount());
+        if (menu_pending && menu_pending_user == user && !(pad_nav[user].held & menu_pending)) pad_released();
         if (press && !pad_in_game() && !mc_overlay_visible()) set_pad_hints(1);
         /* one at a time: the first may change the screen the next one lands on */
         for (bit = MCP_UP; bit <= MCP_GUIDE; bit <<= 1)
-            if (press & bit) pad_route(bit, pad_nav[user].held);
+            if (press & bit) {
+                menu_pending_user = user;
+                pad_route(bit, pad_nav[user].held);
+            }
         if (!IsWindow(wnd)) return;                   /* "back to the desktop" was one of them */
     }
     if (came) { toast(L"게임 컨트롤러가 연결되었습니다"); set_pad_hints(1); }
