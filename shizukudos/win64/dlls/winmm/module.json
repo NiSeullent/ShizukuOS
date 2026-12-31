@@ -8,6 +8,7 @@
     "mci_media.c",
     "mci_seq.c",
     "midi.c",
+    "midiport.c",
     "playsnd.c",
     "wavefile.c",
     "wavein.c",
@@ -18,6 +19,7 @@
   "description": "Multimedia Audio API",
   "extra_sources": [
     "shizukudos/win64/audio/shza_capclient.c",
-    "shizukudos/win64/midi/smf.c"
+    "shizukudos/win64/midi/smf.c",
+    "shizukudos/win64/midi/inparse.c"
   ]
 }
