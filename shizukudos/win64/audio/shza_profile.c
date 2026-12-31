@@ -1,14 +1,18 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * Sound settings per output device, kept as %APPDATA%\ShizukuSound\<device>.fx (the raw shza_fx_params, whose size field
- * versions it). Unity-included by the service (which loads them) and the client library (which saves them). */
+ * Sound settings per output device, kept as %USERPROFILE%\ShizukuSound\<device>.fx (the raw shza_fx_params, whose size
+ * field versions it); under C:\SHZ when no account is signed in. Unity-included by the client library: the mixer is a
+ * system service and keeps nothing on disk, so clients load the settings of their user and send them to it. */
 #include <windows.h>
 #include "shza_proto.h"
 
 static int shza_profile_path(const uint16_t *device, WCHAR *path, int make_dir)
 {
     static const WCHAR dir[] = L"\\ShizukuSound\\", ext[] = L".fx";
-    DWORD n = GetEnvironmentVariableW(L"APPDATA", path, MAX_PATH), i, k;
-    if (!n || n >= MAX_PATH - SHZA_NAME_CHARS - 20) return 0;
+    DWORD n = GetEnvironmentVariableW(L"USERPROFILE", path, MAX_PATH), i, k;
+    if (!n || n >= MAX_PATH - SHZA_NAME_CHARS - 20) {
+        static const WCHAR fallback[] = L"C:\\SHZ";
+        for (n = 0; fallback[n]; ++n) path[n] = fallback[n];
+    }
     for (i = 0; dir[i]; ++i) path[n++] = dir[i];
     if (make_dir) { path[n - 1] = 0; CreateDirectoryW(path, 0); path[n - 1] = L'\\'; }
     for (k = 0; k + 1 < SHZA_NAME_CHARS && device[k]; ++k) {

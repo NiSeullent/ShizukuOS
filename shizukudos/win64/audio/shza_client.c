@@ -1,132 +1,50 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * See shza_client.h. External outputs: the mixer keeps the output ring a few blocks ahead and no further, so the rate at
- * which the provider calls shza_output_read() is the playback clock. */
+ * See shza_client.h and shza_proto.h. The mixer's death shows as a stale heartbeat in the control section: the next call
+ * connects again (shzlaunchd has started a new one by then or starts it for the request) and open streams move over with
+ * the audio the old mixer had not read yet. External outputs: the mixer keeps the output ring a few blocks ahead and no
+ * further, so the rate at which the provider calls shza_output_read() is the playback clock. */
 #include "shza_client.h"
 #include <string.h>
+#include "shzport.h"
 
 long NTAPI NtShzSound(ULONG op, PVOID in, ULONG in_len, PVOID out, ULONG out_len, PULONG ret_len);
 #include "../../abi/shz_audio.h"
 #include "shza_profile.c"
 
-#define SERVER_STALE_MS 2000u
-#define SERVER_START_MS 8000u
+#define SERVER_STALE_MS 750u                /* the mixer beats every 50 ms or less */
+#define CALL_TIMEOUT_MS 8000u
+#define RETRY_MS 500u                       /* between attempts to reach a mixer that will not start */
+#define ST_PORT_DISCONNECTED 0xC0000037u
 
-static HANDLE g_lock, g_wake, g_ctlmap;
-static shza_control *g_ctl;
-static volatile LONG g_attach_state;        /* 0 none, 1 attaching, 2 ready */
+static SRWLOCK g_lock = SRWLOCK_INIT;       /* exclusive: (re)connecting; shared: using what is below */
+static HANDLE g_port;                       /* send right of shz.audio */
+static HANDLE g_life_recv, g_life_send;     /* held while this process lives: how the mixer learns that it ended */
+static HANDLE g_ctlmap, g_wake;
+static const shza_control *g_ctl;
+static uint32_t g_gen;                      /* counts connections; a stream of an older one must reattach */
+static uint64_t g_retry_at;
 
 struct shza_stream {
     HANDLE map, event;
     shza_stream_hdr *h;
     uint8_t *data;
-    uint32_t slot, ring, block;
+    uint32_t slot, serial, gen, ring, block, format, channels, rate;
     uint64_t written;                       /* source frames since open or reset */
+    uint64_t base;                          /* frames already consumed by mixers before this one */
 };
 
 struct shza_output {
     HANDLE map, event;
     shza_stream_hdr *h;
     uint8_t *data;
-    uint32_t slot, ring;
+    uint32_t slot, serial, gen;
+    uint16_t name[SHZA_NAME_CHARS];
 };
 
+static const uint16_t speakers_name[SHZA_NAME_CHARS] = { 'S', 'p', 'e', 'a', 'k', 'e', 'r', 's', 0 };
+
 /* ---------------------------------------------------------------- connection */
-static int attach(void)
-{
-    if (g_attach_state == 2) return 1;
-    while (InterlockedCompareExchange(&g_attach_state, 1, 0) != 0) {
-        if (g_attach_state == 2) return 1;
-        Sleep(1);
-    }
-    g_lock = CreateMutexW(0, FALSE, SHZA_NAME_LOCK);
-    g_wake = CreateEventW(0, FALSE, FALSE, SHZA_NAME_WAKE);
-    g_ctlmap = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, sizeof(shza_control), SHZA_NAME_CONTROL);
-    g_ctl = g_ctlmap ? MapViewOfFile(g_ctlmap, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(shza_control)) : 0;
-    if (!g_lock || !g_wake || !g_ctl) {
-        if (g_ctl) UnmapViewOfFile(g_ctl);
-        if (g_ctlmap) CloseHandle(g_ctlmap);
-        if (g_wake) CloseHandle(g_wake);
-        if (g_lock) CloseHandle(g_lock);
-        g_ctl = 0; g_ctlmap = g_wake = g_lock = 0;
-        InterlockedExchange(&g_attach_state, 0);
-        return 0;
-    }
-    InterlockedExchange(&g_attach_state, 2);
-    return 1;
-}
-
-static int lock(void)
-{
-    const DWORD w = WaitForSingleObject(g_lock, 5000);
-    if (w != WAIT_OBJECT_0 && w != WAIT_ABANDONED) return 0;
-    if (!g_ctl->size) {                     /* first user since boot: the section starts zero filled */
-        g_ctl->version = SHZA_VERSION;
-        g_ctl->size = sizeof *g_ctl;
-    }
-    if (g_ctl->size != sizeof *g_ctl || g_ctl->version != SHZA_VERSION) { ReleaseMutex(g_lock); return 0; }
-    return 1;
-}
-static void unlock(void) { ReleaseMutex(g_lock); }
-
-static int server_alive(void)
-{
-    const uint64_t beat = SHZA_LOAD(&g_ctl->heartbeat_ms);
-    return SHZA_LOAD(&g_ctl->server_pid) && GetTickCount64() - beat < SERVER_STALE_MS;
-}
-
-static void spawn_server(void)
-{
-    static const WCHAR tail[] = L"\\SHZAUDIO.EXE";
-    WCHAR path[MAX_PATH + 16], cmd[MAX_PATH + 16];
-    STARTUPINFOW si;
-    PROCESS_INFORMATION pi;
-    UINT n = GetSystemDirectoryW(path, MAX_PATH);
-    UINT i;
-    if (!n || n >= MAX_PATH) return;
-    for (i = 0; i < sizeof tail / sizeof tail[0]; ++i) path[n + i] = tail[i];
-    for (i = 0; (cmd[i] = path[i]) != 0; ++i) { }
-    memset(&si, 0, sizeof si);
-    si.cb = sizeof si;
-    /* Outside the caller's job when the job allows it, so that closing one program does not silence the others. */
-    if (!CreateProcessW(path, cmd, 0, 0, FALSE, CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB, 0, 0, &si, &pi)) {
-        for (i = 0; (cmd[i] = path[i]) != 0; ++i) { }
-        if (!CreateProcessW(path, cmd, 0, 0, FALSE, CREATE_NO_WINDOW, 0, 0, &si, &pi)) return;
-    }
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-}
-
-static int ensure_server(void)
-{
-    const uint64_t t0 = GetTickCount64();
-    uint64_t spawned = 0;
-    for (;;) {
-        if (server_alive()) return 1;
-        if (!spawned || GetTickCount64() - spawned > 2500u) {
-            spawned = GetTickCount64();
-            spawn_server();
-        }
-        if (GetTickCount64() - t0 > SERVER_START_MS) return 0;
-        Sleep(5);
-    }
-}
-
-/* ---------------------------------------------------------------- names */
-static void object_name(WCHAR *out, const WCHAR *prefix, uint32_t pid, uint32_t serial)
-{
-    uint32_t v[2] = { pid, serial }, k;
-    unsigned n = 0;
-    while (prefix[n]) { out[n] = prefix[n]; ++n; }
-    for (k = 0; k < 2; ++k) {
-        WCHAR digits[12];
-        unsigned d = 0;
-        uint32_t x = v[k];
-        do { digits[d++] = (WCHAR)(L'0' + x % 10); x /= 10; } while (x);
-        if (k) out[n++] = L'.';
-        while (d) out[n++] = digits[--d];
-    }
-    out[n] = 0;
-}
+static int ctl_alive(void) { return g_ctl && GetTickCount64() - SHZA_LOAD(&g_ctl->heartbeat_ms) < SERVER_STALE_MS; }
 
 static void exe_name(uint16_t out[SHZA_NAME_CHARS])
 {
@@ -139,25 +57,134 @@ static void exe_name(uint16_t out[SHZA_NAME_CHARS])
     for (; j < SHZA_NAME_CHARS; ++j) out[j] = 0;
 }
 
-/* lock held. The session of `pid`, creating this process' one (and reusing a dead one) when asked. */
-static int find_session(uint32_t pid, int create)
+/* One request and its answer; returns a Win32 error. `give` travels with the request; exactly `want` handles must come
+ * back in got[]. Lock held, either way. */
+static DWORD call(uint32_t type, const void *in, uint32_t n, HANDLE give, shza_reply *rep, HANDLE *got, uint32_t want)
 {
+    shz_port_msg q, r;
+    shza_reply a;
+    LARGE_INTEGER t;
+    long st;
     uint32_t i;
-    int free_at = -1, idle_at = -1;
-    for (i = 0; i < SHZA_MAX_SESSIONS; ++i) {
-        const shza_session *s = &g_ctl->sessions[i];
-        if (s->pid == pid) return (int)i;
-        if (!s->pid && free_at < 0) free_at = (int)i;
-        else if (s->pid && !s->refs && idle_at < 0) idle_at = (int)i;
+    memset(&q, 0, sizeof q);
+    memset(&r, 0, sizeof r);
+    memset(&a, 0, sizeof a);
+    q.size = r.size = sizeof q;
+    q.type = type;
+    q.data = (uint64_t)(uintptr_t)in;
+    q.data_length = n;
+    if (give) {
+        q.handle_count = 1;
+        q.handles[0] = (uint64_t)(uintptr_t)give;
     }
-    if (!create) return -1;
-    if (free_at < 0) free_at = idle_at;
-    if (free_at < 0) return -1;
-    memset(&g_ctl->sessions[free_at], 0, sizeof g_ctl->sessions[0]);
-    exe_name(g_ctl->sessions[free_at].name);
-    g_ctl->sessions[free_at].volume = SHZA_UNITY;
-    g_ctl->sessions[free_at].pid = pid;
-    return free_at;
+    r.data = (uint64_t)(uintptr_t)&a;
+    r.data_capacity = sizeof a;
+    t.QuadPart = -(LONGLONG)CALL_TIMEOUT_MS * 10000;
+    st = NtShzPortCall(g_port, &q, &r, &t);
+    if (st < 0) return (uint32_t)st == ST_PORT_DISCONNECTED ? ERROR_SERVICE_NOT_ACTIVE : ERROR_SERVICE_REQUEST_TIMEOUT;
+    if (r.data_length != sizeof a) a.error = ERROR_INVALID_DATA;
+    else if (!a.error && r.handle_count < want) a.error = ERROR_ACCESS_DENIED;     /* handles do not cross a sandbox box */
+    for (i = 0; i < r.handle_count && i < SHZ_PORT_MAX_HANDLES; ++i) {
+        if (!a.error && i < want) got[i] = (HANDLE)(uintptr_t)r.handles[i];
+        else CloseHandle((HANDLE)(uintptr_t)r.handles[i]);
+    }
+    if (rep) *rep = a;
+    return a.error;
+}
+
+/* lock held exclusively */
+static DWORD connect_locked(void)
+{
+    shza_hello hello;
+    HANDLE got[2] = { 0, 0 };
+    const shza_control *view;
+    DWORD err = 0;
+    int tries;
+    if (ctl_alive()) return 0;
+    if (GetTickCount64() < g_retry_at) return ERROR_SERVICE_NOT_ACTIVE;
+    if (!g_port && NtShzPortOpen(&g_port, SHZA_PORT, 0) < 0) {
+        g_port = 0;
+        return ERROR_SERVICE_DOES_NOT_EXIST;
+    }
+    if (!g_life_send && NtShzPortCreate(&g_life_recv, 0, &g_life_send, 0) < 0) {
+        g_life_recv = g_life_send = 0;
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    memset(&hello, 0, sizeof hello);
+    hello.size = sizeof hello;
+    hello.version = SHZA_VERSION;
+    hello.instance = (uint64_t)(uintptr_t)&g_lock;
+    exe_name(hello.name);
+    for (tries = 0; tries < 2; ++tries) {           /* a mixer that exits just now drops the call; the next one serves it */
+        err = call(SHZA_MSG_HELLO, &hello, sizeof hello, g_life_send, 0, got, 2);
+        if (err != ERROR_SERVICE_NOT_ACTIVE) break;
+    }
+    if (err) {
+        g_retry_at = GetTickCount64() + RETRY_MS;
+        return err;
+    }
+    view = MapViewOfFile(got[0], FILE_MAP_READ, 0, 0, sizeof *view);
+    if (!view || view->size != sizeof *view || view->version != SHZA_VERSION) {
+        if (view) UnmapViewOfFile(view);
+        CloseHandle(got[0]);
+        CloseHandle(got[1]);
+        g_retry_at = GetTickCount64() + RETRY_MS;
+        return ERROR_REVISION_MISMATCH;
+    }
+    if (g_ctl) UnmapViewOfFile(g_ctl);
+    if (g_ctlmap) CloseHandle(g_ctlmap);
+    if (g_wake) CloseHandle(g_wake);
+    g_ctl = view;
+    g_ctlmap = got[0];
+    g_wake = got[1];
+    ++g_gen;
+    return 0;
+}
+
+/* lock held: the name of the output in use */
+static const uint16_t *output_name(uint32_t id, uint16_t copy[SHZA_NAME_CHARS])
+{
+    uint32_t k;
+    if (!id || id > SHZA_MAX_OUTPUTS || !g_ctl) return speakers_name;
+    for (k = 0; k + 1 < SHZA_NAME_CHARS; ++k) copy[k] = g_ctl->outputs[id - 1].name[k];
+    copy[k] = 0;
+    return copy;
+}
+
+/* lock held: the mixer started without settings for this output; send this user's, if there are any */
+static void send_profile(void)
+{
+    shza_fx_req q;
+    uint16_t copy[SHZA_NAME_CHARS];
+    if (!g_ctl || !g_ctl->profile_wanted) return;
+    memset(&q, 0, sizeof q);
+    shza_fx_defaults_params(&q.fx);
+    if (!shza_profile_load(output_name(g_ctl->selected_output, copy), &q.fx)) return;
+    q.have_fx = q.from_profile = 1;
+    call(SHZA_MSG_FX_SET, &q, sizeof q, 0, 0, 0, 0);
+}
+
+/* Takes the lock shared with a live connection; 0 (and no lock) when there is no mixer to be had. */
+static int use(void)
+{
+    AcquireSRWLockShared(&g_lock);
+    if (ctl_alive()) return 1;
+    ReleaseSRWLockShared(&g_lock);
+    AcquireSRWLockExclusive(&g_lock);
+    if (!connect_locked()) send_profile();
+    ReleaseSRWLockExclusive(&g_lock);
+    AcquireSRWLockShared(&g_lock);
+    if (ctl_alive()) return 1;
+    ReleaseSRWLockShared(&g_lock);
+    return 0;
+}
+static void done(void) { ReleaseSRWLockShared(&g_lock); }
+
+static void poke(void)
+{
+    AcquireSRWLockShared(&g_lock);
+    if (g_wake) SetEvent(g_wake);
+    ReleaseSRWLockShared(&g_lock);
 }
 
 /* ---------------------------------------------------------------- availability */
@@ -172,20 +199,15 @@ static int builtin_present(void)
     return st >= 0 && ret >= sizeof c && c.present == 1 && !(c.flags & SHZ_SND_CAPF_FAULTED);
 }
 
-static int external_present(void)
-{
-    uint32_t i;
-    for (i = 0; i < SHZA_MAX_OUTPUTS; ++i) {
-        const int32_t st = SHZA_LOAD(&g_ctl->outputs[i].slot.state);
-        if (st == SHZA_SLOT_READY || st == SHZA_SLOT_OPEN) return 1;
-    }
-    return 0;
-}
-
 int shza_present(void)
 {
+    uint32_t i;
+    int found = 0;
     if (builtin_present()) return 1;
-    return attach() && external_present();
+    if (!use()) return 0;
+    for (i = 0; i < SHZA_MAX_OUTPUTS; ++i) found |= g_ctl->outputs[i].present != 0;
+    done();
+    return found;
 }
 
 int shza_format_ok(uint32_t format, uint32_t channels, uint32_t rate)
@@ -194,78 +216,124 @@ int shza_format_ok(uint32_t format, uint32_t channels, uint32_t rate)
 }
 
 /* ---------------------------------------------------------------- streams */
+/* lock held exclusively: a fresh slot and ring in the connected mixer. s is changed only on success. */
+static DWORD attach_stream(shza_stream *s)
+{
+    shza_stream_req q;
+    shza_reply a;
+    HANDLE map = 0;
+    shza_stream_hdr *h;
+    DWORD err;
+    q.instance = (uint64_t)(uintptr_t)&g_lock;
+    q.format = s->format;
+    q.channels = s->channels;
+    q.rate = s->rate;
+    q.ring_bytes = s->ring;
+    memset(&a, 0, sizeof a);
+    err = call(SHZA_MSG_STREAM_OPEN, &q, sizeof q, s->event, &a, &map, 1);
+    if (err) return err;
+    h = MapViewOfFile(map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, SHZA_DATA_OFFSET + s->ring);
+    if (!h || a.ring_bytes != s->ring) {
+        shza_ref ref = { a.slot, a.serial };
+        if (h) UnmapViewOfFile(h);
+        CloseHandle(map);
+        call(SHZA_MSG_STREAM_CLOSE, &ref, sizeof ref, 0, 0, 0, 0);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    s->map = map;
+    s->h = h;
+    s->data = (uint8_t *)h + SHZA_DATA_OFFSET;
+    s->slot = a.slot;
+    s->serial = a.serial;
+    s->gen = g_gen;
+    return 0;
+}
+
+/* 1 when the stream is attached to a live mixer, moving it to a new one if the old one died. */
+static int stream_check(shza_stream *s)
+{
+    int ok;
+    AcquireSRWLockShared(&g_lock);
+    ok = s->gen == g_gen && ctl_alive();
+    ReleaseSRWLockShared(&g_lock);
+    if (ok) return 1;
+    AcquireSRWLockExclusive(&g_lock);
+    ok = !connect_locked();
+    if (ok && s->gen != g_gen) {
+        const shza_stream old = *s;
+        ok = !attach_stream(s);
+        if (ok) {
+            const uint64_t w = old.h->write_bytes;
+            uint64_t r = SHZA_LOAD(&old.h->read_bytes);
+            uint32_t n, at, first;
+            if (r > w || w - r > s->ring) r = w;
+            n = (uint32_t)(w - r);
+            at = (uint32_t)(r % s->ring);
+            first = s->ring - at < n ? s->ring - at : n;
+            memcpy(s->data, old.data + at, first);
+            memcpy(s->data + first, old.data, n - first);
+            s->h->paused = old.h->paused;
+            s->h->vol_l = old.h->vol_l;
+            s->h->vol_r = old.h->vol_r;
+            s->h->rate_scale = old.h->rate_scale;
+            SHZA_STORE(&s->h->write_bytes, (uint64_t)n);
+            s->base = old.base + r / s->block;
+            UnmapViewOfFile(old.h);
+            CloseHandle(old.map);
+            send_profile();
+            SetEvent(g_wake);
+        }
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    return ok;
+}
+
 shza_stream *shza_open(uint32_t format, uint32_t channels, uint32_t rate, uint32_t ring_frames)
 {
     shza_stream *s;
-    WCHAR name[64];
-    uint32_t i, block, ring, serial, pid = GetCurrentProcessId();
-    int session;
-    DWORD err = ERROR_NOT_ENOUGH_MEMORY;
+    uint32_t block;
+    DWORD err;
 
     if (!shza_format_ok(format, channels, rate)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
-    if (!attach() || !shza_present()) { SetLastError(ERROR_BAD_UNIT); return 0; }
+    if (!shza_present()) { SetLastError(ERROR_BAD_UNIT); return 0; }
     block = shza_sample_bytes(format) * channels;
     if (ring_frames < 1024) ring_frames = 1024;
     if (ring_frames > SHZA_RING_MAX / block) ring_frames = SHZA_RING_MAX / block;
-    ring = ring_frames * block;
 
     s = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *s);
-    if (!s) { SetLastError(err); return 0; }
-    s->ring = ring;
+    if (!s) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+    s->format = format;
+    s->channels = channels;
+    s->rate = rate;
     s->block = block;
-    s->event = 0;
-    if (!ensure_server()) { err = ERROR_SERVICE_REQUEST_TIMEOUT; goto fail; }
-    if (!lock()) { err = ERROR_TIMEOUT; goto fail; }
-    for (i = 0; i < SHZA_MAX_STREAMS && g_ctl->streams[i].state != SHZA_SLOT_FREE; ++i) { }
-    session = i < SHZA_MAX_STREAMS ? find_session(pid, 1) : -1;
-    if (session < 0) { unlock(); err = ERROR_TOO_MANY_OPEN_FILES; goto fail; }
-    serial = ++g_ctl->next_serial;
-    object_name(name, SHZA_NAME_STREAM, pid, serial);
-    s->map = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, SHZA_DATA_OFFSET + ring, name);
-    s->h = s->map ? MapViewOfFile(s->map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, SHZA_DATA_OFFSET + ring) : 0;
-    object_name(name, SHZA_NAME_STREAM_EVENT, pid, serial);
-    s->event = CreateEventW(0, FALSE, FALSE, name);
-    if (!s->h || !s->event) { unlock(); goto fail; }
-    s->data = (uint8_t *)s->h + SHZA_DATA_OFFSET;
-    s->h->size = sizeof *s->h;
-    s->h->version = SHZA_VERSION;
-    s->h->format = format;
-    s->h->channels = channels;
-    s->h->rate = rate;
-    s->h->block_align = block;
-    s->h->ring_bytes = ring;
-    s->h->session = (uint32_t)session;
-    s->h->vol_l = s->h->vol_r = SHZA_UNITY;
-    s->h->rate_scale = SHZA_UNITY;
-    ++g_ctl->sessions[session].refs;
-    s->slot = i;
-    g_ctl->streams[i].pid = pid;
-    g_ctl->streams[i].serial = serial;
-    SHZA_STORE(&g_ctl->streams[i].state, SHZA_SLOT_READY);
-    unlock();
-    SetEvent(g_wake);
+    s->ring = ring_frames * block;
+    s->event = CreateEventW(0, FALSE, FALSE, 0);
+    if (!s->event) { HeapFree(GetProcessHeap(), 0, s); SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+    AcquireSRWLockExclusive(&g_lock);
+    err = connect_locked();
+    if (!err) {
+        send_profile();
+        err = attach_stream(s);
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    if (err) {
+        CloseHandle(s->event);
+        HeapFree(GetProcessHeap(), 0, s);
+        SetLastError(err);
+        return 0;
+    }
     return s;
-fail:
-    if (s->h) UnmapViewOfFile(s->h);
-    if (s->map) CloseHandle(s->map);
-    if (s->event) CloseHandle(s->event);
-    HeapFree(GetProcessHeap(), 0, s);
-    SetLastError(err);
-    return 0;
 }
 
 void shza_close(shza_stream *s)
 {
     if (!s) return;
-    if (lock()) {
-        shza_slot *slot = &g_ctl->streams[s->slot];
-        const uint32_t session = s->h->session;
-        if (session < SHZA_MAX_SESSIONS && g_ctl->sessions[session].pid == GetCurrentProcessId() && g_ctl->sessions[session].refs)
-            --g_ctl->sessions[session].refs;
-        SHZA_STORE(&slot->state, server_alive() ? SHZA_SLOT_CLOSING : SHZA_SLOT_FREE);
-        unlock();
+    AcquireSRWLockShared(&g_lock);
+    if (s->gen == g_gen && ctl_alive()) {
+        const shza_ref ref = { s->slot, s->serial };
+        call(SHZA_MSG_STREAM_CLOSE, &ref, sizeof ref, 0, 0, 0, 0);
     }
-    SetEvent(g_wake);
+    ReleaseSRWLockShared(&g_lock);
     UnmapViewOfFile(s->h);
     CloseHandle(s->map);
     CloseHandle(s->event);
@@ -280,8 +348,11 @@ uint32_t shza_writable(shza_stream *s)
 
 uint32_t shza_write(shza_stream *s, const void *data, uint32_t bytes)
 {
-    const uint64_t w = s->h->write_bytes;
-    uint32_t room = shza_writable(s), at, first;
+    uint64_t w;
+    uint32_t room, at, first;
+    if (!stream_check(s)) return 0;
+    w = s->h->write_bytes;
+    room = shza_writable(s);
     if (bytes > room) bytes = room;
     bytes -= bytes % s->block;
     if (!bytes) return 0;
@@ -292,7 +363,7 @@ uint32_t shza_write(shza_stream *s, const void *data, uint32_t bytes)
     memcpy(s->data, (const uint8_t *)data + first, bytes - first);
     SHZA_STORE(&s->h->write_bytes, w + bytes);
     s->written += bytes / s->block;
-    SetEvent(g_wake);
+    poke();
     return bytes;
 }
 
@@ -300,14 +371,14 @@ uint64_t shza_written(shza_stream *s) { return s->written; }
 
 uint64_t shza_played(shza_stream *s)
 {
-    const uint64_t p = SHZA_LOAD(&s->h->played_frames);
+    const uint64_t p = s->base + SHZA_LOAD(&s->h->played_frames);
     return p > s->written ? s->written : p;
 }
 
 void shza_pause(shza_stream *s, int paused)
 {
     SHZA_STORE(&s->h->paused, paused ? 1u : 0u);
-    SetEvent(g_wake);
+    poke();
 }
 
 void shza_reset(shza_stream *s)
@@ -315,9 +386,13 @@ void shza_reset(shza_stream *s)
     const uint32_t req = s->h->reset_req + 1u;
     const uint64_t t0 = GetTickCount64();
     SHZA_STORE(&s->h->reset_req, req);
-    SetEvent(g_wake);
+    poke();
     while (SHZA_LOAD(&s->h->reset_ack) != req) {
-        if (!server_alive() || GetTickCount64() - t0 > 1000u) {         /* no mixer to race with: do it here */
+        int alive;
+        AcquireSRWLockShared(&g_lock);
+        alive = s->gen == g_gen && ctl_alive();
+        ReleaseSRWLockShared(&g_lock);
+        if (!alive || GetTickCount64() - t0 > 1000u) {                 /* no mixer to race with: do it here */
             SHZA_STORE(&s->h->read_bytes, s->h->write_bytes);
             SHZA_STORE(&s->h->played_frames, 0);
             SHZA_STORE(&s->h->reset_ack, req);
@@ -326,6 +401,7 @@ void shza_reset(shza_stream *s)
         WaitForSingleObject(s->event, 2);
     }
     s->written = 0;
+    s->base = 0;
 }
 
 void shza_set_volume(shza_stream *s, uint32_t left, uint32_t right)
@@ -352,65 +428,66 @@ HANDLE shza_wake_event(shza_stream *s) { return s->event; }
 void shza_wait(shza_stream *s, uint32_t ms)
 {
     WaitForSingleObject(s->event, ms);
-    if (!server_alive()) ensure_server();   /* the new mixer finds the slot and carries on from read_bytes */
+    stream_check(s);
 }
 
 /* ---------------------------------------------------------------- volume mixer */
 int shza_session_get(uint32_t pid, uint32_t *volume, uint32_t *mute, uint32_t *peak)
 {
-    int i;
+    uint32_t i;
     if (!pid) pid = GetCurrentProcessId();
-    if (!attach() || !lock()) return 0;
-    i = find_session(pid, 0);
-    if (i >= 0) {
-        if (volume) *volume = g_ctl->sessions[i].volume;
-        if (mute) *mute = g_ctl->sessions[i].mute;
-        if (peak) *peak = g_ctl->sessions[i].peak;
-    } else {
-        if (volume) *volume = SHZA_UNITY;
-        if (mute) *mute = 0;
-        if (peak) *peak = 0;
+    if (volume) *volume = SHZA_UNITY;
+    if (mute) *mute = 0;
+    if (peak) *peak = 0;
+    if (!use()) return 0;
+    for (i = 0; i < SHZA_MAX_SESSIONS; ++i) {
+        const shza_session *e = &g_ctl->sessions[i];
+        if (e->pid != pid) continue;
+        if (volume) *volume = e->volume;
+        if (mute) *mute = e->mute;
+        if (peak) *peak = e->peak;
+        break;
     }
-    unlock();
+    done();
     return 1;
 }
 
 int shza_session_set(uint32_t pid, uint32_t volume, uint32_t mute)
 {
-    int i;
-    if (!pid) pid = GetCurrentProcessId();
-    if (!attach() || !lock()) return 0;
-    i = find_session(pid, pid == GetCurrentProcessId());
-    if (i >= 0) {
-        g_ctl->sessions[i].volume = volume > SHZA_UNITY ? SHZA_UNITY : volume;
-        g_ctl->sessions[i].mute = mute ? 1u : 0u;
-    }
-    unlock();
-    SetEvent(g_wake);
-    return i >= 0;
+    shza_session_req q;
+    DWORD err;
+    q.pid = pid ? pid : GetCurrentProcessId();
+    q.volume = volume;
+    q.mute = mute;
+    if (!use()) return 0;
+    err = call(SHZA_MSG_SESSION_SET, &q, sizeof q, 0, 0, 0, 0);
+    done();
+    if (err) SetLastError(err);
+    return !err;
 }
 
 uint32_t shza_sessions(shza_session *out, uint32_t max)
 {
     uint32_t i, n = 0;
-    if (!attach() || !lock()) return 0;
+    if (!use()) return 0;
     for (i = 0; i < SHZA_MAX_SESSIONS && n < max; ++i)
         if (g_ctl->sessions[i].pid) out[n++] = g_ctl->sessions[i];
-    unlock();
+    done();
     return n;
 }
 
 void shza_meter(uint32_t *left, uint32_t *right)
 {
     *left = *right = 0;
-    if (!attach() || !server_alive()) return;
-    *left = g_ctl->peak_left;
-    *right = g_ctl->peak_right;
+    AcquireSRWLockShared(&g_lock);          /* reading meters does not start a mixer */
+    if (ctl_alive()) {
+        *left = g_ctl->peak_left;
+        *right = g_ctl->peak_right;
+    }
+    ReleaseSRWLockShared(&g_lock);
 }
 
 /* ---------------------------------------------------------------- sound processing */
-static const uint16_t speakers_name[SHZA_NAME_CHARS] = { 'S', 'p', 'e', 'a', 'k', 'e', 'r', 's', 0 };
-
 void shza_fx_defaults_params(shza_fx_params *p)
 {
     memset(p, 0, sizeof *p);
@@ -421,130 +498,180 @@ void shza_fx_defaults_params(shza_fx_params *p)
 
 int shza_fx_get(shza_fx_params *p)
 {
+    int tries;
     shza_fx_defaults_params(p);
-    if (!attach() || !lock()) return 0;
-    if (server_alive() && g_ctl->fx.size == sizeof *p) *p = g_ctl->fx;
-    else shza_profile_load(speakers_name, p);
-    unlock();
+    if (!use()) {
+        shza_profile_load(speakers_name, p);
+        return 0;
+    }
+    for (tries = 0; tries < 100; ++tries) {
+        const uint32_t seq = SHZA_LOAD(&g_ctl->fx_seq);
+        shza_fx_params q = g_ctl->fx;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (!(seq & 1u) && SHZA_LOAD(&g_ctl->fx_seq) == seq) {
+            if (q.size == sizeof q) *p = q;
+            break;
+        }
+        Sleep(1);
+    }
+    done();
     return 1;
 }
 
 int shza_fx_set_params(const shza_fx_params *p)
 {
-    uint32_t id;
-    int ok;
-    if (p->size != sizeof *p || !attach() || !lock()) return 0;
-    g_ctl->fx = *p;
-    SHZA_STORE(&g_ctl->fx_seq, g_ctl->fx_seq + 1u);
-    id = g_ctl->selected_output;
-    ok = shza_profile_save(id && id <= SHZA_MAX_OUTPUTS ? g_ctl->outputs[id - 1].name : speakers_name, p);
-    unlock();
-    SetEvent(g_wake);
+    shza_fx_req q;
+    uint16_t copy[SHZA_NAME_CHARS];
+    DWORD err;
+    int ok = 0;
+    if (p->size != sizeof *p || !use()) return 0;
+    memset(&q, 0, sizeof q);
+    q.have_fx = 1;
+    q.fx = *p;
+    err = call(SHZA_MSG_FX_SET, &q, sizeof q, 0, 0, 0, 0);
+    if (!err) ok = shza_profile_save(output_name(g_ctl->selected_output, copy), p);
+    done();
+    if (err) SetLastError(err);
     return ok;
 }
 
 /* ---------------------------------------------------------------- outputs */
 uint32_t shza_outputs(uint32_t *ids, uint16_t (*names)[SHZA_NAME_CHARS], uint32_t max)
 {
-    static const uint16_t builtin[SHZA_NAME_CHARS] = { 'S', 'p', 'e', 'a', 'k', 'e', 'r', 's', 0 };
     uint32_t i, n = 0;
     if (n < max && builtin_present()) {
         ids[n] = 0;
-        memcpy(names[n], builtin, sizeof builtin);
+        memcpy(names[n], speakers_name, sizeof names[n]);
         ++n;
     }
-    if (!attach() || !lock()) return n;
+    if (!use()) return n;
     for (i = 0; i < SHZA_MAX_OUTPUTS && n < max; ++i) {
-        const int32_t st = g_ctl->outputs[i].slot.state;
-        if (st != SHZA_SLOT_READY && st != SHZA_SLOT_OPEN) continue;
+        uint16_t copy[SHZA_NAME_CHARS];
+        if (!g_ctl->outputs[i].present) continue;
         ids[n] = i + 1;
-        memcpy(names[n], g_ctl->outputs[i].name, sizeof names[n]);
+        memcpy(names[n], output_name(i + 1, copy), sizeof names[n]);
         ++n;
     }
-    unlock();
+    done();
     return n;
 }
 
-uint32_t shza_selected_output(void) { return attach() ? g_ctl->selected_output : 0; }
+uint32_t shza_selected_output(void)
+{
+    uint32_t id;
+    if (!use()) return 0;
+    id = g_ctl->selected_output;
+    done();
+    return id;
+}
 
 int shza_select_output(uint32_t id)
 {
+    shza_fx_req q;
+    uint16_t copy[SHZA_NAME_CHARS];
+    DWORD err;
+    if (id > SHZA_MAX_OUTPUTS || !use()) return 0;
+    memset(&q, 0, sizeof q);
+    q.output = id;
+    shza_fx_defaults_params(&q.fx);
+    q.have_fx = (uint32_t)shza_profile_load(output_name(id, copy), &q.fx);
+    err = call(SHZA_MSG_OUTPUT_SELECT, &q, sizeof q, 0, 0, 0, 0);
+    done();
+    if (err) SetLastError(err);
+    return !err;
+}
+
+/* lock held exclusively */
+static DWORD attach_output(shza_output *o)
+{
+    shza_hello q;
+    shza_reply a;
+    HANDLE map = 0;
+    shza_stream_hdr *h;
+    DWORD err;
+    memset(&q, 0, sizeof q);
+    q.size = sizeof q;
+    q.version = SHZA_VERSION;
+    memcpy(q.name, o->name, sizeof q.name);
+    memset(&a, 0, sizeof a);
+    err = call(SHZA_MSG_OUTPUT_OPEN, &q, sizeof q, o->event, &a, &map, 1);
+    if (err) return err;
+    h = MapViewOfFile(map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, SHZA_DATA_OFFSET + SHZA_OUTPUT_RING);
+    if (!h) {
+        const shza_ref ref = { a.slot, a.serial };
+        CloseHandle(map);
+        call(SHZA_MSG_OUTPUT_CLOSE, &ref, sizeof ref, 0, 0, 0, 0);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    if (o->h) UnmapViewOfFile(o->h);
+    if (o->map) CloseHandle(o->map);
+    o->map = map;
+    o->h = h;
+    o->data = (uint8_t *)h + SHZA_DATA_OFFSET;
+    o->slot = a.slot;
+    o->serial = a.serial;
+    o->gen = g_gen;
+    return 0;
+}
+
+static int output_check(shza_output *o)
+{
     int ok;
-    if (!attach() || !lock()) return 0;
-    ok = !id || (id <= SHZA_MAX_OUTPUTS && (g_ctl->outputs[id - 1].slot.state == SHZA_SLOT_READY ||
-                                            g_ctl->outputs[id - 1].slot.state == SHZA_SLOT_OPEN));
-    if (ok) g_ctl->selected_output = id;
-    unlock();
-    SetEvent(g_wake);
+    AcquireSRWLockShared(&g_lock);
+    ok = o->gen == g_gen && ctl_alive();
+    ReleaseSRWLockShared(&g_lock);
+    if (ok) return 1;
+    AcquireSRWLockExclusive(&g_lock);
+    ok = !connect_locked() && (o->gen == g_gen || !attach_output(o));
+    ReleaseSRWLockExclusive(&g_lock);
     return ok;
 }
 
 shza_output *shza_output_register(const wchar_t *device_name)
 {
-    const uint32_t ring = 8192u * 4u, pid = GetCurrentProcessId();
     shza_output *o;
-    WCHAR name[64];
-    uint32_t i, k, serial;
-    if (!device_name || !attach()) return 0;
+    uint32_t k;
+    DWORD err;
+    if (!device_name) return 0;
     o = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *o);
     if (!o) return 0;
-    o->ring = ring;
-    if (!ensure_server() || !lock()) goto fail;
-    for (i = 0; i < SHZA_MAX_OUTPUTS && g_ctl->outputs[i].slot.state != SHZA_SLOT_FREE; ++i) { }
-    if (i == SHZA_MAX_OUTPUTS) { unlock(); goto fail; }
-    serial = ++g_ctl->next_serial;
-    object_name(name, SHZA_NAME_OUTPUT, pid, serial);
-    o->map = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, SHZA_DATA_OFFSET + ring, name);
-    o->h = o->map ? MapViewOfFile(o->map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, SHZA_DATA_OFFSET + ring) : 0;
-    object_name(name, SHZA_NAME_OUTPUT_EVENT, pid, serial);
-    o->event = CreateEventW(0, FALSE, FALSE, name);
-    if (!o->h || !o->event) { unlock(); goto fail; }
-    o->data = (uint8_t *)o->h + SHZA_DATA_OFFSET;
-    o->h->size = sizeof *o->h;
-    o->h->version = SHZA_VERSION;
-    o->h->format = SHZA_FMT_S16;
-    o->h->channels = 2;
-    o->h->rate = SHZA_DEVICE_RATE;
-    o->h->block_align = 4;
-    o->h->ring_bytes = ring;
-    for (k = 0; k + 1 < SHZA_NAME_CHARS && device_name[k]; ++k) g_ctl->outputs[i].name[k] = (uint16_t)device_name[k];
-    for (; k < SHZA_NAME_CHARS; ++k) g_ctl->outputs[i].name[k] = 0;
-    o->slot = i;
-    g_ctl->outputs[i].slot.pid = pid;
-    g_ctl->outputs[i].slot.serial = serial;
-    SHZA_STORE(&g_ctl->outputs[i].slot.state, SHZA_SLOT_READY);
-    g_ctl->selected_output = i + 1;             /* a newly connected device takes over, as headphones do */
-    unlock();
-    SetEvent(g_wake);
+    for (k = 0; k + 1 < SHZA_NAME_CHARS && device_name[k]; ++k) o->name[k] = (uint16_t)device_name[k];
+    o->event = CreateEventW(0, FALSE, FALSE, 0);
+    if (!o->event) { HeapFree(GetProcessHeap(), 0, o); return 0; }
+    AcquireSRWLockExclusive(&g_lock);
+    err = connect_locked();
+    if (!err) err = attach_output(o);
+    ReleaseSRWLockExclusive(&g_lock);
+    if (err) {
+        CloseHandle(o->event);
+        HeapFree(GetProcessHeap(), 0, o);
+        SetLastError(err);
+        return 0;
+    }
     return o;
-fail:
-    if (o->h) UnmapViewOfFile(o->h);
-    if (o->map) CloseHandle(o->map);
-    if (o->event) CloseHandle(o->event);
-    HeapFree(GetProcessHeap(), 0, o);
-    return 0;
 }
 
 uint32_t shza_output_read(shza_output *o, int16_t *pcm, uint32_t frames, uint32_t timeout_ms)
 {
     const uint64_t t0 = GetTickCount64();
     for (;;) {
-        const uint64_t r = o->h->read_bytes, avail = SHZA_LOAD(&o->h->write_bytes) - r;
-        if (avail >= 4 && avail <= o->ring) {
-            uint32_t bytes = frames * 4u, at = (uint32_t)(r % o->ring), first;
-            if (bytes > avail) bytes = (uint32_t)avail & ~3u;
-            first = o->ring - at;
-            if (first > bytes) first = bytes;
-            memcpy(pcm, o->data + at, first);
-            memcpy((uint8_t *)pcm + first, o->data, bytes - first);
-            SHZA_STORE(&o->h->read_bytes, r + bytes);
-            SetEvent(g_wake);
-            return bytes / 4u;
+        if (output_check(o)) {
+            const uint64_t r = o->h->read_bytes, avail = SHZA_LOAD(&o->h->write_bytes) - r;
+            if (avail >= 4 && avail <= SHZA_OUTPUT_RING) {
+                uint32_t bytes = frames * 4u, at = (uint32_t)(r % SHZA_OUTPUT_RING), first;
+                if (bytes > avail) bytes = (uint32_t)avail & ~3u;
+                first = SHZA_OUTPUT_RING - at;
+                if (first > bytes) first = bytes;
+                memcpy(pcm, o->data + at, first);
+                memcpy((uint8_t *)pcm + first, o->data, bytes - first);
+                SHZA_STORE(&o->h->read_bytes, r + bytes);
+                poke();
+                return bytes / 4u;
+            }
         }
         if (GetTickCount64() - t0 >= timeout_ms) return 0;
-        SetEvent(g_wake);
+        poke();
         WaitForSingleObject(o->event, 5);
-        if (!server_alive()) ensure_server();
     }
 }
 
@@ -553,12 +680,12 @@ void shza_output_set_latency(shza_output *o, uint32_t frames) { SHZA_STORE(&o->h
 void shza_output_close(shza_output *o)
 {
     if (!o) return;
-    if (lock()) {
-        if (g_ctl->selected_output == o->slot + 1) g_ctl->selected_output = 0;
-        SHZA_STORE(&g_ctl->outputs[o->slot].slot.state, server_alive() ? SHZA_SLOT_CLOSING : SHZA_SLOT_FREE);
-        unlock();
+    AcquireSRWLockShared(&g_lock);
+    if (o->gen == g_gen && ctl_alive()) {
+        const shza_ref ref = { o->slot, o->serial };
+        call(SHZA_MSG_OUTPUT_CLOSE, &ref, sizeof ref, 0, 0, 0, 0);
     }
-    SetEvent(g_wake);
+    ReleaseSRWLockShared(&g_lock);
     UnmapViewOfFile(o->h);
     CloseHandle(o->map);
     CloseHandle(o->event);

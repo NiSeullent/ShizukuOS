@@ -1,15 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * SHZAUDIO.EXE - the ShizukuOS audio service. It owns the one Core playback stream (NtShzSound) and mixes every program's
- * audio into it: per-stream format conversion and resampling, stream and per-program volume, a limiter, and external output
- * devices (Bluetooth). Clients talk to it through shared memory (audio/shza_proto.h, audio/shza_client.c), start it on
- * demand and restart it if it dies; it exits after ten idle seconds. */
+ * audio into it: per-stream format conversion and resampling, stream and per-program volume, sound processing, a limiter
+ * and external output devices (Bluetooth). shzlaunchd starts it on the first message to "shz.audio"
+ * (win64/services/shzaudio.ini); clients talk to it through that port and through shared memory (audio/shza_proto.h).
+ * It exits after ten seconds without clients, and shzlaunchd starts it again when one comes back. */
 #include <windows.h>
 #include <stdint.h>
 #include <string.h>
+#include "shzport.h"
 #include "../../audio/shza_proto.h"
 #include "../../audio/shza_mix.c"
 #include "../../audio/shza_fx.c"
-#include "../../audio/shza_profile.c"
 #include "../../../abi/shz_audio.h"
 
 long NTAPI NtShzSound(ULONG op, PVOID in, ULONG in_len, PVOID out, ULONG out_len, PULONG ret_len);
@@ -23,16 +24,27 @@ long NTAPI NtShzSound(ULONG op, PVOID in, ULONG in_len, PVOID out, ULONG out_len
 #define QUEUE_MAX 16u
 #define IDLE_DEVICE_MS 3000u
 #define IDLE_EXIT_MS 10000u
+#define PROBE_MS 500u                           /* how often clients are checked for being alive */
 
 typedef struct { uint64_t start; uint32_t len; double src0, src1; } segment;
 
 typedef struct {
     int used;
-    uint32_t pid, serial;
-    HANDLE map, event, proc;
+    uint32_t pid;
+    uint64_t instance;
+    HANDLE life;                                /* send right of a port the client holds while it lives */
+    uint16_t name[SHZA_NAME_CHARS];
+} client_t;
+
+typedef struct {
+    int used;
+    uint32_t serial, client;
+    HANDLE map, event;
     shza_stream_hdr *h;
     const uint8_t *data;
     uint32_t ring, block, format, channels, rate, session;
+    uint64_t rd;                                /* bytes consumed: the mixer's own copy of h->read_bytes */
+    uint32_t acked;                             /* the same for h->reset_ack */
     shza_filter filter;
     uint32_t ch;                                /* channels kept in in[]: 2, or 8 for multichannel sources */
     float in[IN_CAP * SHZA_BUS];
@@ -48,17 +60,20 @@ typedef struct {
 
 typedef struct {
     int used;
-    uint32_t pid, serial;
-    HANDLE map, event, proc;
+    uint32_t serial, client;
+    HANDLE map, event;
     shza_stream_hdr *h;
     uint8_t *data;
-    uint32_t ring;
+    uint64_t wr, base;                          /* bytes written; where the current use as a sink began */
 } output_t;
 
 static shza_control *ctl;
-static HANDLE g_lock, g_wake;
+static HANDLE g_ctlmap, g_ctl_ro, g_wake, g_wake_dup;
+static client_t clients[SHZA_MAX_CLIENTS];
 static stream_t *streams[SHZA_MAX_STREAMS];
 static output_t outputs[SHZA_MAX_OUTPUTS];
+static uint32_t next_serial, ring_total;
+static uint32_t selected, fx_uid;
 
 /* the sink currently in use */
 static uint32_t sink_id;                        /* 0 = Core device, else external output index + 1 */
@@ -69,33 +84,26 @@ static uint32_t queue_target = QUEUE_MIN;
 static uint64_t cookie;
 static float limiter_gain = 1.0f;
 static shza_fx fx, fx_old;                      /* fx_old: the previous settings, faded out over one block */
-static uint32_t fx_seen;
 static int fx_fading;
 
 /* ---------------------------------------------------------------- sound processing settings */
-static const uint16_t speakers_name[SHZA_NAME_CHARS] = { 'S', 'p', 'e', 'a', 'k', 'e', 'r', 's', 0 };
-
-/* lock held: the settings saved for the output now in use */
-static void load_profile(void)
+static void apply_fx(const shza_fx_params *p)
 {
-    shza_fx_params p;
-    shza_fx_defaults(&p);
-    shza_profile_load(sink_id ? ctl->outputs[sink_id - 1].name : speakers_name, &p);
-    ctl->fx = p;
+    fx_old = fx;
+    fx_fading = fx.p.size != 0;
+    shza_fx_set(&fx, p);
+    SHZA_STORE(&ctl->fx_seq, ctl->fx_seq + 1u);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    ctl->fx = fx.p;                             /* the clamped values are what clients see */
     SHZA_STORE(&ctl->fx_seq, ctl->fx_seq + 1u);
 }
 
-static void apply_fx(void)
+static void default_fx(void)
 {
-    const uint32_t seq = SHZA_LOAD(&ctl->fx_seq);
     shza_fx_params p;
-    if (seq == fx_seen) return;
-    fx_seen = seq;
-    p = ctl->fx;
-    if (p.size != sizeof p) shza_fx_defaults(&p);
-    fx_old = fx;
-    fx_fading = fx.p.size != 0;
-    shza_fx_set(&fx, &p);
+    shza_fx_defaults(&p);
+    apply_fx(&p);
+    SHZA_STORE(&ctl->profile_wanted, 1u);       /* a client sends the saved ones */
 }
 
 /* ---------------------------------------------------------------- Core device */
@@ -165,7 +173,8 @@ static void sink_poll(void)
         output_t *o = &outputs[sink_id - 1];
         uint64_t got, lat;
         if (!o->used) return;
-        got = SHZA_LOAD(&o->h->read_bytes) / 4u;
+        got = SHZA_LOAD(&o->h->read_bytes);
+        got = got > o->base ? (got - o->base) / 4u : 0;
         lat = SHZA_LOAD(&o->h->latency_frames);
         if (lat > SHZA_DEVICE_RATE) lat = SHZA_DEVICE_RATE;
         if (got > sink_written) got = sink_written;
@@ -205,14 +214,14 @@ static int sink_write(const int16_t *pcm)
 {
     if (sink_id) {
         output_t *o = &outputs[sink_id - 1];
-        const uint64_t w = o->h->write_bytes;
-        const uint32_t bytes = BLOCK * 4u, at = (uint32_t)(w % o->ring);
-        uint32_t first = o->ring - at;
-        if (w - SHZA_LOAD(&o->h->read_bytes) + bytes > o->ring) return 0;
+        const uint32_t bytes = BLOCK * 4u, at = (uint32_t)(o->wr % SHZA_OUTPUT_RING);
+        uint32_t first = SHZA_OUTPUT_RING - at;
+        if (o->wr - SHZA_LOAD(&o->h->read_bytes) + bytes > SHZA_OUTPUT_RING) return 0;
         if (first > bytes) first = bytes;
         memcpy(o->data + at, pcm, first);
         memcpy(o->data, (const uint8_t *)pcm + first, bytes - first);
-        SHZA_STORE(&o->h->write_bytes, w + bytes);
+        o->wr += bytes;
+        SHZA_STORE(&o->h->write_bytes, o->wr);
         SetEvent(o->event);
     } else {
         shz_snd_write_in in;
@@ -234,56 +243,57 @@ static int sink_write(const int16_t *pcm)
     return 1;
 }
 
-/* ---------------------------------------------------------------- attaching clients */
-static void object_name(WCHAR *out, const WCHAR *prefix, uint32_t pid, uint32_t serial)
+/* ---------------------------------------------------------------- sessions: one per process that plays */
+static int session_of(uint32_t pid, const uint16_t *name, int create)
 {
-    uint32_t v[2] = { pid, serial }, k;
-    unsigned n = 0;
-    while (prefix[n]) { out[n] = prefix[n]; ++n; }
-    for (k = 0; k < 2; ++k) {
-        WCHAR digits[12];
-        unsigned d = 0;
-        uint32_t x = v[k];
-        do { digits[d++] = (WCHAR)(L'0' + x % 10); x /= 10; } while (x);
-        if (k) out[n++] = L'.';
-        while (d) out[n++] = digits[--d];
+    uint32_t i;
+    int free_at = -1, idle_at = -1;
+    for (i = 0; i < SHZA_MAX_SESSIONS; ++i) {
+        const shza_session *se = &ctl->sessions[i];
+        if (se->pid == pid) return (int)i;
+        if (!se->pid && free_at < 0) free_at = (int)i;
+        else if (se->pid && !se->refs && idle_at < 0) idle_at = (int)i;
     }
-    out[n] = 0;
+    if (!create) return -1;
+    if (free_at < 0) free_at = idle_at;
+    if (free_at < 0) return -1;
+    memset(&ctl->sessions[free_at], 0, sizeof ctl->sessions[0]);
+    if (name) memcpy(ctl->sessions[free_at].name, name, sizeof ctl->sessions[0].name);
+    ctl->sessions[free_at].volume = SHZA_UNITY;
+    ctl->sessions[free_at].pid = pid;
+    return free_at;
 }
 
-static int lock(void)
+/* ---------------------------------------------------------------- streams and outputs */
+/* A new unnamed section holding a stream header and a ring. */
+static shza_stream_hdr *new_section(uint32_t ring, HANDLE *map)
 {
-    const DWORD w = WaitForSingleObject(g_lock, 1000);
-    return w == WAIT_OBJECT_0 || w == WAIT_ABANDONED;
-}
-
-static int process_gone(HANDLE proc) { return proc && WaitForSingleObject(proc, 0) == WAIT_OBJECT_0; }
-
-static void *map_section(const WCHAR *name, HANDLE *map, SIZE_T *size)
-{
-    MEMORY_BASIC_INFORMATION mi;
-    void *v;
-    *map = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, name);
+    shza_stream_hdr *h;
+    *map = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, SHZA_DATA_OFFSET + ring, 0);
     if (!*map) return 0;
-    v = MapViewOfFile(*map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0);
-    if (!v || !VirtualQuery(v, &mi, sizeof mi)) {
-        if (v) UnmapViewOfFile(v);
+    h = MapViewOfFile(*map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, SHZA_DATA_OFFSET + ring);
+    if (!h) {
         CloseHandle(*map);
-        *map = 0;
         return 0;
     }
-    *size = mi.RegionSize;
-    return v;
+    h->size = sizeof *h;
+    h->version = SHZA_VERSION;
+    h->ring_bytes = ring;
+    h->vol_l = h->vol_r = SHZA_UNITY;
+    h->rate_scale = SHZA_UNITY;
+    return h;
 }
 
 static void stream_drop(uint32_t i)
 {
     stream_t *s = streams[i];
     if (!s || !s->used) return;
+    if (s->session < SHZA_MAX_SESSIONS && ctl->sessions[s->session].pid == clients[s->client].pid && ctl->sessions[s->session].refs)
+        --ctl->sessions[s->session].refs;
+    ring_total -= s->ring;
     UnmapViewOfFile(s->h);
     CloseHandle(s->map);
     CloseHandle(s->event);
-    if (s->proc) CloseHandle(s->proc);
     s->used = 0;
 }
 
@@ -298,50 +308,52 @@ static void stream_rewind(stream_t *s)
     s->fed = 0;
 }
 
-static int stream_attach(uint32_t i, uint32_t pid, uint32_t serial)
+static DWORD stream_open(uint32_t c, const shza_stream_req *q, HANDLE event, shza_reply *a, HANDLE *map)
 {
-    stream_t *s = streams[i];
-    WCHAR name[64];
-    shza_stream_hdr *h;
-    SIZE_T size = 0;
-    if (!s) {
-        s = streams[i] = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *s);
-        if (!s) return 0;
-    }
+    const uint32_t block = shza_sample_bytes(q->format) * q->channels;
+    stream_t *s;
+    uint32_t i;
+    int session;
+    if (!block || q->channels < 1 || q->channels > 8 || q->rate < 8000 || q->rate > 192000 || !q->ring_bytes ||
+        q->ring_bytes % block || q->ring_bytes > SHZA_RING_MAX) return ERROR_INVALID_PARAMETER;
+    if (q->ring_bytes > SHZA_RINGS_TOTAL_MAX - ring_total) return ERROR_NOT_ENOUGH_MEMORY;
+    for (i = 0; i < SHZA_MAX_STREAMS && streams[i] && streams[i]->used; ++i) { }
+    if (i == SHZA_MAX_STREAMS) return ERROR_TOO_MANY_OPEN_FILES;
+    if (!streams[i]) streams[i] = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *s);
+    s = streams[i];
+    session = s ? session_of(clients[c].pid, clients[c].name, 1) : -1;
+    if (session < 0) return ERROR_NOT_ENOUGH_MEMORY;
     memset(s, 0, sizeof *s);
-    s->pid = pid;
-    s->serial = serial;
-    s->proc = OpenProcess(SYNCHRONIZE, FALSE, pid);
-    object_name(name, SHZA_NAME_STREAM, pid, serial);
-    h = map_section(name, &s->map, &size);
-    if (!h) goto fail;
-    object_name(name, SHZA_NAME_STREAM_EVENT, pid, serial);
-    s->event = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, name);
-    s->h = h;
-    s->format = h->format;
-    s->channels = h->channels;
-    s->rate = h->rate;
-    s->ring = h->ring_bytes;
-    s->session = h->session;
-    s->block = shza_sample_bytes(s->format) * s->channels;
+    s->h = new_section(q->ring_bytes, &s->map);
+    if (!s->h) return ERROR_NOT_ENOUGH_MEMORY;
+    s->h->format = s->format = q->format;
+    s->h->channels = s->channels = q->channels;
+    s->h->rate = s->rate = q->rate;
+    s->h->block_align = s->block = block;
+    s->ring = q->ring_bytes;
+    s->data = (const uint8_t *)s->h + SHZA_DATA_OFFSET;
     s->ch = s->channels > 2 ? SHZA_BUS : 2u;
-    if (!s->event || h->size != sizeof *h || h->version != SHZA_VERSION || !s->block || s->channels > 8 ||
-        s->rate < 8000 || s->rate > 192000 || h->block_align != s->block || s->ring < s->block || s->ring % s->block ||
-        s->ring > SHZA_RING_MAX || (SIZE_T)SHZA_DATA_OFFSET + s->ring > size || s->session >= SHZA_MAX_SESSIONS) goto fail;
-    s->data = (const uint8_t *)h + SHZA_DATA_OFFSET;
-    stream_rewind(s);
-    /* After a restart of this service the client's ring still holds unheard audio; positions carry on from there. */
-    s->src_read = SHZA_LOAD(&h->read_bytes) / s->block;
-    s->played = (double)SHZA_LOAD(&h->played_frames);
+    s->client = c;
+    s->session = (uint32_t)session;
+    s->event = event;
+    s->serial = ++next_serial;
     s->used = 1;
-    return 1;
-fail:
-    if (h) UnmapViewOfFile(h);
-    if (s->map) CloseHandle(s->map);
-    if (s->event) CloseHandle(s->event);
-    if (s->proc) CloseHandle(s->proc);
-    s->used = 0;
+    stream_rewind(s);
+    ++ctl->sessions[session].refs;
+    ring_total += s->ring;
+    a->slot = i;
+    a->serial = s->serial;
+    a->ring_bytes = s->ring;
+    *map = s->map;
     return 0;
+}
+
+static void select_output(uint32_t id)
+{
+    if (id == selected) return;
+    selected = id;
+    SHZA_STORE(&ctl->selected_output, id);
+    default_fx();
 }
 
 static void output_drop(uint32_t i)
@@ -349,107 +361,218 @@ static void output_drop(uint32_t i)
     output_t *o = &outputs[i];
     if (!o->used) return;
     if (sink_id == i + 1) { sink_close(); sink_id = 0; }
+    if (selected == i + 1) select_output(0);
+    ctl->outputs[i].present = 0;
     UnmapViewOfFile(o->h);
     CloseHandle(o->map);
     CloseHandle(o->event);
-    if (o->proc) CloseHandle(o->proc);
     o->used = 0;
 }
 
-static int output_attach(uint32_t i, uint32_t pid, uint32_t serial)
+static DWORD output_open(uint32_t c, const shza_hello *q, HANDLE event, shza_reply *a, HANDLE *map)
 {
-    output_t *o = &outputs[i];
-    WCHAR name[64];
-    SIZE_T size = 0;
+    output_t *o;
+    uint32_t i, k;
+    for (i = 0; i < SHZA_MAX_OUTPUTS && outputs[i].used; ++i) { }
+    if (i == SHZA_MAX_OUTPUTS) return ERROR_TOO_MANY_OPEN_FILES;
+    o = &outputs[i];
     memset(o, 0, sizeof *o);
-    o->pid = pid;
-    o->serial = serial;
-    o->proc = OpenProcess(SYNCHRONIZE, FALSE, pid);
-    object_name(name, SHZA_NAME_OUTPUT, pid, serial);
-    o->h = map_section(name, &o->map, &size);
-    if (!o->h) goto fail;
-    object_name(name, SHZA_NAME_OUTPUT_EVENT, pid, serial);
-    o->event = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, name);
-    o->ring = o->h->ring_bytes;
-    if (!o->event || o->h->size != sizeof *o->h || o->h->version != SHZA_VERSION || o->ring < BLOCK * 16u || o->ring % 4u ||
-        o->ring > SHZA_RING_MAX || (SIZE_T)SHZA_DATA_OFFSET + o->ring > size) goto fail;
+    o->h = new_section(SHZA_OUTPUT_RING, &o->map);
+    if (!o->h) return ERROR_NOT_ENOUGH_MEMORY;
+    o->h->format = SHZA_FMT_S16;
+    o->h->channels = 2;
+    o->h->rate = SHZA_DEVICE_RATE;
+    o->h->block_align = 4;
     o->data = (uint8_t *)o->h + SHZA_DATA_OFFSET;
-    /* start empty: the provider plays what is mixed from now on */
-    SHZA_STORE(&o->h->write_bytes, SHZA_LOAD(&o->h->read_bytes));
+    o->client = c;
+    o->event = event;
+    o->serial = ++next_serial;
     o->used = 1;
-    return 1;
-fail:
-    if (o->h) UnmapViewOfFile(o->h);
-    if (o->map) CloseHandle(o->map);
-    if (o->event) CloseHandle(o->event);
-    if (o->proc) CloseHandle(o->proc);
+    for (k = 0; k + 1 < SHZA_NAME_CHARS && q->name[k]; ++k) ctl->outputs[i].name[k] = q->name[k];
+    for (; k < SHZA_NAME_CHARS; ++k) ctl->outputs[i].name[k] = 0;
+    ctl->outputs[i].present = 1;
+    select_output(i + 1);                       /* a newly connected device takes over, as headphones do */
+    a->slot = i;
+    a->serial = o->serial;
+    a->ring_bytes = SHZA_OUTPUT_RING;
+    *map = o->map;
     return 0;
 }
 
-/* Attaches new slots, releases closed ones and those of dead processes. Returns the number of slots in use. */
-static uint32_t scan(int check_processes)
+/* ---------------------------------------------------------------- clients */
+static void client_drop(uint32_t c)
 {
-    uint32_t i, live = 0;
-    if (!lock()) return 1;
-    for (i = 0; i < SHZA_MAX_STREAMS; ++i) {
-        shza_slot *slot = &ctl->streams[i];
-        const int32_t st = SHZA_LOAD(&slot->state);
-        stream_t *s = streams[i];
-        const int same = s && s->used && s->pid == slot->pid && s->serial == slot->serial;
-        if (s && s->used && !same) stream_drop(i);
-        if (st == SHZA_SLOT_FREE) { stream_drop(i); continue; }
-        if (st == SHZA_SLOT_CLOSING) { stream_drop(i); SHZA_STORE(&slot->state, SHZA_SLOT_FREE); continue; }
-        if (st != SHZA_SLOT_READY && st != SHZA_SLOT_OPEN) continue;
-        if (!streams[i] || !streams[i]->used) {
-            if (stream_attach(i, slot->pid, slot->serial)) SHZA_STORE(&slot->state, SHZA_SLOT_OPEN);
-            else { SHZA_STORE(&slot->state, SHZA_SLOT_FREE); continue; }
-        } else if (check_processes && process_gone(streams[i]->proc)) {
-            stream_drop(i);
-            SHZA_STORE(&slot->state, SHZA_SLOT_FREE);
-            continue;
-        }
-        ++live;
+    uint32_t i;
+    for (i = 0; i < SHZA_MAX_STREAMS; ++i) if (streams[i] && streams[i]->used && streams[i]->client == c) stream_drop(i);
+    for (i = 0; i < SHZA_MAX_OUTPUTS; ++i) if (outputs[i].used && outputs[i].client == c) output_drop(i);
+    CloseHandle(clients[c].life);
+    clients[c].used = 0;
+}
+
+/* Forgets clients whose port has no receiver any more (their process ended), and sessions nobody is left for. A call that
+ * does not wait is taken back at once, so nothing piles up on a living client's port. */
+static void probe_clients(void)
+{
+    uint32_t i, c;
+    for (c = 0; c < SHZA_MAX_CLIENTS; ++c) {
+        shz_port_msg q, r;
+        LARGE_INTEGER zero;
+        if (!clients[c].used) continue;
+        memset(&q, 0, sizeof q);
+        memset(&r, 0, sizeof r);
+        q.size = r.size = sizeof q;
+        zero.QuadPart = 0;
+        if ((uint32_t)NtShzPortCall(clients[c].life, &q, &r, &zero) == 0xC0000037u) client_drop(c);
     }
-    for (i = 0; i < SHZA_MAX_OUTPUTS; ++i) {
-        shza_slot *slot = &ctl->outputs[i].slot;
-        const int32_t st = SHZA_LOAD(&slot->state);
-        output_t *o = &outputs[i];
-        if (o->used && (o->pid != slot->pid || o->serial != slot->serial)) output_drop(i);
-        if (st == SHZA_SLOT_FREE) { output_drop(i); continue; }
-        if (st == SHZA_SLOT_CLOSING) { output_drop(i); SHZA_STORE(&slot->state, SHZA_SLOT_FREE); continue; }
-        if (st != SHZA_SLOT_READY && st != SHZA_SLOT_OPEN) continue;
-        if (!o->used) {
-            if (output_attach(i, slot->pid, slot->serial)) SHZA_STORE(&slot->state, SHZA_SLOT_OPEN);
-            else { SHZA_STORE(&slot->state, SHZA_SLOT_FREE); continue; }
-        } else if (check_processes && process_gone(o->proc)) {
-            output_drop(i);
-            if (ctl->selected_output == i + 1) ctl->selected_output = 0;
-            SHZA_STORE(&slot->state, SHZA_SLOT_FREE);
-            continue;
-        }
-        ++live;
+    for (i = 0; i < SHZA_MAX_SESSIONS; ++i) {
+        int alive = 0;
+        if (!ctl->sessions[i].pid) continue;
+        for (c = 0; c < SHZA_MAX_CLIENTS; ++c) if (clients[c].used && clients[c].pid == ctl->sessions[i].pid) alive = 1;
+        if (!alive) { ctl->sessions[i].pid = 0; ctl->sessions[i].refs = 0; }
     }
-    if (check_processes)                                           /* forget the sessions of programs that ended */
-        for (i = 0; i < SHZA_MAX_SESSIONS; ++i) {
-            shza_session *se = &ctl->sessions[i];
-            HANDLE p;
-            uint32_t k, used = 0;
-            if (!se->pid) continue;
-            p = OpenProcess(SYNCHRONIZE, FALSE, se->pid);
-            if (p && !process_gone(p)) { CloseHandle(p); continue; }
-            if (p) CloseHandle(p);
-            for (k = 0; k < SHZA_MAX_STREAMS; ++k)
-                if (ctl->streams[k].state != SHZA_SLOT_FREE && ctl->streams[k].pid == se->pid) used = 1;
-            if (!used) { se->pid = 0; se->refs = 0; }
+}
+
+static DWORD client_hello(const shz_port_msg *m, const shza_hello *q, HANDLE life)
+{
+    uint32_t c, free_at = SHZA_MAX_CLIENTS;
+    if (q->size != sizeof *q || q->version != SHZA_VERSION) return ERROR_REVISION_MISMATCH;
+    for (c = 0; c < SHZA_MAX_CLIENTS; ++c)         /* it connects again: what it had before is stale */
+        if (clients[c].used && clients[c].pid == m->sender_pid && clients[c].instance == q->instance) client_drop(c);
+    for (c = 0; c < SHZA_MAX_CLIENTS; ++c) if (!clients[c].used) { free_at = c; break; }
+    if (free_at == SHZA_MAX_CLIENTS) return ERROR_TOO_MANY_OPEN_FILES;
+    c = free_at;
+    clients[c].used = 1;
+    clients[c].pid = (uint32_t)m->sender_pid;
+    clients[c].instance = q->instance;
+    clients[c].life = life;
+    memcpy(clients[c].name, q->name, sizeof clients[c].name);
+    clients[c].name[SHZA_NAME_CHARS - 1] = 0;
+    if (m->sender_uid != fx_uid) SHZA_STORE(&ctl->profile_wanted, 1u);
+    return 0;
+}
+
+/* the hello of this copy of the client library, or (instance 0) any of this process' */
+static int client_of(uint32_t pid, uint64_t instance)
+{
+    uint32_t c;
+    for (c = 0; c < SHZA_MAX_CLIENTS; ++c)
+        if (clients[c].used && clients[c].pid == pid && (!instance || clients[c].instance == instance)) return (int)c;
+    return -1;
+}
+
+/* ---------------------------------------------------------------- the port */
+static void serve_one(const shz_port_msg *m, const unsigned char *data)
+{
+    const uint32_t pid = (uint32_t)m->sender_pid;
+    const int restricted = (m->sender_flags & (SHZ_PORT_SENDER_SANDBOXED | SHZ_PORT_SENDER_UNKNOWN)) != 0;
+    HANDLE given = m->handle_count ? (HANDLE)(uintptr_t)m->handles[0] : 0;
+    shz_port_msg r;
+    shza_reply a;
+    DWORD err = ERROR_INVALID_PARAMETER;
+    uint32_t i;
+    int c;
+
+    memset(&r, 0, sizeof r);
+    r.size = sizeof r;
+    memset(&a, 0, sizeof a);
+    for (i = 1; i < m->handle_count && i < SHZ_PORT_MAX_HANDLES; ++i) CloseHandle((HANDLE)(uintptr_t)m->handles[i]);
+    if (m->type == SHZA_MSG_HELLO) {
+        if (given && m->data_length == sizeof(shza_hello)) {
+            err = client_hello(m, (const shza_hello *)data, given);
+            if (!err) {
+                given = 0;
+                r.handle_count = 2;
+                r.handles[0] = (uint64_t)(uintptr_t)g_ctl_ro;
+                r.handles[1] = (uint64_t)(uintptr_t)g_wake_dup;
+            }
         }
-    ReleaseMutex(g_lock);
-    return live;
+    } else if ((c = client_of(pid, 0)) < 0) {
+        err = ERROR_ACCESS_DENIED;              /* everything else follows a hello */
+    } else if (m->type == SHZA_MSG_STREAM_OPEN || m->type == SHZA_MSG_OUTPUT_OPEN) {
+        HANDLE map = 0;
+        const int output = m->type == SHZA_MSG_OUTPUT_OPEN;
+        if (given && !output && m->data_length == sizeof(shza_stream_req)) {
+            const shza_stream_req *q = (const shza_stream_req *)data;
+            c = client_of(pid, q->instance);
+            err = c < 0 ? ERROR_ACCESS_DENIED : stream_open((uint32_t)c, q, given, &a, &map);
+        } else if (given && output && m->data_length == sizeof(shza_hello)) {
+            const shza_hello *q = (const shza_hello *)data;
+            c = client_of(pid, q->instance);
+            err = restricted || c < 0 ? ERROR_ACCESS_DENIED : output_open((uint32_t)c, q, given, &a, &map);
+        }
+        if (!err) {
+            given = 0;
+            r.handle_count = 1;
+            r.handles[0] = (uint64_t)(uintptr_t)map;
+        }
+    } else if (m->type == SHZA_MSG_STREAM_CLOSE && m->data_length == sizeof(shza_ref)) {
+        const shza_ref *q = (const shza_ref *)data;
+        if (q->slot < SHZA_MAX_STREAMS && streams[q->slot] && streams[q->slot]->used && streams[q->slot]->serial == q->serial &&
+            clients[streams[q->slot]->client].pid == pid) {
+            stream_drop(q->slot);
+            err = 0;
+        }
+    } else if (m->type == SHZA_MSG_OUTPUT_CLOSE && m->data_length == sizeof(shza_ref)) {
+        const shza_ref *q = (const shza_ref *)data;
+        if (q->slot < SHZA_MAX_OUTPUTS && outputs[q->slot].used && outputs[q->slot].serial == q->serial &&
+            clients[outputs[q->slot].client].pid == pid) {
+            output_drop(q->slot);
+            err = 0;
+        }
+    } else if (m->type == SHZA_MSG_SESSION_SET && m->data_length == sizeof(shza_session_req)) {
+        const shza_session_req *q = (const shza_session_req *)data;
+        const int s = restricted && q->pid != pid ? -1 : session_of(q->pid, clients[c].name, q->pid == pid);
+        err = restricted && q->pid != pid ? ERROR_ACCESS_DENIED : ERROR_NOT_FOUND;
+        if (s >= 0) {
+            ctl->sessions[s].volume = q->volume > SHZA_UNITY ? SHZA_UNITY : q->volume;
+            ctl->sessions[s].mute = q->mute ? 1u : 0u;
+            err = 0;
+        }
+    } else if ((m->type == SHZA_MSG_FX_SET || m->type == SHZA_MSG_OUTPUT_SELECT) && m->data_length == sizeof(shza_fx_req)) {
+        shza_fx_req q;
+        memcpy(&q, data, sizeof q);
+        if (restricted) err = ERROR_ACCESS_DENIED;
+        else if (q.have_fx && q.fx.size != sizeof q.fx) err = ERROR_REVISION_MISMATCH;
+        else if (m->type == SHZA_MSG_OUTPUT_SELECT &&
+                 (q.output > SHZA_MAX_OUTPUTS || (q.output && !outputs[q.output - 1].used))) err = ERROR_NOT_FOUND;
+        else {
+            if (m->type == SHZA_MSG_OUTPUT_SELECT) select_output(q.output);
+            if (q.have_fx && (!q.from_profile || ctl->profile_wanted)) {
+                apply_fx(&q.fx);
+                fx_uid = m->sender_uid;
+                SHZA_STORE(&ctl->profile_wanted, 0u);
+            }
+            err = 0;
+        }
+    }
+    if (given) CloseHandle(given);
+    a.error = err;
+    r.data = (uint64_t)(uintptr_t)&a;
+    r.data_length = sizeof a;
+    if (m->reply) NtShzPortReply((HANDLE)(uintptr_t)m->reply, &r);
+}
+
+static void serve_port(HANDLE port)
+{
+    static union { unsigned char bytes[SHZ_PORT_MAX_DATA]; uint64_t align; } in;
+    int n;
+    for (n = 0; n < 64; ++n) {                  /* a flood of requests must not starve the audio */
+        shz_port_msg m;
+        LARGE_INTEGER zero;
+        zero.QuadPart = 0;
+        memset(&m, 0, sizeof m);
+        m.size = sizeof m;
+        m.data = (uint64_t)(uintptr_t)in.bytes;
+        m.data_capacity = sizeof in.bytes;
+        if (NtShzPortReceive(port, &m, &zero) != 0) return;
+        serve_one(&m, in.bytes);
+    }
 }
 
 /* ---------------------------------------------------------------- mixing */
 static uint64_t ring_frames(const stream_t *s)
 {
-    const uint64_t bytes = SHZA_LOAD(&s->h->write_bytes) - s->h->read_bytes;
+    const uint64_t bytes = SHZA_LOAD(&s->h->write_bytes) - s->rd;
     return bytes > s->ring ? 0 : bytes / s->block;
 }
 
@@ -467,17 +590,19 @@ static double pending(const stream_t *s) { return (double)ring_frames(s) + ((dou
 static void handle_reset(stream_t *s)
 {
     const uint32_t req = SHZA_LOAD(&s->h->reset_req);
-    if (req == s->h->reset_ack) return;
-    SHZA_STORE(&s->h->read_bytes, SHZA_LOAD(&s->h->write_bytes));
+    if (req == s->acked) return;
+    s->rd = SHZA_LOAD(&s->h->write_bytes);
+    SHZA_STORE(&s->h->read_bytes, s->rd);
     stream_rewind(s);
     SHZA_STORE(&s->h->played_frames, 0);
+    s->acked = req;
     SHZA_STORE(&s->h->reset_ack, req);
     SetEvent(s->event);
 }
 
 static void feed(stream_t *s, uint32_t want)
 {
-    uint64_t r = s->h->read_bytes;
+    uint64_t r = s->rd;
     uint64_t avail = ring_frames(s);
     uint32_t drop;
     const uint32_t first_needed = (uint32_t)s->pos;
@@ -502,6 +627,7 @@ static void feed(stream_t *s, uint32_t want)
         r += (uint64_t)n * s->block;
         avail -= n;
     }
+    s->rd = r;
     SHZA_STORE(&s->h->read_bytes, r);
 }
 
@@ -536,6 +662,7 @@ static int mix_block(void)
         uint32_t n, want;
         const shza_session *se;
         float gl, gr, peak, master;
+        uint32_t pid;
         if (!s || !s->used) continue;
         s->fed = 0;
         if (SHZA_LOAD(&s->h->paused) || pending(s) <= 0.0) continue;
@@ -547,7 +674,8 @@ static int mix_block(void)
         n = shza_resample(&s->filter, s->in, s->ch, s->in_count, &s->pos, step, tmp, BLOCK, urgent && !ring_frames(s));
         if (!n) continue;
         se = &ctl->sessions[s->session];
-        master = se->pid == s->pid ? (se->mute ? 0.0f : (float)se->volume / SHZA_UNITY) : 1.0f;
+        pid = clients[s->client].pid;
+        master = se->pid == pid ? (se->mute ? 0.0f : (float)se->volume / SHZA_UNITY) : 1.0f;
         gl = master * (float)SHZA_LOAD(&s->h->vol_l) / SHZA_UNITY;
         gr = master * (float)SHZA_LOAD(&s->h->vol_r) / SHZA_UNITY;
         if (!s->started) { s->gain_l = gl; s->gain_r = gr; s->started = 1; }
@@ -556,7 +684,7 @@ static int mix_block(void)
         s->gain_l = gl;
         s->gain_r = gr;
         s->fed = 1;
-        if (se->pid == s->pid) {
+        if (se->pid == pid) {
             const uint32_t q = peak >= 1.0f ? SHZA_UNITY : (uint32_t)(peak * SHZA_UNITY);
             if (q > se->peak) ctl->sessions[s->session].peak = q;
         }
@@ -612,7 +740,7 @@ static void publish(void)
             break;
         }
         if (played > s->played) s->played = played;
-        if (SHZA_LOAD(&s->h->reset_req) == s->h->reset_ack) {
+        if (SHZA_LOAD(&s->h->reset_req) == s->acked) {
             const uint64_t p = (uint64_t)(s->played + 0.001);
             if (p != s->h->played_frames) {
                 SHZA_STORE(&s->h->played_frames, p);
@@ -624,44 +752,48 @@ static void publish(void)
 
 int main(void)
 {
-    HANDLE instance, map;
-    uint64_t idle_since, silent_since, last_check = 0;
-    DWORD w;
+    HANDLE port, wait[2];
+    uint64_t idle_since, silent_since, last_probe = 0;
     uint32_t i;
 
-    instance = CreateMutexW(0, FALSE, SHZA_NAME_SERVER);
-    if (!instance) return 1;
-    w = WaitForSingleObject(instance, 0);
-    if (w != WAIT_OBJECT_0 && w != WAIT_ABANDONED) return 0;                        /* another mixer is running */
-    g_lock = CreateMutexW(0, FALSE, SHZA_NAME_LOCK);
-    g_wake = CreateEventW(0, FALSE, FALSE, SHZA_NAME_WAKE);
-    map = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, sizeof *ctl, SHZA_NAME_CONTROL);
-    ctl = map ? MapViewOfFile(map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof *ctl) : 0;
-    if (!g_lock || !g_wake || !ctl || !lock()) return 1;
-    if (!ctl->size) { ctl->version = SHZA_VERSION; ctl->size = sizeof *ctl; }
-    if (ctl->size != sizeof *ctl || ctl->version != SHZA_VERSION) return 1;
+    if (shz_service_checkin(SHZA_PORT, &port) < 0) return 1;      /* only shzlaunchd's instance serves */
+    g_wake = CreateEventW(0, FALSE, FALSE, 0);
+    g_ctlmap = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, sizeof *ctl, 0);
+    ctl = g_ctlmap ? MapViewOfFile(g_ctlmap, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof *ctl) : 0;
+    /* what clients get: the control section to read, the wake event to set */
+    if (!g_wake || !ctl ||
+        !DuplicateHandle(GetCurrentProcess(), g_ctlmap, GetCurrentProcess(), &g_ctl_ro, FILE_MAP_READ, FALSE, 0) ||
+        !DuplicateHandle(GetCurrentProcess(), g_wake, GetCurrentProcess(), &g_wake_dup, EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, 0))
+        return 1;
+    ctl->version = SHZA_VERSION;
+    ctl->size = sizeof *ctl;
     ctl->device_ok = 1;
+    default_fx();
     SHZA_STORE(&ctl->heartbeat_ms, GetTickCount64());
-    SHZA_STORE(&ctl->server_pid, GetCurrentProcessId());
-    fx_seen = SHZA_LOAD(&ctl->fx_seq);
-    load_profile();
-    ReleaseMutex(g_lock);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 
+    wait[0] = port;
+    wait[1] = g_wake;
     idle_since = silent_since = GetTickCount64();
     for (;;) {
         const uint64_t now = GetTickCount64();
-        const int check = now - last_check >= 250u;
-        const uint32_t live = scan(check);
-        uint32_t want, n;
+        uint32_t want, n, live = 0;
         int playing = 0;
-        if (check) last_check = now;
         SHZA_STORE(&ctl->heartbeat_ms, now);
+        serve_port(port);
+        if (now - last_probe >= PROBE_MS) { last_probe = now; probe_clients(); }
 
-        want = ctl->selected_output;
-        if (want > SHZA_MAX_OUTPUTS || (want && !outputs[want - 1].used)) want = 0;
-        if (want != sink_id && lock()) { sink_close(); sink_id = want; queue_target = QUEUE_MIN; load_profile(); ReleaseMutex(g_lock); }
-        apply_fx();
+        want = selected;
+        if (want != sink_id) {
+            sink_close();
+            sink_id = want;
+            queue_target = QUEUE_MIN;
+            if (want) {                                  /* an external output starts from where its reader is */
+                output_t *o = &outputs[want - 1];
+                o->wr = o->base = SHZA_LOAD(&o->h->read_bytes);
+                SHZA_STORE(&o->h->write_bytes, o->wr);
+            }
+        }
 
         for (i = 0; i < SHZA_MAX_STREAMS; ++i) if (streams[i] && streams[i]->used) handle_reset(streams[i]);
         sink_poll();
@@ -677,22 +809,12 @@ int main(void)
             ctl->peak_left = ctl->peak_right = 0;
             if (dev_handle && now - silent_since >= IDLE_DEVICE_MS) { sink_close(); queue_target = QUEUE_MIN; }
         }
+        for (i = 0; i < SHZA_MAX_CLIENTS; ++i) live += clients[i].used != 0;
         if (live) idle_since = now;
-        else if (now - idle_since >= IDLE_EXIT_MS && lock()) {
-            uint32_t used = 0;
-            for (i = 0; i < SHZA_MAX_STREAMS; ++i) if (ctl->streams[i].state != SHZA_SLOT_FREE) used = 1;
-            for (i = 0; i < SHZA_MAX_OUTPUTS; ++i) if (ctl->outputs[i].slot.state != SHZA_SLOT_FREE) used = 1;
-            if (!used) {
-                sink_close();
-                SHZA_STORE(&ctl->server_pid, 0);
-                ReleaseMutex(g_lock);
-                break;
-            }
-            ReleaseMutex(g_lock);
-            idle_since = now;
-        }
-        WaitForSingleObject(g_wake, playing || sink_queued ? 3 : 50);
+        else if (now - idle_since >= IDLE_EXIT_MS) break;       /* a request arriving now waits on the port */
+        WaitForMultipleObjects(2, wait, FALSE, playing || sink_queued ? 3 : 50);
     }
-    ReleaseMutex(instance);
+    sink_close();
+    SHZA_STORE(&ctl->heartbeat_ms, 0);
     return 0;
 }

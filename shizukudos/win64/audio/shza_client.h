@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * Client of the ShizukuOS audio service (shza_proto.h). Built into each module that plays sound (winmm, mmdevapi, dsound,
- * xaudio2) and into services that provide an output device (Bluetooth). Starts SHZAUDIO.EXE when none is running and
- * restarts it if it dies. All calls on one stream must be serialised by the caller; different streams are independent. */
+ * xaudio2) and into services that provide an output device (Bluetooth). shzlaunchd starts the mixer on the first request
+ * and again if it dies; open streams reconnect and carry on. All calls on one stream must be serialised by the caller;
+ * different streams are independent. */
 #ifndef SHZA_CLIENT_H
 #define SHZA_CLIENT_H
 #include <windows.h>
@@ -31,7 +32,7 @@ void shza_reset(shza_stream *s);                        /* drops what is queued;
 void shza_set_volume(shza_stream *s, uint32_t left, uint32_t right);          /* 0..SHZA_UNITY */
 void shza_get_volume(shza_stream *s, uint32_t *left, uint32_t *right);
 void shza_set_rate_scale(shza_stream *s, uint32_t scale);                    /* 16.16, 1/16x..16x */
-/* Waits until the mixer made progress or `ms` passed, and revives the mixer if it died. */
+/* Waits until the mixer made progress or `ms` passed, and reconnects if the mixer died. */
 void shza_wait(shza_stream *s, uint32_t ms);
 HANDLE shza_wake_event(shza_stream *s);                 /* auto-reset, signalled on progress */
 
@@ -46,7 +47,8 @@ uint32_t shza_outputs(uint32_t *ids, uint16_t (*names)[SHZA_NAME_CHARS], uint32_
 uint32_t shza_selected_output(void);
 int shza_select_output(uint32_t id);
 
-/* ---- sound processing of the output now in use; setting also saves it as that device's profile */
+/* ---- sound processing of the output now in use; setting also saves it as that device's profile of this user
+ * (the mixer itself keeps nothing on disk: it runs as a system service). */
 void shza_fx_defaults_params(shza_fx_params *p);
 int shza_fx_get(shza_fx_params *p);
 int shza_fx_set_params(const shza_fx_params *p);

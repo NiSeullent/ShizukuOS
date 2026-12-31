@@ -4,11 +4,15 @@
  *   A  two processes together: 440 Hz left only (44.1 kHz s16) + 1000 Hz both (child, 22.05 kHz mono)     2.0 s
  *   B  3000 Hz, 96 kHz float, stream volume one half                                                     1.0 s
  *   C  600 Hz on the centre channel only of a 5.1 stream                                                  1.0 s
+ *   D  700 Hz while the mixer is killed: shzlaunchd starts a new one and the stream carries on            2.0 s
+ *   E  800 Hz on both channels with the balance setting hard right                                        1.0 s
+ *   F  900 Hz with this program's volume in the mixer at one half                                         1.0 s
  * each part followed by 0.5 s of silence. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <mmsystem.h>
 #include "u_check.h"
+#include "../audio/shza_client.c"          /* the mixer's own API: settings and per-program volume */
 
 #define PI 3.14159265358979323846
 
@@ -64,6 +68,20 @@ static DWORD played(HWAVEOUT wo)
     MMTIME t;
     t.wType = TIME_SAMPLES;
     return waveOutGetPosition(wo, &t, sizeof t) == MMSYSERR_NOERROR && t.wType == TIME_SAMPLES ? t.u.sample : 0;
+}
+
+/* what shzlaunchd knows about the mixer */
+static shz_service_status mixer_status(void)
+{
+    shz_service_status st;
+    HANDLE launchd = 0;
+    uint32_t got = 0;
+    memset(&st, 0, sizeof st);
+    if (NtShzPortOpen(&launchd, SHZ_LAUNCHD_PORT, 0) < 0) return st;
+    if (shz_port_request(launchd, SHZ_LAUNCHD_STATUS, "shz.audio", 10, &st, sizeof st, &got, 5000) < 0 || got != sizeof st)
+        memset(&st, 0, sizeof st);
+    CloseHandle(launchd);
+    return st;
 }
 
 static int child(void)
@@ -191,5 +209,80 @@ int main(int argc, char **argv)
         waveOutUnprepareHeader(wo, &h, sizeof h);
     }
     U_CHECK("close", waveOutClose(wo) == 0);
+    Sleep(500);
+
+    set_fmt(&f, WAVE_FORMAT_PCM, 2, 48000, 16);
+    n = waveOutOpen(&wo, WAVE_MAPPER, &f, 0, 0, CALLBACK_NULL);
+    U_CHECKF("D: open", n == 0, "mmr %u", n);
+    frames = 96000;
+    p = tone(&f, 700, 0.3, 3u, frames);
+    {
+        const shz_service_status before = mixer_status();
+        shz_service_status after;
+        WAVEHDR h;
+        HANDLE mixer;
+        DWORD t0;
+        U_CHECKF("D: the mixer runs as a shzlaunchd service", before.running && before.pid, "running %u, pid %u",
+                 (unsigned)before.running, (unsigned)before.pid);
+        memset(&h, 0, sizeof h);
+        h.lpData = p;
+        h.dwBufferLength = frames * f.nBlockAlign;
+        t0 = GetTickCount();
+        U_CHECK("D: queued", !waveOutPrepareHeader(wo, &h, sizeof h) && !waveOutWrite(wo, &h, sizeof h));
+        Sleep(700);
+        mixer = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, before.pid);
+        U_CHECKF("D: kill the mixer in mid playback", mixer && TerminateProcess(mixer, 9) &&
+                 WaitForSingleObject(mixer, 5000) == WAIT_OBJECT_0, "error %lu", (unsigned long)GetLastError());
+        if (mixer) CloseHandle(mixer);
+        U_CHECK("D: playback still completes", wait_done(&h.dwFlags, 15000));
+        ms = GetTickCount() - t0;
+        after = mixer_status();
+        U_CHECKF("D: a new mixer was started", after.running && after.pid != before.pid && after.starts == before.starts + 1,
+                 "pid %u, start %u", (unsigned)after.pid, (unsigned)after.starts);
+        U_CHECKF("D: took about 2 s plus the restart", ms >= 1700 && ms < 6000, "%lu ms", (unsigned long)ms);
+        U_CHECKF("D: position counts every source frame", played(wo) == frames, "%lu of %lu", (unsigned long)played(wo),
+                 (unsigned long)frames);
+        waveOutUnprepareHeader(wo, &h, sizeof h);
+    }
+    U_CHECK("D: close", waveOutClose(wo) == 0);
+    Sleep(500);
+    set_fmt(&f, WAVE_FORMAT_PCM, 2, 48000, 16);
+    frames = 48000;
+    {
+        shza_fx_params fxp;
+        shza_session ses[8];
+        uint32_t i, count, mine = 0, ml = 0, mr = 0, vol2 = 0;
+        WAVEHDR h;
+        U_CHECK("E: read the sound settings", shza_fx_get(&fxp) && fxp.size == sizeof fxp);
+        fxp.balance = 1.0f;
+        U_CHECKF("E: change them (and save them for this user)", shza_fx_set_params(&fxp), "error %lu", (unsigned long)GetLastError());
+        n = waveOutOpen(&wo, WAVE_MAPPER, &f, 0, 0, CALLBACK_NULL);
+        p = tone(&f, 800, 0.3, 3u, frames);
+        memset(&h, 0, sizeof h);
+        h.lpData = p;
+        h.dwBufferLength = frames * f.nBlockAlign;
+        U_CHECK("E: playing", !n && !waveOutPrepareHeader(wo, &h, sizeof h) && !waveOutWrite(wo, &h, sizeof h));
+        Sleep(400);
+        shza_meter(&ml, &mr);
+        U_CHECKF("E: the meters follow the settings", mr > SHZA_UNITY / 5 && ml < SHZA_UNITY / 100, "left %u, right %u",
+                 (unsigned)ml, (unsigned)mr);
+        count = shza_sessions(ses, 8);
+        for (i = 0; i < count; ++i) mine |= ses[i].pid == GetCurrentProcessId();
+        U_CHECKF("E: this program is listed in the volume mixer", mine, "%u session(s)", (unsigned)count);
+        U_CHECK("E: done", wait_done(&h.dwFlags, 15000));
+        waveOutUnprepareHeader(wo, &h, sizeof h);
+        waveOutClose(wo);
+        fxp.balance = 0.0f;
+        U_CHECK("E: settings restored", shza_fx_set_params(&fxp));
+        Sleep(500);
+        U_CHECK("F: half volume for this program", shza_session_set(0, SHZA_UNITY / 2, 0) && shza_session_get(0, &vol2, 0, 0) &&
+                vol2 == SHZA_UNITY / 2);
+        n = waveOutOpen(&wo, WAVE_MAPPER, &f, 0, 0, CALLBACK_NULL);
+        p = tone(&f, 900, 0.4, 3u, frames);
+        ms = play(wo, p, frames * f.nBlockAlign, &ok);
+        U_CHECKF("F: played", !n && ok, "%lu ms", (unsigned long)ms);
+        waveOutClose(wo);
+        U_CHECK("F: volume restored", shza_session_set(0, SHZA_UNITY, 0));
+    }
     return u_finish("t_u_mix");
 }

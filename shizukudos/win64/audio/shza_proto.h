@@ -1,47 +1,38 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * ShizukuOS audio service protocol v1: what the mixer (apps/shzaudio, SHZAUDIO.EXE) and its clients (shza_client.c, inside
- * winmm, mmdevapi, dsound, xaudio2 and the Bluetooth service) share. Everything is named shared memory and events; there
- * is no kernel part beyond NtShzSound, which only the mixer uses for playback.
+ * ShizukuOS audio service protocol v2: what the mixer (apps/shzaudio, SHZAUDIO.EXE) and its clients (shza_client.c, inside
+ * winmm, mmdevapi, dsound, xaudio2 and the Bluetooth service) share. There is no kernel part beyond NtShzSound, which only
+ * the mixer uses for playback.
  *
- *   control section  SHZA_NAME_CONTROL   one per system: slots of the streams and external outputs, per-process sessions
- *   stream section   SHZA_NAME_STREAM    one per stream: header + a single-producer (client) single-consumer (mixer) ring
- *   output section   SHZA_NAME_OUTPUT    one per external output: the same, with the mixer as producer
+ * Control goes over the port "shz.audio" (docs/SERVICES.md; shzlaunchd starts the mixer on the first message). Audio goes
+ * through shared memory whose sections the mixer creates and hands out in its replies, so nothing has a public name:
  *
- * Both sides treat every shared field as untrusted: sizes are fixed at open time, positions are checked before use.
+ *   control section  one per mixer, read only for clients: meters, sessions, outputs, the sound settings in use
+ *   stream section   one per stream: header + a single-producer (client) single-consumer (mixer) ring
+ *   output section   one per external output: the same, with the mixer as producer
+ *
+ * The mixer treats every field a client can write as untrusted: formats and sizes are fixed by the open request, never
+ * read back from shared memory, and positions are checked before use. Who is asking comes from the kernel (sender_pid,
+ * sender_flags), never from the message.
  */
 #ifndef SHZA_PROTO_H
 #define SHZA_PROTO_H
 #include <stdint.h>
 
-#define SHZA_VERSION 1u
+#define SHZA_VERSION 2u
 #define SHZA_DEVICE_RATE 48000u
 #define SHZA_UNITY 0x10000u                 /* volume and rate-scale fixed point (16.16) */
 #define SHZA_MAX_STREAMS 48u
 #define SHZA_MAX_SESSIONS 32u
+#define SHZA_MAX_CLIENTS 32u
 #define SHZA_MAX_OUTPUTS 4u
 #define SHZA_NAME_CHARS 40u
 #define SHZA_RING_MAX (4u * 1024u * 1024u)
+#define SHZA_RINGS_TOTAL_MAX (32u * 1024u * 1024u)   /* all stream rings together */
+#define SHZA_OUTPUT_RING (8192u * 4u)
 #define SHZA_DATA_OFFSET 128u
-
-#define SHZA_NAME_CONTROL L"ShzAudio.v1.Control"
-#define SHZA_NAME_LOCK L"ShzAudio.v1.Lock"
-#define SHZA_NAME_WAKE L"ShzAudio.v1.Wake"
-#define SHZA_NAME_SERVER L"ShzAudio.v1.Server"
-/* + L"<pid>.<serial>" */
-#define SHZA_NAME_STREAM L"ShzAudio.v1.S"
-#define SHZA_NAME_STREAM_EVENT L"ShzAudio.v1.E"
-#define SHZA_NAME_OUTPUT L"ShzAudio.v1.O"
-#define SHZA_NAME_OUTPUT_EVENT L"ShzAudio.v1.P"
+#define SHZA_PORT "shz.audio"
 
 enum { SHZA_FMT_U8 = 1, SHZA_FMT_S16, SHZA_FMT_S24, SHZA_FMT_S32, SHZA_FMT_F32 };
-
-enum {
-    SHZA_SLOT_FREE = 0,
-    SHZA_SLOT_SETUP,        /* a client is filling it (under the lock) */
-    SHZA_SLOT_READY,        /* published: the mixer has not attached yet */
-    SHZA_SLOT_OPEN,         /* the mixer is attached */
-    SHZA_SLOT_CLOSING       /* the client is gone: the mixer detaches and frees it */
-};
 
 /* ---- sound processing settings (shza_fx.h) */
 #define SHZA_EQ_BANDS 10u               /* 31 62 125 250 500 1k 2k 4k 8k 16k Hz */
@@ -76,45 +67,73 @@ typedef struct {
 } shza_fx_params;
 
 typedef struct {
-    volatile int32_t state;
-    uint32_t pid, serial;
-} shza_slot;
-
-typedef struct {
     uint32_t pid;                           /* 0: free */
     uint32_t refs;                          /* open streams of this process */
-    volatile uint32_t volume;               /* 0..SHZA_UNITY */
-    volatile uint32_t mute;
-    volatile uint32_t peak;                 /* 0..SHZA_UNITY, written by the mixer */
+    uint32_t volume;                        /* 0..SHZA_UNITY */
+    uint32_t mute;
+    uint32_t peak;                          /* 0..SHZA_UNITY */
     uint16_t name[SHZA_NAME_CHARS];         /* executable base name */
 } shza_session;
 
 typedef struct {
-    shza_slot slot;
+    uint32_t present;
     uint16_t name[SHZA_NAME_CHARS];         /* shown to the user */
-} shza_output_slot;
+} shza_output_info;
+
+typedef struct {                            /* written by the mixer only */
+    uint32_t size, version;
+    volatile uint64_t heartbeat_ms;         /* GetTickCount64 of the mixer's last loop turn; 0 once it has gone */
+    volatile uint32_t device_ok;            /* the built-in device accepted the last operation */
+    volatile uint32_t selected_output;      /* 0 = built-in device, else 1 + index into outputs[] */
+    volatile uint32_t peak_left, peak_right;
+    volatile uint32_t underruns;            /* times the device ran dry while streams were playing */
+    volatile uint32_t profile_wanted;       /* no saved settings were sent for the output now in use */
+    volatile uint32_t fx_seq;               /* odd while fx is being written */
+    shza_fx_params fx;                      /* settings in use */
+    shza_output_info outputs[SHZA_MAX_OUTPUTS];
+    shza_session sessions[SHZA_MAX_SESSIONS];
+} shza_control;
+
+/* ---- port messages (shz_port_msg.type); every one is a call, answered with shza_reply */
+enum {
+    SHZA_MSG_HELLO = 1,         /* shza_hello; handles[0]: send right of a port the client keeps open while it lives.
+                                   reply handles: control section (read only), the mixer's wake event */
+    SHZA_MSG_STREAM_OPEN,       /* shza_stream_req; handles[0]: progress event. reply handles[0]: stream section */
+    SHZA_MSG_STREAM_CLOSE,      /* shza_ref */
+    SHZA_MSG_SESSION_SET,       /* shza_session_req */
+    SHZA_MSG_FX_SET,            /* shza_fx_req */
+    SHZA_MSG_OUTPUT_SELECT,     /* shza_fx_req: the output and, when the client has one, its saved settings */
+    SHZA_MSG_OUTPUT_OPEN,       /* shza_hello (the name of the device); handles[0]: data event. reply handles[0]: section */
+    SHZA_MSG_OUTPUT_CLOSE       /* shza_ref */
+};
 
 typedef struct {
     uint32_t size, version;
-    volatile uint32_t server_pid;           /* 0: no mixer is running */
-    volatile uint64_t heartbeat_ms;         /* GetTickCount64 of the mixer's last loop turn */
-    volatile uint32_t device_ok;            /* the built-in device accepted the last operation */
-    volatile uint32_t selected_output;      /* 0 = built-in device, else 1 + index into outputs[] */
-    volatile uint32_t next_serial;
-    volatile uint32_t peak_left, peak_right;
-    volatile uint32_t underruns;            /* times the device ran dry while streams were playing */
-    volatile uint32_t fx_seq;               /* bumped by whoever changes fx (under the lock) */
-    shza_fx_params fx;                      /* settings in use for the selected output */
-    shza_slot streams[SHZA_MAX_STREAMS];
-    shza_output_slot outputs[SHZA_MAX_OUTPUTS];
-    shza_session sessions[SHZA_MAX_SESSIONS];
-} shza_control;
+    uint64_t instance;          /* distinguishes two copies of the client library in one process */
+    uint16_t name[SHZA_NAME_CHARS];
+} shza_hello;
+
+typedef struct { uint64_t instance; uint32_t format, channels, rate, ring_bytes; } shza_stream_req;
+typedef struct { uint32_t slot, serial; } shza_ref;
+typedef struct { uint32_t pid, volume, mute; } shza_session_req;
+typedef struct {
+    uint32_t output;            /* OUTPUT_SELECT: the output to use; FX_SET: ignored */
+    uint32_t have_fx;
+    uint32_t from_profile;      /* FX_SET answering profile_wanted: ignored if somebody else already answered */
+    shza_fx_params fx;
+} shza_fx_req;
+
+typedef struct {
+    uint32_t error;             /* 0, or a Win32 error code */
+    uint32_t slot, serial;
+    uint32_t ring_bytes;
+} shza_reply;
 
 typedef struct {
     uint32_t size, version;
     uint32_t format, channels, rate, block_align;
     uint32_t ring_bytes;                    /* a multiple of block_align */
-    uint32_t session;                       /* index into sessions[] */
+    uint32_t reserved;
     volatile uint32_t paused;
     volatile uint32_t reset_req, reset_ack; /* client bumps req; the mixer empties the stream and copies it to ack */
     volatile uint32_t vol_l, vol_r;         /* stream volume, 0..SHZA_UNITY */

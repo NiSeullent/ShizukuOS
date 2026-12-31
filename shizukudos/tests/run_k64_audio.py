@@ -116,12 +116,24 @@ def check(results, name, ok, detail):
     print(f"{'PASS' if ok else 'FAIL'}: {name}  [{detail}]")
 
 
-def analyse_mix(x, results):
-    seg = parts(x)
-    check(results, "three separate parts were played", len(seg) == 3, f"{[(round(a / 48000, 2), round(b / 48000, 2)) for a, b in seg]}")
-    if len(seg) != 3:
+def analyse_mix(x, results, card="ac97"):
+    # QEMU's HDA model records nothing while the stream is stopped, so the pauses between the parts shrink there
+    seg = parts(x, 0.2 if card == "ac97" else 0.04)
+    check(results, "the parts were played separately", len(seg) >= 4, f"{[(round(a / 48000, 2), round(b / 48000, 2)) for a, b in seg]}")
+    if len(seg) < 4:
         return
-    (a0, a1), (b0, b1), (c0, c1) = seg
+    (a0, a1), (b0, b1), (c0, c1) = seg[:3]
+    # D: the mixer is killed half way; the parts after C up to the last two are this tone, with the restart's gap in it
+    if len(seg) < 6:
+        check(results, "parts D, E and F were played", False, f"{len(seg)} parts")
+        return
+    (e0, e1), (f0, f1) = seg[-2:]
+    seg = seg[:-2]
+    d = np.concatenate([x[a:b] for a, b in seg[3:]])
+    heard = sum(amplitude(d[i:i + 4800, 0], 700) > 0.1 for i in range(0, len(d) - 4799, 4800)) / 10.0
+    check(results, "D: 700 Hz before and after the mixer was killed", 1.6 <= heard <= 2.3, f"{heard:.1f} s of 2.0 s")
+    gap = (len(x[seg[3][0]:seg[-1][1]]) - len(d)) / 48000.0
+    check(results, "D: the restart interrupts for less than 2 s", gap < 2.0, f"{gap:.2f} s silent")
     mid = x[a0 + 9600:a1 - 9600]
     l440, r440 = amplitude(mid[:, 0], 440), amplitude(mid[:, 1], 440)
     l1k, r1k = amplitude(mid[:, 0], 1000), amplitude(mid[:, 1], 1000)
@@ -148,6 +160,13 @@ def analyse_mix(x, results):
     cl, cr = amplitude(mid[:, 0], 600), amplitude(mid[:, 1], 600)
     check(results, "C: the 5.1 centre reaches both speakers", abs(cl / gain - 0.212) < 0.01 and abs(cr - cl) < 0.005,
           f"{cl / gain:.3f} {cr / gain:.3f} of 0.212 expected")
+    mid = x[e0 + 4800:e1 - 4800]
+    el, er = amplitude(mid[:, 0], 800), amplitude(mid[:, 1], 800)
+    check(results, "E: the balance setting silences the left side", el < 0.002 and abs(er / gain - 0.3) < 0.01,
+          f"{el / gain:.4f} {er / gain:.3f} of 0.300")
+    mid = x[f0 + 4800:f1 - 4800]
+    half = amplitude(mid[:, 0], 900)
+    check(results, "F: the program volume halves its sound", abs(half / gain - 0.2) < 0.01, f"{half / gain:.3f} of 0.200 expected")
 
 
 TESTS = {"mix": ("C:\\SHZ\\TESTS\\T_U_MIX.EXE", "t_u_mix", analyse_mix),
@@ -176,7 +195,7 @@ def main():
     if analyse is None:
         pass
     elif wav.exists() and wav.stat().st_size > 44:
-        analyse(read_wav(wav), results)
+        analyse(read_wav(wav), results, args.card)
     else:
         check(results, "the card played something", False, "no captured audio")
     failed = sum(not r["ok"] for r in results)
