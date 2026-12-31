@@ -14,7 +14,7 @@ static const char HLSL[] =
     "  o.p = float4(t.x * 0.75 - 0.75, 0.75 - t.y * 0.75, 0, 1); o.uv = t; return o; }\n"
     "Texture2D tex : register(t0); SamplerState smp : register(s0);\n"
     "float4 ps(V v) : SV_Target { return tex.Sample(smp, v.uv) * float4(0, 1, 0, 1); }\n"
-    "RWStructuredBuffer<uint> data : register(u0);\n"
+    "RWBuffer<uint> data : register(u0);\n"
     "[numthreads(64, 1, 1)] void cs(uint3 id : SV_DispatchThreadID) { data[id.x] = id.x * id.x + 7; }\n";
 
 static ID3DBlob *compile(const char *entry, const char *target)
@@ -30,15 +30,16 @@ static ID3DBlob *compile(const char *entry, const char *target)
 static void compute(ID3D11Device *d, ID3D11DeviceContext *c)
 {
     enum { N = 256 };
-    D3D11_BUFFER_DESC bd = {N * 4, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0,
-                            D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 4};
+    /* A typed buffer: the vkd3d HLSL compiler behind d3dcompiler_47 cannot store into structured buffers yet. */
+    D3D11_BUFFER_DESC bd = {N * 4, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0, 0};
+    D3D11_UNORDERED_ACCESS_VIEW_DESC view = {DXGI_FORMAT_R32_UINT, D3D11_UAV_DIMENSION_BUFFER, {.Buffer = {0, N, 0}}};
     ID3D11Buffer *buf = NULL, *staging = NULL;
     ID3D11UnorderedAccessView *uav = NULL;
     ID3D11ComputeShader *cs = NULL;
     ID3DBlob *code = compile("cs", "cs_5_0");
     if (!code || !HR(ID3D11Device_CreateComputeShader(d, PTR(code), LEN(code), NULL, &cs))) return;
     HR(ID3D11Device_CreateBuffer(d, &bd, NULL, &buf));
-    HR(ID3D11Device_CreateUnorderedAccessView(d, (ID3D11Resource *)buf, NULL, &uav));
+    HR(ID3D11Device_CreateUnorderedAccessView(d, (ID3D11Resource *)buf, &view, &uav));
     bd.Usage = D3D11_USAGE_STAGING;
     bd.BindFlags = 0;
     bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;

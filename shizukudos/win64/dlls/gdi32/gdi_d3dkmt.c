@@ -9,18 +9,13 @@
 
 #define SHZ_STATUS_NOT_SUPPORTED ((LONG)0xC00000BB)
 
-DLLAPI LONG WINAPI D3DKMTCloseAdapter(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
 DLLAPI LONG WINAPI D3DKMTCreateDCFromMemory(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
-DLLAPI LONG WINAPI D3DKMTCreateDevice(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
 DLLAPI LONG WINAPI D3DKMTCreateKeyedMutex2(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
 DLLAPI LONG WINAPI D3DKMTDestroyAllocation(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
 DLLAPI LONG WINAPI D3DKMTDestroyDCFromMemory(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
-DLLAPI LONG WINAPI D3DKMTDestroyDevice(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
 DLLAPI LONG WINAPI D3DKMTDestroyKeyedMutex(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
 DLLAPI LONG WINAPI D3DKMTDestroySynchronizationObject(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
 DLLAPI LONG WINAPI D3DKMTEscape(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
-DLLAPI LONG WINAPI D3DKMTOpenAdapterFromGdiDisplayName(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
-DLLAPI LONG WINAPI D3DKMTOpenAdapterFromLuid(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
 DLLAPI LONG WINAPI D3DKMTOpenKeyedMutex(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
 DLLAPI LONG WINAPI D3DKMTOpenResource2(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
 DLLAPI LONG WINAPI D3DKMTOpenResourceFromNtHandle(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
@@ -29,8 +24,45 @@ DLLAPI LONG WINAPI D3DKMTOpenSynchronizationObject(void *args) { (void)args; ret
 DLLAPI LONG WINAPI D3DKMTQueryResourceInfo(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
 DLLAPI LONG WINAPI D3DKMTQueryResourceInfoFromNtHandle(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
 DLLAPI LONG WINAPI D3DKMTQueryVideoMemoryInfo(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
-DLLAPI LONG WINAPI D3DKMTSetVidPnSourceOwner(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
 DLLAPI LONG WINAPI D3DKMTShareObjects(void *args) { (void)args; return SHZ_STATUS_NOT_SUPPORTED; }
+
+/* The one display adapter and its device: wined3d (Direct3D 8, 9 and DirectDraw) refuses to start unless these open.
+ * The handles carry no kernel object; sharing and memory queries above and below still report "not supported".
+ * The structures are the head of the d3dkmthk.h ones, up to the last member written here. */
+#define SHZ_KMT_ADAPTER 0x40000001u
+#define SHZ_KMT_DEVICE 0x40000002u
+typedef struct { LUID luid; UINT adapter; } shz_kmt_open_luid;
+typedef struct { WCHAR name[32]; UINT adapter; LUID luid; UINT source; } shz_kmt_open_name;
+typedef struct { void *adapter; UINT flags; UINT device; } shz_kmt_create_device;
+
+DLLAPI LONG WINAPI D3DKMTOpenAdapterFromLuid(shz_kmt_open_luid *args)
+{
+    if (!args) return SHZ_STATUS_NOT_SUPPORTED;
+    args->adapter = SHZ_KMT_ADAPTER;
+    return 0;
+}
+
+DLLAPI LONG WINAPI D3DKMTOpenAdapterFromGdiDisplayName(shz_kmt_open_name *args)
+{
+    if (!args) return SHZ_STATUS_NOT_SUPPORTED;
+    args->adapter = SHZ_KMT_ADAPTER;
+    args->luid.LowPart = SHZ_KMT_ADAPTER;
+    args->luid.HighPart = 0;
+    args->source = 0;
+    return 0;
+}
+
+DLLAPI LONG WINAPI D3DKMTCreateDevice(shz_kmt_create_device *args)
+{
+    if (!args) return SHZ_STATUS_NOT_SUPPORTED;
+    args->device = SHZ_KMT_DEVICE;
+    return 0;
+}
+
+DLLAPI LONG WINAPI D3DKMTCloseAdapter(void *args) { (void)args; return 0; }
+DLLAPI LONG WINAPI D3DKMTDestroyDevice(void *args) { (void)args; return 0; }
+/* Exclusive full-screen ownership: nothing else draws to the screen on the program's behalf, so it is granted. */
+DLLAPI LONG WINAPI D3DKMTSetVidPnSourceOwner(void *args) { (void)args; return 0; }
 
 /* Outline text (wglUseFontOutlines, glyph bitmaps): the FreeType-backed text engine does not expose outlines yet. */
 DLLAPI DWORD WINAPI GetGlyphOutlineW(HDC dc, UINT ch, UINT format, GLYPHMETRICS *gm, DWORD size,
