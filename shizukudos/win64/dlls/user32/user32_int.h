@@ -83,7 +83,7 @@ LRESULT u32_def_touch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, int *handled); 
 void u32_title_art(HWND hwnd);                       /* the caption title for the composed desktop (no-op otherwise) */
 
 /* user32_sys.c */
-void u32_private_message(const shz_msg_t *m);       /* SHZ_WM_SENDCB / SHZ_WM_ASYNCSHOW / SHZ_WM_WINEVENT, consumed by retrieval */
+void u32_private_message(const shz_msg_t *m);       /* SHZ_WM_SENDCB / ASYNCSHOW / ASYNCPOS / WINEVENT, consumed by retrieval */
 int u32_muldiv(int a, int b, int c);                /* MulDiv (kernel32 does not export it) */
 int u32_user_object_count(void);                    /* icons/cursors, menus, accelerator tables, hooks of this process */
 /* user32_hook.c */

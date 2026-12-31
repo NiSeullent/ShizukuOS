@@ -8,6 +8,8 @@
 /* For touch screen drivers (thread context): one contact, in screen pixels; report down = 0 once when it lifts.
  * gin_touch_present tells applications that a touch screen exists (SM_DIGITIZER, SM_MAXIMUMTOUCHES). */
 void gin_touch_report(uint32_t contact_id, int32_t x, int32_t y, int down);
+/* The finger did not mean it (the screen was unplugged): no click comes of it. */
+void gin_touch_cancel(uint32_t contact_id);
 void gin_touch_present(int max_contacts);
 
 /* For the rest of the window system (gfx_lock held). */

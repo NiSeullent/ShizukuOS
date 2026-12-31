@@ -158,6 +158,19 @@ void vm_set_demand_range(uint64_t lo, uint64_t hi) { demand_lo = lo; demand_hi =
 /* Overridden by hardening.c; host tests that compile this file alone keep the empty one. */
 int __attribute__((weak)) arch_probe_fixup(struct regs *r) { (void)r; return 0; }
 
+void __attribute__((weak)) sched_user_offload_check(uint64_t rflags) { (void)rflags; }
+
+/* Boot CPU, interrupts off, about to resume ring 3: a thread of a killed or exiting process ends here, so TerminateProcess
+ * also stops threads that never enter the kernel; a suspended one (NtSuspendThread) parks here. */
+void arch_return_to_user_checks(void)
+{
+    extern void check_kill(void);
+    extern int current_thread_must_stop(void);
+    if (!current_thread_must_stop()) return;
+    sti();                              /* like a system call: teardown work runs preemptible (the frame is ring 3) */
+    check_kill();
+}
+
 void isr_dispatch(struct regs *r)
 {
 #ifdef SHZ_STANDALONE
@@ -181,13 +194,10 @@ void isr_dispatch(struct regs *r)
         standalone_eoi();                   /* PIT IRQ0 through the 8259: acknowledge before any context switch */
 #endif
         sched_tick_from((r->cs & 3) == 3);  /* CPU-time accounting charges the tick to user or kernel mode */
-        if (r->cs & 3) {                    /* a thread preempted in ring 3 of a killed/exiting process ends here, so */
-            extern void check_kill(void);   /* TerminateProcess also stops threads that never enter the kernel */
+        if (r->cs & 3) {
             extern int current_thread_must_stop(void);
-            if (current_thread_must_stop()) {   /* die, or park while suspended (NtSuspendThread) */
-                sti();                      /* like a system call: teardown work runs preemptible (the frame is ring 3) */
-                check_kill();
-            }
+            if (current_thread_must_stop()) arch_return_to_user_checks();
+            else sched_user_offload_check(r->rflags);   /* may continue on an AP: nothing after this but the return */
         }
         return;
     case VEC_DOORBELL: {

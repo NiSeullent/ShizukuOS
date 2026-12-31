@@ -11,6 +11,7 @@
 #include "u_check.h"
 
 #define WM_SYSG (WM_APP + 77)
+#define WM_REGISTER_TOUCH (WM_APP + 78)
 enum { PH_TAP, PH_CONSUMED, PH_HOLD, PH_PAN, PH_TOUCHWIN, PH_FRAME, PH_EDGE, PH_SWIPE, PH_TABLET, PH_N };
 
 typedef struct {
@@ -30,6 +31,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     seen_t *s = &seen[phase];
     switch (m) {
+    case WM_REGISTER_TOUCH: return RegisterTouchWindow(h, 0);
     case WM_POINTERDOWN: ++s->pdown; if (consume) return 0; break;
     case WM_POINTERUP: ++s->pup; if (consume) return 0; break;
     case WM_POINTERUPDATE: if (consume) return 0; break;
@@ -110,7 +112,7 @@ static DWORD WINAPI fingers(LPVOID arg)
     next_phase(PH_PAN);
     slide(4, c.x, c.y + 60, c.x, c.y - 60);
     next_phase(PH_TOUCHWIN);
-    RegisterTouchWindow(win, 0);
+    SendMessageW(win, WM_REGISTER_TOUCH, 0, 0);    /* by the window's own thread */
     {
         POINTER_TOUCH_INFO two[2];
         two[0] = contact(5, c.x - 40, c.y, 1); two[1] = contact(6, c.x + 40, c.y, 1);
@@ -194,6 +196,8 @@ int main(void)
     U_CHECK("press and hold is a right click", seen[PH_HOLD].rup == 1 && seen[PH_HOLD].context == 1 && !seen[PH_HOLD].ldown);
     U_CHECK("a slide pans", seen[PH_PAN].gesture_pan >= 2 && !seen[PH_PAN].ldown);
     U_CHECK("panning up scrolls down", seen[PH_PAN].wheel >= 1 && seen[PH_PAN].wheel_sum < -200);
+    printf("touch window: touch=%d contacts=%d pdown=%d\n", seen[PH_TOUCHWIN].touch, seen[PH_TOUCHWIN].touch_contacts,
+           seen[PH_TOUCHWIN].pdown);
     U_CHECK("a touch window gets WM_TOUCH with both fingers", seen[PH_TOUCHWIN].touch >= 2 && seen[PH_TOUCHWIN].touch_contacts == 2 &&
             !seen[PH_TOUCHWIN].pdown);
     U_CHECK("dragging the title bar moves the window", after.left - before.left >= 60 && after.top - before.top >= 40);
@@ -201,8 +205,10 @@ int main(void)
             !seen[PH_EDGE].pdown);
     U_CHECK("three fingers up is a system gesture", seen[PH_SWIPE].sys == 1 && seen[PH_SWIPE].sys_code == SHZ_SYSG_SWIPE_UP &&
             seen[PH_SWIPE].sys_fingers == 3);
+    /* SM_TABLETPC tells that there is a touch screen, which injected fingers do not make. */
+    printf("tablet mode: slate=%d settings=%d\n", GetSystemMetrics(SM_CONVERTIBLESLATEMODE), seen[PH_TABLET].settings);
     U_CHECK("tablet mode: metrics and WM_SETTINGCHANGE", GetSystemMetrics(SM_CONVERTIBLESLATEMODE) == 0 &&
-            GetSystemMetrics(SM_TABLETPC) != 0 && seen[PH_TABLET].settings >= 1);
+            seen[PH_TABLET].settings >= 1);
     if (p_set_tablet) p_set_tablet(FALSE);
     DestroyWindow(win);
     return u_finish("t_u_touch");

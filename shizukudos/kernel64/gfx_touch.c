@@ -292,7 +292,10 @@ static void run_filter(uint32_t now)
             c->primary = 1;
             for (k = 0; k < TC_SLOTS; ++k)
                 if (&g_tc[k] != c && g_tc[k].used && g_tc[k].live && g_tc[k].hwnd) c->primary = 0;
-            if (!w || !w->q) continue;
+            if (!w || !w->q) {
+                mouse(a.x, a.y, g_mouse_buttons);
+                continue;
+            }
             wm_client_origin(w, &cx, &cy);
             c->hwnd = w->handle;
             c->nonclient = a.x < cx || a.y < cy || a.x >= cx + (w->w - w->ncl - w->ncr) || a.y >= cy + (w->h - w->nct - w->ncb);
@@ -369,6 +372,16 @@ void gin_touch_report(uint32_t contact_id, int32_t x, int32_t y, int down)
 {
     mutex_lock(&gfx_lock);
     report(contact_id & ~INJECT_ID, x, y, down, 0);
+    mutex_unlock(&gfx_lock);
+}
+
+void gin_touch_cancel(uint32_t contact_id)
+{
+    mutex_lock(&gfx_lock);
+    {
+        const tcontact_t *c = by_dev(contact_id & ~INJECT_ID);
+        if (c) report(contact_id & ~INJECT_ID, c->x, c->y, 0, 1);
+    }
     mutex_unlock(&gfx_lock);
 }
 
