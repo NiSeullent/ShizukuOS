@@ -150,6 +150,27 @@ int main(void)
         hr = SHGetKnownFolderPath(&FID_RoamingAppData, 0, 0, &k);
         U_CHECK("FOLDERID_RoamingAppData does not exist here: failure HRESULT and a NULL output", FAILED(hr) && k == 0);
         U_CHECK("SHGetKnownFolderPath(NULL id) / (NULL output) is E_INVALIDARG", SHGetKnownFolderPath(0, 0, 0, &k) == E_INVALIDARG && SHGetKnownFolderPath(&FID_Windows, 0, 0, 0) == E_INVALIDARG);
+        /* A signed-in process has a profile: its folders are answered under it and made on request. */
+        {
+            WCHAR prof[MAX_PATH], want[MAX_PATH];
+            DWORD n = GetTempPathW(MAX_PATH - 64, prof);
+            lstrcpyW(prof + n, L"shz_prof");
+            CreateDirectoryW(prof, 0);
+            SetEnvironmentVariableW(L"USERPROFILE", prof);
+            hr = SHGetFolderPathW(0, 0x05 /* CSIDL_PERSONAL */ | 0x8000, 0, 0, b);
+            lstrcpyW(want, prof); lstrcatW(want, L"\\Documents");
+            U_CHECK("CSIDL_PERSONAL | CREATE is %USERPROFILE%\\Documents and is made", hr == S_OK && u_wide_eq((const unsigned short *)want, (const unsigned short *)b) && GetFileAttributesW(b) != INVALID_FILE_ATTRIBUTES);
+            hr = SHGetFolderPathW(0, 0x1a /* CSIDL_APPDATA */ | 0x8000, 0, 0, b);
+            lstrcpyW(want, prof); lstrcatW(want, L"\\AppData\\Roaming");
+            U_CHECK("CSIDL_APPDATA | CREATE makes both levels", hr == S_OK && u_wide_eq((const unsigned short *)want, (const unsigned short *)b) && GetFileAttributesW(b) != INVALID_FILE_ATTRIBUTES);
+            U_CHECK("SHGetSpecialFolderPathW(CSIDL_PROFILE) is the profile", SHGetSpecialFolderPathW(0, b, 0x28, FALSE) && u_wide_eq((const unsigned short *)prof, (const unsigned short *)b));
+            RemoveDirectoryW(b);
+            lstrcpyW(want, prof); lstrcatW(want, L"\\Documents"); RemoveDirectoryW(want);
+            lstrcpyW(want, prof); lstrcatW(want, L"\\AppData\\Roaming"); RemoveDirectoryW(want);
+            lstrcpyW(want, prof); lstrcatW(want, L"\\AppData"); RemoveDirectoryW(want);
+            RemoveDirectoryW(prof);
+            SetEnvironmentVariableW(L"USERPROFILE", 0);
+        }
     }
     return u_finish("t_u_shell32");
 }
