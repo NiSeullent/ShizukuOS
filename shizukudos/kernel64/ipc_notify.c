@@ -9,6 +9,11 @@
  * records, as on Windows. Closing the directory's last handle completes a pending request with STATUS_NOTIFY_CLEANUP.
  */
 #include "ipc.h"
+#include "box.h"
+
+/* Sandbox walls (box.c): a change inside a box is reported only to watches inside it. */
+__attribute__((weak)) int shz_box_notify_visible(const fsnode_t *dir, const fsnode_t *n) { (void)dir; (void)n; return 1; }
+__attribute__((weak)) int shz_box_may_watch(process_t *p, const fsnode_t *dir) { (void)p; (void)dir; return 1; }
 
 #define FILE_NOTIFY_CHANGE_FILE_NAME 0x001u
 #define FILE_NOTIFY_CHANGE_DIR_NAME 0x002u
@@ -124,6 +129,7 @@ void fs_notify(fsnode_t *n, uint32_t action, uint32_t what)
         uint32_t chars;
         if (!(w->filter & what)) continue;
         if (n->parent != w->dir && !(w->subtree && is_ancestor(w->dir, n))) continue;
+        if (!shz_box_notify_visible(w->dir, n)) continue;
         chars = rel_name(w->dir, n, name, 260);
         if (!chars) continue;
         buffer_record(w, action, name, chars);
@@ -185,7 +191,8 @@ static int32_t sys_notify(process_t *p, struct regs *r, uint64_t h, uint64_t eve
     if (st) return st;
     file = o->u.file.file;
     if (!file || !file->node || !file->node->is_dir) { ob_deref(o); return STATUS_INVALID_PARAMETER; }
-    if (!(access & (FILE_LIST_DIRECTORY_ACCESS | GENERIC_READ_ACCESS | GENERIC_ALL_ACCESS))) { ob_deref(o); return STATUS_ACCESS_DENIED; }
+    if (!(access & (FILE_LIST_DIRECTORY_ACCESS | GENERIC_READ_ACCESS | GENERIC_ALL_ACCESS)) ||
+        !shz_box_may_watch(p, file->node)) { ob_deref(o); return STATUS_ACCESS_DENIED; }
     f = irq_save();
     w = watch_of(o);
     irq_restore(f);

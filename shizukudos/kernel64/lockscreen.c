@@ -13,6 +13,7 @@ static volatile int g_locked, g_supervising;
 static volatile uint32_t g_pid;
 
 uint32_t k64_lock_pid(void) { return g_locked ? g_pid : 0; }
+int k64_lock_active(void) { return g_locked; }
 
 static void supervise(void *unused)
 {

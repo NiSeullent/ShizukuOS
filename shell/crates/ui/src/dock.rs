@@ -64,11 +64,24 @@ pub struct DockConfig {
     /// Size of the icon under the cursor, in points.
     pub magnified: f32,
     pub magnify: bool,
+    /// Space below the bar, points.
+    pub gap: f32,
+    /// No slab of its own: the icons sit on a taskbar.
+    pub flat: bool,
+}
+
+impl DockConfig {
+    /// The icons of a taskbar `TASKBAR_HEIGHT` tall.
+    pub fn taskbar() -> Self {
+        let icon = 30.0;
+        let gap = ((crate::menubar::TASKBAR_HEIGHT - icon * ART * BAR) / 2.0).floor();
+        Self { icon, magnified: icon, magnify: false, gap, flat: true }
+    }
 }
 
 impl Default for DockConfig {
     fn default() -> Self {
-        Self { icon: 52.0, magnified: 72.0, magnify: false }
+        Self { icon: 52.0, magnified: 72.0, magnify: false, gap: GAP_BOTTOM, flat: false }
     }
 }
 
@@ -341,7 +354,7 @@ impl Dock {
 
     /// Height of the strip the dock keeps free at the bottom of the work area.
     pub fn reserved_height(&self) -> i32 {
-        ((self.cfg.icon * ART * BAR + GAP_BOTTOM) * self.scale).ceil() as i32
+        ((self.cfg.icon * ART * BAR + self.cfg.gap) * self.scale).ceil() as i32
     }
 
     pub fn window_rect(&self) -> WinRect {
@@ -357,7 +370,7 @@ impl Dock {
         let extra = (self.cfg.magnified / self.icon_pt() - 1.0).max(0.0) * MAG_SPREAD * tile / 2.0;
         let v = self.icon_pt() * ART;
         let w = (n * tile + (SEP_W * v + 2.0 * (SIDE * v + EDGE_MARGIN)) * s + 2.0 * extra).min(self.screen_w).ceil();
-        let h = ((GAP_BOTTOM + (v * BAR - self.cfg.icon) / 2.0 + self.cfg.magnified.max(self.cfg.icon * 1.55) + TIP_SPACE) * s).ceil();
+        let h = ((self.cfg.gap + (v * BAR - self.cfg.icon) / 2.0 + self.cfg.magnified.max(self.cfg.icon * 1.55) + TIP_SPACE) * s).ceil();
         WinRect { x: ((self.screen_w - w) / 2.0).round() as i32, y: (self.screen_h - h) as i32, w: w as i32, h: h as i32 }
     }
 
@@ -506,7 +519,7 @@ impl Dock {
     fn rest_bar(&self) -> (f32, f32, f32) {
         let wr = self.window_rect();
         let g = self.geo(wr.w as f32, wr.h as f32);
-        let top = self.at.1 as f32 + self.screen_h - GAP_BOTTOM * self.scale - g.bg.3;
+        let top = self.at.1 as f32 + self.screen_h - self.cfg.gap * self.scale - g.bg.3;
         (wr.x as f32 + g.bg.0, top.round(), g.bg.2)
     }
 
@@ -1013,8 +1026,8 @@ impl Dock {
         let (x0, x1) = ((start - side).round(), (start + total + side).round());
         let bh = bh.round();
         // Auto-hide moves the bar and everything on it below the screen edge.
-        let sunk = ((1.0 - self.slide.value) * (bh + GAP_BOTTOM * s)).round();
-        let bg = (x0, (win_h - GAP_BOTTOM * s - bh).round() + sunk, x1 - x0, bh);
+        let sunk = ((1.0 - self.slide.value) * (bh + self.cfg.gap * s)).round();
+        let bg = (x0, (win_h - self.cfg.gap * s - bh).round() + sunk, x1 - x0, bh);
         // The box bottom: the tile is centred in the bar, the box adds the canvas margin.
         let icon_bottom = bg.1 + bh / 2.0 + icon0 / 2.0;
         Geo { rest, cells, bg, icon_bottom, icon0 }
@@ -1213,9 +1226,9 @@ impl Dock {
 
         // No shadow: macOS 26 draws none under the dock.
         let shape = glass::Shape { x: bx, y: by, w: bw, h: bh, r: bh * RADIUS };
-        let composed = ctx.pane(bx, by, bw, bh, shape.r, crate::Material::Clear);
+        let composed = !self.cfg.flat && ctx.pane(bx, by, bw, bh, shape.r, crate::Material::Clear);
         match (&self.backdrop, &ctx.vibrancy) {
-            _ if composed => {}
+            _ if composed || self.cfg.flat => {}
             (Some(b), _) => self.slab.borrow_mut().draw(pm, &b.vib, (0.0, 0.0), shape, th.dark, s),
             (None, Some(v)) => self.slab.borrow_mut().draw(pm, v, (wr.x as f32, wr.y as f32), shape, th.dark, s),
             (None, None) => {
@@ -1399,7 +1412,7 @@ mod tests {
 
     #[test]
     fn magnification_follows_the_measured_profile_and_timing() {
-        let mut d = Dock::new(DockConfig { magnify: true, icon: 52.0, magnified: 104.0 });
+        let mut d = Dock::new(DockConfig { magnify: true, icon: 52.0, magnified: 104.0, ..DockConfig::default() });
         d.set_entries((0..8).map(|i| entry(&i.to_string())).collect());
         let wr = d.window_rect();
         let (ww, wh) = (wr.w as f32, wr.h as f32);
@@ -1438,7 +1451,7 @@ mod tests {
 
     #[test]
     fn magnification_tracks_a_new_target_and_stops_rendering() {
-        let mut d = Dock::new(DockConfig { magnify: true, icon: 52.0, magnified: 104.0 });
+        let mut d = Dock::new(DockConfig { magnify: true, icon: 52.0, magnified: 104.0, ..DockConfig::default() });
         d.mouse_move(100.0, 20.0);
         d.mouse_move(300.0, 20.0);
         d.update(1.0 / 120.0);

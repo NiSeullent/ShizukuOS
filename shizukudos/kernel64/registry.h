@@ -88,6 +88,8 @@ regkey_t *reg_root(void);
 int32_t reg_access_node(process_t *,regkey_t *,uint32_t);
 int32_t reg_authorize_path(process_t *,regkey_t *,const uint16_t *,uint32_t,uint32_t,int);
 uint32_t reg_maximum_access(process_t *,regkey_t *);
+/* Sandbox boxes (box.c): HKCU redirection for a boxed caller; new length in `out`, 0 = unchanged. */
+uint32_t reg_box_redirect(process_t *,regkey_t *,const uint16_t *,uint32_t,uint16_t *,uint32_t);
 void reg_key_release(regkey_t *k);              /* locks internally: drops one handle reference */
 
 /* Path resolution. `start` is the key the (relative) path is resolved against. On success *out is the key found or

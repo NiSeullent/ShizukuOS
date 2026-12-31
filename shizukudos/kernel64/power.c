@@ -32,7 +32,13 @@ void k64_writeback_start(void)
 }
 
 #ifdef SHZ_STANDALONE
+/* HID-over-I2C devices the firmware declares (i2c_touchpad_native.c). */
+void __attribute__((weak)) k64_i2c_acpi_collect(k64_acpi_read_fn read, void *ctx, uint64_t rsdp)
+{
+    (void)read; (void)ctx; (void)rsdp;
+}
 static k64_acpi_power_t acpi;
+static uint64_t acpi_rsdp_pa;
 
 static int acpi_read(void *ctx, uint64_t pa, void *dst, uint32_t len)
 {
@@ -52,8 +58,10 @@ static int try_rsdp_range(uint64_t from, uint64_t to)
     uint64_t pa;
     char sig[8];
     for (pa = from; pa + 16 <= to; pa += 16)
-        if (!acpi_read(0, pa, sig, 8) && !memcmp(sig, "RSD PTR ", 8) && !k64_acpi_power_parse(acpi_read, 0, pa, &acpi))
+        if (!acpi_read(0, pa, sig, 8) && !memcmp(sig, "RSD PTR ", 8) && !k64_acpi_power_parse(acpi_read, 0, pa, &acpi)) {
+            acpi_rsdp_pa = pa;
             return 1;
+        }
     return 0;
 }
 
@@ -61,8 +69,10 @@ void k64_power_init(const shz_bootinfo_t *bi)
 {
     int found = 0;
     if (bi->channel_count) return;                          /* under the Supervisor the platform is not ours */
-    if (SHZ_BOOTINFO_HAS(bi, acpi_rsdp) && bi->acpi_rsdp)
+    if (SHZ_BOOTINFO_HAS(bi, acpi_rsdp) && bi->acpi_rsdp) {
         found = !k64_acpi_power_parse(acpi_read, 0, bi->acpi_rsdp, &acpi);
+        acpi_rsdp_pa = bi->acpi_rsdp;
+    }
     else if (!(bi->flags & SHZ_BIF_UEFI_DIRECT)) {
         uint16_t segment = 0;
         if (!acpi_read(0, 0x40e, &segment, 2) && segment >= 0x8000 && segment <= 0x9fc0)
@@ -72,6 +82,7 @@ void k64_power_init(const shz_bootinfo_t *bi)
     kprintf("K64 power: ACPI %s, S5 %s (PM1a %x), FADT reset %s\n", found ? "read" : "not found",
             found && acpi.has_s5 ? "available" : "unavailable", acpi.pm1a_cnt,
             found && acpi.reset_port ? "available" : "unavailable");
+    if (found) k64_i2c_acpi_collect(acpi_read, 0, acpi_rsdp_pa);    /* while the tables are still there */
 }
 
 static void power_off(void)

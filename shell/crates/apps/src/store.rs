@@ -39,10 +39,14 @@ pub fn write_value(path: &Path, key: &str, value: &str) -> std::io::Result<()> {
         // Unreadable is not empty: never replace what could not be read.
         Err(e) => return Err(e),
     };
-    let new = set_key(&text, key, value);
+    replace(path, set_key(&text, key, value).as_bytes())
+}
+
+/// The whole file, written the same careful way.
+pub fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp: PathBuf = path.with_extension("tmp");
     let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(new.as_bytes())?;
+    f.write_all(bytes)?;
     f.sync_all()?;
     drop(f);
     std::fs::rename(&tmp, path)
