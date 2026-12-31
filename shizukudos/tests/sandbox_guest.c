@@ -44,7 +44,7 @@ static int recolour_desktop(uint32_t flip)
 }
 
 /* A function neither side calls, in a system DLL whose pages the kernel shares between processes. */
-static BYTE *shared_code(void) { return (BYTE *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "Beep"); }
+static BYTE *shared_code(void) { return (BYTE *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "MulDiv"); }
 static BYTE code_before[16];
 
 static int opens(const WCHAR *path, DWORD access, DWORD disposition)
@@ -308,7 +308,8 @@ static void host(void)
     check("host: setup", w && mutex && shared && clipboard_is(L"OUTSIDE-CLIP") &&
                          reg_has(HKEY_CURRENT_USER, L"Software\\ShzOutside", L"Secret"));
     check("host: a socket opens outside", socket_opens());
-    CopyMemory(code_before, shared_code(), sizeof code_before);
+    check("host: shared code is there to compare", shared_code() != NULL);
+    if (shared_code()) CopyMemory(code_before, shared_code(), sizeof code_before);
     check("host: the theme can be changed outside", recolour_desktop(0x10) == 1 && recolour_desktop(0x10) == 1);
     if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
         check("host: start SANDBOX.EXE", 0);
@@ -334,7 +335,7 @@ static void host(void)
     {
         const BYTE *code = shared_code();
         int same = 1, i;
-        for (i = 0; i < (int)sizeof code_before; ++i) same &= code[i] == code_before[i];
+        for (i = 0; code && i < (int)sizeof code_before; ++i) same &= code[i] == code_before[i];
         check("after: the host's system code is unchanged", same);
     }
     check("after: no escaped value under HKCU", !reg_has(HKEY_CURRENT_USER, L"Software\\ShzOutside", L"Escaped"));
