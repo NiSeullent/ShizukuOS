@@ -1,5 +1,6 @@
 //! The picture behind everything: C:\SHZ\WALL\<name>-light.jpg / -dark.jpg,
-//! scaled to cover the screen, or a drawn gradient when there is none.
+//! or the person's own JPEG when the setting is a path, scaled to cover the
+//! screen; a drawn gradient when there is none.
 
 use macrust_ui::tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapPaint, Transform};
 use zune_jpeg::JpegDecoder;
@@ -18,7 +19,11 @@ fn decode(path: &str) -> Option<Pixmap> {
 }
 
 pub fn load(name: &str, dark: bool, w: u32, h: u32) -> Pixmap {
-    let path = format!("C:\\SHZ\\WALL\\{name}-{}.jpg", if dark { "dark" } else { "light" });
+    let path = if name.contains('\\') {
+        name.to_string()
+    } else {
+        format!("C:\\SHZ\\WALL\\{name}-{}.jpg", if dark { "dark" } else { "light" })
+    };
     let cover = decode(&path).and_then(|src| {
         let mut out = Pixmap::new(w, h)?;
         let k = (w as f32 / src.width() as f32).max(h as f32 / src.height() as f32);

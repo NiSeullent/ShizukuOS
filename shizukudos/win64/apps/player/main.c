@@ -442,7 +442,8 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         return 0;
     case WM_KEYDOWN:
         switch (wp) {
-        case VK_SPACE: case 'K': toggle(); break;
+        case VK_SPACE: case 'K': case VK_MEDIA_PLAY_PAUSE: toggle(); break;
+        case VK_MEDIA_STOP: if (player) { shzm_pause(player); shzm_seek(player, 0); } break;
         case VK_LEFT: seek_by(-5000); break;
         case VK_RIGHT: seek_by(5000); break;
         case 'J': seek_by(-10000); break;

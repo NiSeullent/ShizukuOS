@@ -19,6 +19,7 @@
 #include "net.h"
 #include "vfs_mounts.h"
 #include "sfs_mount.h"
+#include "wlan.h"
 #include "proc_internal.h"
 #include "ipc.h"
 
@@ -65,12 +66,41 @@ static void copy_value(char *dst, size_t cap, const char *src, size_t n)
     dst[i] = 0;
 }
 
+/* The Wi-Fi service (win64/apps/shzwlan) is a shzlaunchd service (win64/services/wlan.ini, port shz.wlan) that starts on
+ * its first message: a program using wlanapi.dll, or this message, sent when a radio exists, with the production desktop
+ * and with an autorun program so that saved networks connect by themselves. Not with the self-test suite, whose
+ * T_WLAN.EXE drives the radio itself. Without a radio nothing is initialised or started here.
+ * shz.nowlansvc on the command line keeps the boot from starting it. */
+static void start_wlan_service(void)
+{
+    if (k64_cmdline_has("shz.nowlansvc") || !nic_radio_present() || net_ensure_init() || !wlan_present()) return;
+    if (shz_port_kernel_poke("shz.wlan", 0)) kprintf("K64 wlan: no service port (shzlaunchd not running): not started\n");
+}
+
+/* Network time (win64/apps/w32tm): started with the desktop, because certificate checks depend on a correct clock. It waits
+ * before its first query. shz.notimesync on the command line keeps it off (offline tests). */
+static void start_time_service(void)
+{
+    static const char image[] = "C:\\SHZ\\SYS64\\W32TM.EXE";
+    extern int32_t shz_auth_time_service_prepare(process_t *p, void *unused);
+    ldr_create_ex_t ex;
+    process_t *p = 0;
+    thread_t *t = 0;
+    int32_t st;
+    if (k64_cmdline_has("shz.notimesync") || !fs_lookup(image)) return;
+    memset(&ex, 0, sizeof ex);
+    ex.prepare = shz_auth_time_service_prepare;
+    st = ldr_create_process_ex(0, image, "w32tm.exe /service", "C:\\SHZ", &ex, &p, &t);
+    if (st) kprintf("K64 time: service start failed status=%x\n", (uint32_t)st);
+}
+
 /* shzlaunchd (docs/SERVICES.md) runs when the image declares services; it is the only process that may create "shz."
  * ports. Programs start once it has created every service port. */
 static int32_t launchd_prepare(process_t *p, void *unused)
 {
     (void)unused;
     shz_port_set_launchd((uint64_t)p->pid);
+    wlan_note_launchd(p);
     return STATUS_SUCCESS;
 }
 
@@ -156,6 +186,10 @@ unsigned k64_desktop(void)
             process_saw_protect(p,SHZ_SAW_PROTECT_CRITICAL);
             pid=p->pid;kprintf("K64 firstboot: helper pid=%d\n",pid);
             k64_launchd();
+            if(!round&&!failed){
+                start_wlan_service();           /* after the helper: it must be prepared while no other process lives */
+                start_time_service();
+            }
             helper_failure=proc_wait(pid,&code,&faulted)||code||faulted;
             p=0;t=0;pid=shz_auth_logon_child_pid();
             if(!pid){
@@ -187,6 +221,8 @@ unsigned k64_desktop(void)
     }
     /* Display, compositor and input use their normal, lazy initialisation when
      * the shell calls the graphics syscalls. Only the shell can report GUI ready. */
+    start_wlan_service();
+    start_time_service();
     kprintf("K64 desktop: starting %s\n", image);
     memset(&desktop_launch,0,sizeof desktop_launch);
     desktop_launch.prepare=protect_native_desktop;
@@ -262,6 +298,7 @@ void k64_autorun(void)
     }
     kprintf("K64 autorun: starting %s (cwd %s, timeout %u s)\n", image, cwd, (unsigned)timeout_s);
     kprintf("K64 autorun: command line: %s\n", cmdline[0] ? cmdline : image);
+    start_wlan_service();
     st = ldr_create_process(0, image, cmdline[0] ? cmdline : image, cwd, &p, &t);
     if (st) {
         kprintf("K64 autorun: process creation failed, status %x\n", (uint32_t)st);

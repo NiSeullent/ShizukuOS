@@ -199,7 +199,7 @@ fn quote(arg: &str) -> String {
     format!("\"{arg}{}\"", "\\".repeat(trailing))
 }
 
-pub(super) fn start(program: &Path, arguments: &str, folder: Option<&Path>) -> std::io::Result<()> {
+fn start(program: &Path, arguments: &str, folder: Option<&Path>) -> std::io::Result<()> {
     let application = wide(&program.to_string_lossy());
     let mut line = wide(&format!("{} {arguments}", quote(&program.to_string_lossy())));
     let folder = folder.map(|f| wide(&f.to_string_lossy()));
@@ -229,14 +229,19 @@ pub(super) fn start(program: &Path, arguments: &str, folder: Option<&Path>) -> s
     Ok(())
 }
 
+/// Starts `program` with `arguments`.
+pub fn run(program: &str, arguments: &str) -> bool {
+    start(Path::new(program), arguments, None).is_ok()
+}
+
 /// The program of the image that opens this kind of file, and what goes
 /// before the path.
 fn association(ext: &str) -> Option<(&'static str, &'static str)> {
     Some(match ext {
         "txt" | "md" | "log" | "ini" => ("EDITOR.EXE", ""),
         "png" | "bmp" | "ppm" | "jpg" | "jpeg" | "gif" | "webp" | "svg" => ("SAPPHIRE.EXE", ""),
-        "zip" => ("ARCHIVE.EXE", ""),
-        "mp3" | "wav" | "flac" | "ogg" | "opus" | "m4a" | "aac" | "wma" => ("MUSIC.EXE", ""),
+        "zip" | "iso" => ("ARCHIVE.EXE", ""),
+        "mp3" | "wav" | "flac" | "ogg" | "opus" | "m4a" | "aac" | "wma" | "m3u" | "m3u8" => ("MUSIC.EXE", ""),
         "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" | "mpg" | "mpeg" | "m4v" | "ts" => ("PLAYER.EXE", ""),
         "html" | "htm" => ("TERRASPHERE.EXE", ""),
         _ => return None,

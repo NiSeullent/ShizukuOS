@@ -25,7 +25,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_NEXT, VK_PRIOR, VK_R, VK_RETURN, VK_RIGHT, VK_RWIN, VK_S, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, KillTimer, HWND_BROADCAST, MA_NOACTIVATE, PostMessageW, RegisterWindowMessageW, SM_CXSCREEN, SM_CYSCREEN, SetForegroundWindow, SetTimer, WINDOW_EX_STYLE, WM_CHAR, WM_HOTKEY, WM_KEYDOWN,
+    GetCursorPos, GetSystemMetrics, KillTimer, MA_NOACTIVATE, RegisterWindowMessageW, SM_CXSCREEN, SM_CYSCREEN, SetForegroundWindow, SetTimer, WINDOW_EX_STYLE, WM_CHAR, WM_HOTKEY, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SYSKEYDOWN,
     WM_TIMER, WS_EX_NOACTIVATE,
 };
@@ -60,6 +60,8 @@ const HK_OVERVIEW2: i32 = 18;
 const HK_RUN: i32 = 19;
 const HK_SNIP: i32 = 20;
 const HK_LOCK: i32 = 22;
+/// Win+Shift+R: start or stop recording the screen (SNIP.EXE /record).
+const HK_RECORD: i32 = 23;
 
 /// The snipping tool: PrtSc captures the whole screen, Win+Shift+S a dragged rectangle.
 const SNIP: &str = "C:\\SHZ\\SYS64\\SNIP.EXE";
@@ -305,10 +307,10 @@ impl Shell {
     }
 
     pub fn start(&mut self) {
-        sys::set_appearance(self.settings.dark);
+        self.apply_appearance();
         self.ctx.compositor = sys::glass_available();
         sys::log(format!("glass={}", u8::from(self.ctx.compositor)));
-        shz_apps::sound::restore();
+        shz_apps::restore_settings();
         let registered = self.desktop.show();
         self.load_wallpaper();
         let (w, h) = (self.screen.0 as f32, self.screen.1 as f32);
@@ -339,13 +341,11 @@ impl Shell {
     }
 
     fn welcome(&mut self) {
-        let marker = std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("macRust").join("welcomed"));
-        if marker.as_ref().is_some_and(|m| m.exists()) {
+        let marker = shz_apps::data_dir().join("welcomed");
+        if marker.exists() {
             return;
         }
-        if let Some(m) = &marker {
-            let _ = std::fs::write(m, "1");
-        }
+        let _ = std::fs::write(marker, "1");
         self.notify(
             "ShizukuOS",
             "ShizukuOS에 오신 것을 환영합니다",
@@ -355,7 +355,7 @@ impl Shell {
 
     fn register_keys(&mut self) {
         let win = MOD_WIN | MOD_NOREPEAT;
-        let keys: [(i32, HOT_KEY_MODIFIERS, u16); 21] = [
+        let keys: [(i32, HOT_KEY_MODIFIERS, u16); 22] = [
             (HK_WIN, win, VK_LWIN.0),
             (HK_SEARCH, win, VK_SPACE.0),
             (HK_APPS, MOD_CONTROL | MOD_NOREPEAT, VK_ESCAPE.0),
@@ -374,6 +374,7 @@ impl Shell {
             (HK_TASKMGR, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_ESCAPE.0),
             (HK_SHOT, MOD_NOREPEAT, VK_SNAPSHOT.0),
             (HK_SNIP, win | MOD_SHIFT, VK_S.0),
+            (HK_RECORD, win | MOD_SHIFT, VK_R.0),
             (HK_RUN, win, VK_R.0),
             (HK_LOCK, win, VK_L.0),
             (HK_OVERVIEW2, MOD_CONTROL | MOD_NOREPEAT, VK_UP.0),
@@ -392,7 +393,8 @@ impl Shell {
         self.wallpaper_drawn = self.desktop.set_wallpaper(&pm);
         let vibrancy = Vibrancy::new(&pm);
         self.bar.contrast_with(&vibrancy);
-        self.ctx.vibrancy = Some(Vibrancy::new(&pm));
+        // Without the blurred copy the bar and Dock are drawn solid.
+        self.ctx.vibrancy = self.settings.transparency.then(|| Vibrancy::new(&pm));
         self.vibrancy = Some(vibrancy);
     }
 
@@ -514,9 +516,14 @@ impl Shell {
             None => "ShizukuOS".into(),
         };
         let t = sys::now();
+        let time = shz_apps::clock::hours(shz_apps::clock::now(), self.settings.clock_24h);
         let status = Status {
             app: self.ctx.text.ellipsize(&app, 13.0 * self.scale, macrust_ui::text::Weight::Bold, 220.0 * self.scale),
-            clock: self.ctx.strings.clock(t.weekday, t.day, t.month, t.hour, t.minute),
+            clock: if self.settings.clock_date {
+                self.ctx.strings.clock_with(t.weekday, t.day, t.month, &time)
+            } else {
+                time
+            },
             focus: self.do_not_disturb,
             ..Status::default()
         };
@@ -834,12 +841,12 @@ impl Shell {
             T_MAGNIFY => {
                 self.settings.magnification = !self.settings.magnification;
                 self.dock.cfg.magnify = self.settings.magnification;
-                settings::save(&self.settings);
+                settings::save("magnification", &self.settings.magnification.to_string());
                 self.dock_s.dirty = true;
             }
             T_AUTOHIDE => {
                 self.settings.autohide = !self.settings.autohide;
-                settings::save(&self.settings);
+                settings::save("dock_autohide", &self.settings.autohide.to_string());
                 self.set_dock_hidden(self.settings.autohide);
                 self.apply_work_area();
             }
@@ -865,19 +872,7 @@ impl Shell {
     }
 
     fn save_wallpaper_choice(&self) {
-        // Kept in the file the Settings app reads, beside its other keys.
-        let Some(base) = std::env::var_os("APPDATA") else { return };
-        let path = std::path::PathBuf::from(base).join("macRust").join("settings.txt");
-        let mut lines: Vec<String> = std::fs::read_to_string(&path)
-            .unwrap_or_default()
-            .lines()
-            .filter(|l| l.split('=').next().map(str::trim) != Some("wallpaper"))
-            .map(str::to_string)
-            .collect();
-        lines.push(format!("wallpaper = {}", self.settings.wallpaper));
-        if let Err(e) = std::fs::write(path, lines.join("\n") + "\n") {
-            sys::log(format!("wallpaper choice not saved: {e}"));
-        }
+        settings::save("wallpaper", &self.settings.wallpaper);
     }
 
     fn redraw(&mut self) {
@@ -888,16 +883,20 @@ impl Shell {
 
     fn set_dark(&mut self, dark: bool) {
         self.settings.dark = dark;
-        settings::save(&self.settings);
-        // Open Settings and Files windows re-read the file on this.
-        if self.settings_msg != 0 {
-            // SAFETY: a registered message without pointers.
-            unsafe {
-                let _ = PostMessageW(Some(HWND_BROADCAST), self.settings_msg, WPARAM(0), LPARAM(0));
-            }
-        }
-        self.ctx.theme.dark = dark;
-        sys::set_appearance(dark);
+        self.settings.appearance = if dark { "dark" } else { "light" }.into();
+        settings::save("appearance", &self.settings.appearance);
+        self.apply_look();
+    }
+
+    fn apply_appearance(&self) {
+        sys::set_appearance(self.settings.dark, self.settings.transparency, self.settings.animations);
+    }
+
+    /// Redraws everything in the colours and effects of the settings.
+    fn apply_look(&mut self) {
+        self.ctx.theme.dark = self.settings.dark;
+        self.apply_appearance();
+        self.ctx.compositor = sys::glass_available();
         self.load_wallpaper();
         self.redraw();
     }
@@ -907,15 +906,15 @@ impl Shell {
         if new == self.settings {
             return;
         }
-        let look = new.dark != self.settings.dark || new.wallpaper != self.settings.wallpaper;
+        let look = new.dark != self.settings.dark
+            || new.wallpaper != self.settings.wallpaper
+            || new.transparency != self.settings.transparency
+            || new.animations != self.settings.animations;
         let autohide = new.autohide != self.settings.autohide;
         self.dock.cfg = DockConfig { icon: new.icon_size, magnified: new.magnified_size, magnify: new.magnification };
         self.settings = new;
         if look {
-            self.ctx.theme.dark = self.settings.dark;
-            sys::set_appearance(self.settings.dark);
-            self.ctx.compositor = sys::glass_available();
-            self.load_wallpaper();
+            self.apply_look();
         }
         if autohide {
             self.set_dock_hidden(self.settings.autohide);
@@ -923,6 +922,7 @@ impl Shell {
         self.dock.set_screen(self.screen.0 as f32, self.screen.1 as f32, self.scale);
         self.apply_work_area();
         self.redraw();
+        self.refresh(false);
     }
 
     fn set_dock_hidden(&mut self, hidden: bool) {
@@ -1220,6 +1220,7 @@ impl Shell {
             }
             HK_SHOT => self.snip("/full"),
             HK_SNIP => self.snip(""),
+            HK_RECORD => self.snip("/record"),
             HK_RUN => self.toggle_search(),
             HK_LOCK => self.lock(),
             _ => {}
@@ -1229,6 +1230,11 @@ impl Shell {
     fn timer(&mut self, id: usize) {
         match id {
             TIMER_STATUS => {
+                // "auto" turns at seven in the morning and in the evening.
+                if self.settings.dark_now() != self.settings.dark {
+                    self.settings.dark = self.settings.dark_now();
+                    self.apply_look();
+                }
                 self.lock_when_idle();
                 self.refresh(false);
                 if self.center.is_some() {

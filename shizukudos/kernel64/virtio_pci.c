@@ -8,6 +8,7 @@ int virtio_pci_find(uint32_t virtio_id, virtio_dev_t *d) { (void)virtio_id; (voi
 int virtio_pci_negotiate(virtio_dev_t *d, uint64_t wanted) { (void)d; (void)wanted; return -1; }
 virtq_t *virtio_pci_queue_setup(virtio_dev_t *d, unsigned index, unsigned max_size) { (void)d; (void)index; (void)max_size; return 0; }
 void virtio_pci_driver_ok(virtio_dev_t *d) { (void)d; }
+int virtio_pci_queue_rearm(virtio_dev_t *d, virtq_t *q) { (void)d; (void)q; return -1; }
 void virtio_pci_reset(virtio_dev_t *d) { (void)d; }
 void virtio_pci_notify(virtio_dev_t *d, const virtq_t *q) { (void)d; (void)q; }
 int virtio_pci_irq_enable(virtio_dev_t *d, void (*cb)(void *, uint8_t), void *arg) { (void)d; (void)cb; (void)arg; return -1; }
@@ -194,6 +195,29 @@ virtq_t *virtio_pci_queue_setup(virtio_dev_t *d, unsigned index, unsigned max_si
 }
 
 void virtio_pci_driver_ok(virtio_dev_t *d) { set_status(d, VIRTIO_STATUS_DRIVER_OK); }
+
+int virtio_pci_queue_rearm(virtio_dev_t *d, virtq_t *q)
+{
+    const uint64_t desc_pa = q->desc_pa, avail_pa = q->avail_pa, used_pa = q->used_pa;
+    const uint16_t index = q->index, size = q->size;
+    void **cookies = q->cookie;
+    uint16_t *chain = q->chain_len;
+    memset((void *)p2v(desc_pa), 0, PAGE_SIZE);
+    memset((void *)p2v(avail_pa), 0, PAGE_SIZE);
+    memset((void *)p2v(used_pa), 0, PAGE_SIZE);
+    wr16(d->common, C_QUEUE_SELECT, index);
+    if (rd16(d->common, C_QUEUE_SIZE) < size) return -1;
+    if (virtq_init(q, index, size, (void *)p2v(desc_pa), desc_pa, (void *)p2v(avail_pa), avail_pa, (void *)p2v(used_pa),
+                   used_pa, cookies, chain))
+        return -1;
+    wr16(d->common, C_QUEUE_SIZE, size);
+    wr16(d->common, C_QUEUE_MSIX_VECTOR, VIRTIO_MSI_NO_VECTOR);
+    wr64(d->common, C_QUEUE_DESC, desc_pa);
+    wr64(d->common, C_QUEUE_DRIVER, avail_pa);
+    wr64(d->common, C_QUEUE_DEVICE, used_pa);
+    wr16(d->common, C_QUEUE_ENABLE, 1);
+    return 0;
+}
 
 void virtio_pci_reset(virtio_dev_t *d)
 {

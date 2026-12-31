@@ -12,7 +12,7 @@ Windows98 retains its VMM/USER/GDI/Explorer environment.
 | Embedded controller | RD_EC0x80, WR_EC0x81, QR_EC0x84, IBF/OBF handshake, one elapsed transaction budget | Exclusive EC resources, SCI/GPE routing and real clock |
 | HID over I2C | Descriptor read, SET_POWER/RESET, new reset acknowledgement, report descriptor, input, stop/suspend/resume | Verified I2C/GPIO resources,7-bit controller transport, drain and interrupt provider |
 | Intel LPSS I2C | PCI ID list, LPSS reset, DesignWare polled write/repeated-START/read with timeouts and abort recovery | Standalone Kernel64 binding (`i2c_touchpad_native.c`); host model only |
-| HID-I2C touchpad | Probe without ACPI, polled mouse-mode reports, clicks, wheel | Same binding; see limits below |
+| HID-I2C touchpad and touch screen | Address from firmware tables or a short probe list, polled reports, clicks, wheel | Same binding; see limits below |
 | Mouse/touchpad | Descriptor-derived bit fields, signed relative motion, buttons, up to 10 complete-frame contacts | Native Windows98 input bridge and device tests |
 | Keyboard/sensors | Exact contiguous keyboard array selectors; arbitrary variable HID usage/value decode | Class consumers, sensor usage/unit interpretation and firmware policy |
 | Battery/thermal/lid/AC | Typed `_STA`/`_BIF`/`_BST`, `_RTV`/`_TMP`/`_LID`/`_PSR` evaluation and checked decoding | Real AML evaluator or equally verified firmware provider |
@@ -171,3 +171,13 @@ compatibility mouse collection is not used.
 Tests: `test_touch.c` (host, run by `test.py`) and `shizukudos/tests/run_k64_touch.py` (QEMU with an emulated
 two-finger screen over usb-redir). No real screen has run it. Not done: gestures, multitouch delivery to programs
 (`WM_TOUCH`), mapping the screen to one of several monitors, I2C HID touch screens.
+
+## I2C devices the firmware declares
+
+`acpi_i2c.c` reads the DSDT and SSDTs without an AML interpreter: a `PNP0C50` device with an `I2cSerialBus` resource
+gives the address, and the `_ADR` of the controller that resource names gives the PCI function. Kernel64 opens exactly
+that address (touch screen or mouse). Nothing is guessed: a device whose address firmware code fills in at run time is
+only counted in the serial log, and the older probe of 15h and 2Ch still covers such touchpads. Not done: powering a
+device on with `_PS0`/GPIO, interrupts, `_DSM` (the usual HID descriptor registers are tried instead), AMD controllers.
+Host tests only for the I2C session (QEMU has no such controller); the table reading is also checked in QEMU with
+`-acpitable`.
