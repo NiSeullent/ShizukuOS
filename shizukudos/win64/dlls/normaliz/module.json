@@ -1,0 +1,1 @@
+{"description": "Unicode Normalization DLL (IDN conversions)", "forwarders": ["IdnToAscii = kernel32.IdnToAscii", "IdnToUnicode = kernel32.IdnToUnicode"]}

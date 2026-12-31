@@ -13,6 +13,8 @@
 #include "usb_xpad.h"
 #include "usb_sound.h"
 #include "bt_usb.h"
+#include "midi.h"
+#include "camera.h"
 #include "usb_storage.h"
 
 #define LIN_MAX_CONTROLLERS 4u
@@ -43,9 +45,10 @@ struct lin_hid {
 static struct lin_hid g_hid_if[LIN_HID];
 /* Function drivers for interfaces that are not HID (drivers/xhci_usb/usb_function.h), asked in this order. */
 static const struct xhcih_class *const g_classes[] = { &k64_xpad_class, &k64_ums_class, &k64_usbsound_class,
-                                                        &k64_bt_usb_class };
+                                                        &k64_usbmidi_class, &k64_usbvideo_class, &k64_bt_usb_class };
 static struct k64_lin_status g_status;
 static volatile uint8_t g_i2c_buttons;            /* held on the I2C touchpad */
+static volatile uint8_t g_i2c_finger;             /* on the I2C touch screen: the left button */
 
 /* ---------------------------------------------------------------- xhci_ops: MMIO, coherent contiguous DMA, clock */
 static int op_read32(void *c, uint32_t off, uint32_t *v)
@@ -114,7 +117,7 @@ static const struct hidkbd_sink g_keys = { 0, key_out };
 static uint8_t all_buttons(void)
 {
     unsigned i;
-    uint8_t b = (uint8_t)(g_i2c_buttons | k64_hid_buttons());
+    uint8_t b = (uint8_t)(g_i2c_buttons | g_i2c_finger | k64_hid_buttons());
     for (i = 0; i < LIN_SOURCES; ++i)
         if (g_source[i].id) b |= g_source[i].buttons;
     return b;
@@ -131,6 +134,13 @@ static void on_i2c_pointer(int32_t dx, int32_t dy, uint8_t buttons, int32_t whee
 {
     g_i2c_buttons = buttons;
     gin_hw_pointer(dx, dy, 0, all_buttons(), wheel);
+}
+static void on_i2c_touch(uint16_t x, uint16_t y, uint8_t down)
+{
+    g_i2c_finger = down;
+    if (!g_fb.width || !g_fb.height) return;
+    gin_hw_pointer((int32_t)((uint32_t)x * (g_fb.width - 1u) / 0xffffu),
+                   (int32_t)((uint32_t)y * (g_fb.height - 1u) / 0xffffu), 1, all_buttons(), 0);
 }
 /* Absolute devices (tablets, touch screens) cover the whole screen. */
 static int32_t scale(int32_t v, int32_t min, int32_t max, uint32_t pixels)
@@ -421,7 +431,7 @@ void k64_laptop_input_init(void)
 {
     g_status.ps2_touchpad = "not probed: absolute route is implemented (k64_laptop_ps2_open/feed) but gin_init does not yet call "
                             "gin_ps2_touchpad_probe (core integrator call site); Synaptics pads work as standard relative mice";
-    k64_i2c_touchpad_start(on_i2c_pointer);                  /* before the USB thread: both walk PCI configuration space */
+    k64_i2c_touchpad_start(on_i2c_pointer, on_i2c_touch);                  /* before the USB thread: both walk PCI configuration space */
     g_status.state = K64_LIN_IDLE;
     k64_ums_init();
     if (!thread_create("usbinput", lin_main, 0)) kprintf("K64 usb-input: cannot start the input thread\n");

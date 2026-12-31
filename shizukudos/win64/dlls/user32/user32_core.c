@@ -65,6 +65,8 @@ HWND u32_desktop(void)
 
 LRESULT u32_call(uint64_t proc, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    if (msg == WM_CLIPBOARDUPDATE && hwnd == u32_clip_viewer()) msg = WM_DRAWCLIPBOARD;
+    if (u32_is_ansi_proc(proc)) return u32_call_ansi(proc, hwnd, msg, wp, lp);
     return ((WNDPROC)(uintptr_t)proc)(hwnd, msg, wp, lp);
 }
 
@@ -337,6 +339,7 @@ DLLAPI LRESULT WINAPI SendMessageTimeoutW(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 DLLAPI LRESULT WINAPI CallWindowProcW(WNDPROC proc, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (!proc) return 0;
+    if (u32_is_ansi_proc((uint64_t)(uintptr_t)proc)) return u32_call_ansi((uint64_t)(uintptr_t)proc, hwnd, msg, wp, lp);
     return proc(hwnd, msg, wp, lp);
 }
 

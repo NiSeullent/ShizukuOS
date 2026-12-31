@@ -76,14 +76,17 @@ int main(void)
         U_CHECK("fseek from the end", crt_fseek(f, -2, 2) == 0 && crt_fgetc(f) == '\r' && crt_fgetc(f) == '\n' && crt_fgetc(f) == -1);
         crt_fclose(f);
     }
-    /* ---- msvcrt.fwrite on a ucrtbase stream writes to that stream, not to stderr */
+    /* ---- the classic runtime: its streams are its own (as on Windows, they are not ucrtbase's) */
     {
         HMODULE m = LoadLibraryW(L"msvcrt.dll");
+        void *(*old_fopen)(const char *, const char *) =
+            m ? (void *(*)(const char *, const char *))(void *)GetProcAddress(m, "fopen") : 0;
         size_t (*old_fwrite)(const void *, size_t, size_t, void *) =
             m ? (size_t (*)(const void *, size_t, size_t, void *))(void *)GetProcAddress(m, "fwrite") : 0;
-        f = crt_fopen("CRTIO4.TXT", "wb");
-        U_CHECK("msvcrt.fwrite takes a ucrtbase stream", old_fwrite && f && old_fwrite("abc", 1, 3, f) == 3);
-        if (f) crt_fclose(f);
+        int (*old_fclose)(void *) = m ? (int (*)(void *))(void *)GetProcAddress(m, "fclose") : 0;
+        void *g = old_fopen ? old_fopen("CRTIO4.TXT", "wb") : 0;
+        U_CHECK("msvcrt writes through its own stream", old_fwrite && g && old_fwrite("abc", 1, 3, g) == 3);
+        U_CHECK("msvcrt closes its stream", g && old_fclose && old_fclose(g) == 0);
         n = raw_bytes(L"CRTIO4.TXT", buf, sizeof buf);
         U_CHECK("the bytes are in the file", n == 3 && !memcmp(buf, "abc", 3));
         crt_remove("CRTIO4.TXT");

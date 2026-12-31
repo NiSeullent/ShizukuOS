@@ -23,6 +23,11 @@ typedef struct { DWORD dwSize,th32ModuleID,th32ProcessID,GlblcntUsage,ProccntUsa
                  BYTE *modBaseAddr; DWORD modBaseSize; HMODULE hModule; WCHAR szModule[256],szExePath[260]; } MODULEENTRY32W,*LPMODULEENTRY32W;
 typedef struct { DWORD dwSize,cntUsage,th32ProcessID; ULONG_PTR th32DefaultHeapID; DWORD th32ModuleID,cntThreads,th32ParentProcessID;
                  LONG pcPriClassBase; DWORD dwFlags; WCHAR szExeFile[260]; } PROCESSENTRY32W,*LPPROCESSENTRY32W;
+/* Toolhelp also enumerates threads; this test never asks for them (its stub aborts if it does). */
+typedef struct { DWORD dwSize,cntUsage,th32ThreadID,th32OwnerProcessID; LONG tpBasePri,tpDeltaPri; DWORD dwFlags; } THREADENTRY32,*LPTHREADENTRY32;
+typedef size_t SIZE_T;
+#define TH32CS_SNAPTHREAD 4u
+#define STATUS_UNSUCCESSFUL ((NTSTATUS)0xc0000001)
 #define K32API
 #define WINAPI
 #define SRWLOCK_INIT PTHREAD_MUTEX_INITIALIZER
@@ -64,6 +69,7 @@ static PVOID RtlAllocateHeap(PVOID, ULONG, size_t);
 static BOOL RtlFreeHeap(PVOID, ULONG, PVOID);
 static NTSTATUS NtShzQueryK32(ULONG, HANDLE, void *, ULONG, ULONG *);
 static DWORD k32_nt_error(NTSTATUS);
+static NTSTATUS NtQuerySystemInformation(ULONG cls, void *buffer, ULONG length, ULONG *required) { (void)cls; (void)buffer; (void)length; (void)required; abort(); }
 static HANDLE CreateEventW(void *, BOOL, BOOL, const WCHAR *);
 static void AcquireSRWLockExclusive(SRWLOCK *lock) { if (pthread_mutex_lock(lock)) abort(); }
 static void ReleaseSRWLockExclusive(SRWLOCK *lock) { if (pthread_mutex_unlock(lock)) abort(); }
