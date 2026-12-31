@@ -71,6 +71,13 @@ static box_t *box_of_node(const fsnode_t *n)
 
 uint32_t shz_box_of(const process_t *p) { return p ? p->box : 0; }
 int shz_box_guarded(const process_t *p) { return p && p->box_guard; }
+
+uint32_t shz_box_clipboard(const process_t *p)
+{
+    const box_t *b = p ? box_by_key(p->box) : 0;
+    if (b && (b->flags & SHZ_BOXF_CLIPBOARD)) return 0;
+    return p ? p->box : 0;
+}
 int shz_box_owns(uint32_t key, const process_t *p) { return owns(box_by_key(key), p); }
 
 /* ---------------------------------------------------------------- processes */
@@ -146,20 +153,35 @@ int shz_box_notify_visible(const fsnode_t *dir, const fsnode_t *n)
 }
 
 /* ---------------------------------------------------------------- system calls */
+/* An allow-list: a system call added later is refused inside a box until someone decides it is safe there. Calls that
+ * take handles, names or windows are checked again where they act (access, object names, window gates). */
 int shz_box_syscall(process_t *p, uint32_t n)
 {
     const box_t *b = box_by_key(p->box);
-    if (n >= 0x80u && n <= 0x8fu) return b && (b->flags & SHZ_BOXF_NET);      /* sockets, resolve, ping */
-    if (n >= 0xb0u && n <= 0xbfu) return 0;                          /* installer */
-    if (n >= 0xd4u && n <= 0xd9u) return 0;                          /* GPU contexts and resources */
-    if (n >= 0xe0u && n <= 0xffu) return 0;                          /* drivers, DeviceIoControl, raw disks */
+    if (!b) return 0;
+    if (n >= SYS_NtShzSocket && n <= SYS_NtShzNetPing) return (b->flags & SHZ_BOXF_NET) != 0;
+    if (n >= 0x50u && n <= 0x5fu) return 1;                          /* registry: reg_access_node */
+    if (n >= 0x60u && n <= 0x7fu) return 1;                          /* windows, drawing, input: gfx_auth.h */
+    if (n >= 0xc0u && n <= 0xcfu) return n != SYS_NtShzQueryKernelStats;   /* jobs, memory, named objects */
+    if (n >= SYS_NtShzPortCreate && n <= SYS_NtShzPortReply) return 1;     /* ports that allow sandboxed callers */
+    if (n >= SYS_NtOpenSection && n <= SYS_NtFlushVirtualMemory) return 1;
+    if (n >= SYS_NtCreateIoCompletion && n <= SYS_NtShzCreateUserProcess) return 1;
     switch (n) {
-    case SYS_NtShutdownSystem: case SYS_NtCreateNamedPipeFile: case SYS_NtFsControlFile:
-    case SYS_NtShzIpcCall: case SYS_NtShzSaw: case SYS_NtShzBox:
+    case SYS_NtShzIpcCall:
         return 0;
-    default: return 1;
+    case SYS_NtQueryVolumeInformationFile: case SYS_NtLockFile: case SYS_NtUnlockFile: case SYS_NtShzQueryK32:
+    case SYS_NtShzSetK32: case SYS_NtShzToken: case SYS_NtShzSecurityObject: case SYS_NtShzRandom:
+    case SYS_NtOpenIoCompletion: case SYS_NtNotifyChangeDirectoryFile: case SYS_NtQueryTimer: case SYS_NtCreateSection:
+    case SYS_NtShzGpuQuery: case SYS_NtShzGpuEdid:
+    case SYS_NtShzSound:                                             /* playback; the output volume is refused */
+        return 1;
+    default:
+        return n < 0x50u;                                            /* processes, threads, memory, files, waits */
     }
 }
+
+/* The box of a process, for port IPC (ipc_port.c): a nonzero key counts as sandboxed. */
+uint64_t shz_box_key(process_t *p) { return p ? p->box : 0; }
 
 /* ---------------------------------------------------------------- loader */
 int shz_box_is_app(const fsnode_t *n)
@@ -432,18 +454,22 @@ int32_t sys_ext_box(process_t *cur, uint64_t arg, uint64_t bytes)
     else if (req->op == SHZ_BOX_RAISE) {
         unsigned i;
         process_t *q;
-        st = STATUS_NOT_FOUND;
+        st = STATUS_INVALID_PARAMETER;
         for (i = 1; (q = process_slot(i)) != 0; ++i)
             if (q != cur && q->used && !q->terminated && q->box_guard && gfx_box_raise(q)) { st = STATUS_SUCCESS; break; }
     } else {
         b = box_by_key(req->box);
-        if (!owns(b, cur)) { st = STATUS_NOT_FOUND; goto done; }
+        if (!owns(b, cur)) { st = STATUS_INVALID_PARAMETER; goto done; }
         switch (req->op) {
         case SHZ_BOX_DESTROY:
             b->closing = 1;
             terminate_members(req->box);
             finalize_closed(0);
             st = box_by_key(req->box) ? STATUS_PENDING : STATUS_SUCCESS;
+            break;
+        case SHZ_BOX_STOP:
+            terminate_members(req->box);
+            st = STATUS_SUCCESS;
             break;
         case SHZ_BOX_LAUNCH: st = box_launch(cur, b, req); break;
         case SHZ_BOX_INFO:

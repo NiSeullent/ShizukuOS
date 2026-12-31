@@ -406,6 +406,7 @@ int shz_auth_sound_control_allowed(process_t *p) {
 uint32_t shz_auth_clipboard_uid(process_t *p) {return subject(p).uid;}
 int shz_auth_desktop_data_allowed(process_t *p) {
     const shz_subject s=subject(p);
+    if(p&&p->box)return 0;                       /* no screen capture from inside a box */
     if(!realm_active()&&!s.flags&&!is_logon_broker(p))return 1;
     return !s.flags&&s.uid>=1000&&s.session&&s.integrity>=0x2000&&!is_logon_broker(p);
 }

@@ -21,6 +21,8 @@ int shz_box_process_access(process_t *a, process_t *b);
 int shz_box_process_listed(process_t *viewer, process_t *target);
 uint32_t shz_box_of(const process_t *p);
 int shz_box_guarded(const process_t *p);
+/* The clipboard a process uses: 0 the machine's (outside a box, or its owner allows sharing), else its box's own. */
+uint32_t shz_box_clipboard(const process_t *p);
 int shz_box_owns(uint32_t box, const process_t *p);
 
 /* File walls: 1 = allow (skip the account policy), 0 = deny, -1 = not the box layer's business. */

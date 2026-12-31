@@ -1335,7 +1335,7 @@ static int32_t sys_wset(process_t *cur, uint64_t arg)
     if (!wm_owner_ok(cur, w)) { st = STATUS_ACCESS_DENIED; goto done; }
     switch (s.what) {
     case SHZ_WS_SET_SHELL:
-        if (w == DESKTOP || w->parent != DESKTOP || w->msgonly || w->owner ||
+        if (cur->box || w == DESKTOP || w->parent != DESKTOP || w->msgonly || w->owner ||
             (w->style & SHZ_WS_CHILD) || (w->exstyle & SHZ_WS_EX_TOPMOST) || wm_lookup(shell_window)) {
             st = STATUS_ACCESS_DENIED;
             break;
@@ -1863,7 +1863,7 @@ int32_t gfx_syscall_present(process_t *cur, uint64_t arg)
     framebuffers_before = g_fb.stat_presents;
     w = p.hwnd == DESKTOP->handle ? DESKTOP : wm_lookup(p.hwnd);
     if (!w) { st = STATUS_INVALID_HANDLE; goto done; }
-    if(w==DESKTOP ? !gfx_auth_desktop(cur,1) : !gfx_auth_window(cur,w)){st=STATUS_ACCESS_DENIED;goto done;}
+    if(w==DESKTOP ? cur->box || !gfx_auth_desktop(cur,1) : !gfx_auth_window(cur,w)){st=STATUS_ACCESS_DENIED;goto done;}
     /* Every window currently belongs to the same desktop. GetDC on Windows
      * permits drawing a window owned by another process on that desktop:
      * Chromium's software GPU worker uses exactly this path. The HWND must
@@ -2035,7 +2035,7 @@ static int32_t winop_appearance(process_t *cur, shz_winop_t *o)
     if (o->op == SHZ_WOP_GET_APPEARANCE) o->flags = g_look;
     else {
         shell = shell_window ? wm_lookup(shell_window) : 0;
-        if (shell && !wm_owner_ok(cur, shell)) st = STATUS_ACCESS_DENIED;
+        if (cur->box || (shell && !wm_owner_ok(cur, shell))) st = STATUS_ACCESS_DENIED;
         else if ((o->flags & SHZ_LOOK_MASK) != g_look) {
             shz_rect_t all = { 0, 0, (int32_t)g_fb.width, (int32_t)g_fb.height };
             g_look = o->flags & SHZ_LOOK_MASK;
@@ -2272,4 +2272,34 @@ int32_t sys_ext_graphics(process_t *cur, struct regs *r, uint32_t num, uint64_t 
         return gfx_syscall_msg(cur, num, a1, a2, a3, a4);
     default: return STATUS_INVALID_SYSTEM_SERVICE;
     }
+}
+
+/* NtShzBox RAISE: brings a window of `target` to the front (a second Sandbox start shows the running one, which no
+ * other program can see or restore). */
+int gfx_box_raise(process_t *target)
+{
+    gwin_t *w;
+    int raised = 0;
+    mutex_lock(&gfx_lock);
+    for (w = DESKTOP->child; w; w = w->next) {
+        if (!w->q || w->q->proc != target || w->msgonly || w->owner || !(w->style & SHZ_WS_VISIBLE) ||
+            (w->exstyle & SHZ_WS_EX_NOACTIVATE)) continue;
+        if (w->style & SHZ_WS_MINIMIZE) {
+            const int32_t ocw = client_w(w), och = client_h(w);
+            if (w->has_restore) {
+                w->x = w->restore.left; w->y = w->restore.top;
+                win_apply_size(w, w->restore.right - w->restore.left, w->restore.bottom - w->restore.top, 0);
+            }
+            w->style &= ~(SHZ_WS_MINIMIZE | SHZ_WS_MAXIMIZE);
+            if (client_w(w) != ocw || client_h(w) != och) resize_invalidate(w, ocw, och, 1);
+            fx_restored(w);
+        }
+        wm_activate(w, 1);
+        wm_damage_window(w);
+        gin_windows_changed();
+        raised = 1;
+        break;
+    }
+    mutex_unlock(&gfx_lock);
+    return raised;
 }

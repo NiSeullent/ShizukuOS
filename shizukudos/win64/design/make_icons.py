@@ -334,6 +334,19 @@ def icon_clock(a):
     return a.body("#434a5e", "#171a24", f)
 
 
+def icon_sandbox(a):
+    # a sandbox seen from above and ahead: a wooden rim, raked sand, a padlock standing in it
+    pit = (path("M128 92 L222 140 L128 190 L34 140 Z", a.linear(["#f6dca2", "#dfb566"]), f'filter="{a.shadow(8, 8, 0.45, "#04231f")}"')
+           + stroke("M84 140 L128 163 L172 140", "#c99b4c", 5) + stroke("M102 156 L128 170 L154 156", "#c99b4c", 5))
+    rim = (path("M34 140 L128 190 L128 212 L34 162 Z", a.linear(["#b9793c", "#8a5423"]))
+           + path("M222 140 L128 190 L128 212 L222 162 Z", a.linear(["#9a6029", "#6e3f16"]))
+           + stroke("M128 92 L222 140 L128 190 L34 140 Z", "#e0a35c", 9))
+    lock = (stroke("M104 104 v-20 a24 24 0 0 1 48 0 v20", "#e9eef5", 13)
+            + rrect(88, 98, 80, 62, 16, a.linear(["#ffffff", "#c3cede"]), f'filter="{a.shadow(6, 5, 0.45, "#4a3305")}"')
+            + circle(128, 123, 10, "#1d5f63") + rrect(123, 126, 10, 20, 5, "#1d5f63"))
+    return a.body("#35c2ad", "#0e5f63", pit + rim + lock)
+
+
 def icon_archive(a):
     box = (rrect(52, 92, 152, 112, 14, a.linear(["#e9b56c", "#b9782f"]), f'filter="{a.shadow(8, 8, 0.4, "#4a2a06")}"')
            + rrect(40, 56, 176, 46, 14, a.linear(["#f8d194", "#d99a4a"]), f'filter="{a.shadow(4, 4, 0.35, "#4a2a06")}"')
@@ -549,7 +562,7 @@ ICONS = {
     "photos": icon_photos, "music": icon_music, "media-center": icon_media_center, "browser": icon_browser,
     "calculator": icon_calculator, "paint": icon_paint, "taskmgr": icon_taskmgr, "clock": icon_clock,
     "archive": icon_archive, "sysinfo": icon_sysinfo, "charmap": icon_charmap, "snake": icon_snake,
-    "reversi": icon_reversi, "sudoku": icon_sudoku, "mines": icon_mines, "launcher": icon_launcher,
+    "reversi": icon_reversi, "sandbox": icon_sandbox, "sudoku": icon_sudoku, "mines": icon_mines, "launcher": icon_launcher,
     "search": icon_search, "run": icon_run, "app": icon_app, "shizukuos": icon_shizukuos,
     "folder": icon_folder, "folder-documents": icon_folder_documents, "folder-downloads": icon_folder_downloads,
     "folder-pictures": icon_folder_pictures, "folder-music": icon_folder_music, "folder-videos": icon_folder_videos,

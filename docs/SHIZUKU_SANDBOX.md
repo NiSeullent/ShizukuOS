@@ -1,58 +1,80 @@
-# Sandbox (샌드박스): design and status
+# Sandbox (샌드박스)
 
 A separate space behind its own password, with its own files, programs, settings and clipboard, enforced by
 Kernel64. Own name and artwork; nothing is taken from another vendor.
 
-## Status (work in progress, paused 2026-12-30)
+**A forgotten password without the recovery key means the data is lost.** Nobody can recover it.
 
-Evidence level: **SOURCE only**. Nothing below has been built or run. Do not describe any of it as working.
+## Using it
 
-| Part | State |
-| --- | --- |
-| `abi/shz_box.h`, `kernel64/box.c`, `box.h` (box table, NtShzBox 0x95) | written |
-| Walls: files, directory watches, registry hive, processes by handle, loader inherit and guard, teardown and wipe, object names, system calls | written |
-| `gfx_auth.h` split into "visible on screen" and "programmatic access" | written |
-| `gin_user_chose`, `gin_idle_ms`, injected-input check, hot-key rule (`gfx_input.c`) | **missing** (the kernel does not link: `gin_user_chose`) |
-| `gfx_box_raise`, `foreground_changed`, boxed limits on shell window, appearance, desktop print (`gfx_wm.c`) | missing |
-| Private clipboard per box, `gclip_box_clear` (`gfx_clip.c`) | missing |
-| Process and module lists filtered (`sysk32_proc.c`) | missing |
-| Encrypted vault, `SANDBOX.EXE`, icon, launcher entry, hide option | missing |
-| Tests (vault, wrong password, power cut, hostile guest program) | missing |
+Open 샌드박스 from the app list or search (`sandbox.exe`). The first time, set a password; a recovery key is
+offered and shown once. After unlocking:
 
-Host tests run before the first change already failed on `main`'s code: several need a clang ASan runtime that the
-container lacks, `kernel64/tests/test_saw_host.py` does not link (`vad_lock`) and
-`kernel64/tests/test_written_coverage_host.py` does not compile. `test_archive_source.py` and
-`test_blk_authority.py` passed. Host tests that link `gfx_auth.h` will need a `shz_auth_process_visible` stub.
+* **앱**: bundled programs run inside the box.
+* **파일**: import (copy or move), export, open, delete. Files a box program writes appear here.
+* **설정**: network on/off (off by default), shared clipboard (private by default), lock on minimise, auto-lock
+  (30 s, 1 min default, 5 min, never), hide from the app list and search (from the next sign-in; typing
+  `sandbox.exe` in search still opens it), change password, new recovery key, delete the Sandbox.
+* **일회용**: a box with no vault. Everything in it is gone when it closes.
 
-## Kernel rules
+On an installed system the vault is in the account's profile (`AppData\Roaming\SHZ\Sandbox`). In a live session
+there is no profile: the vault is in memory and is gone at power off, and the window says so.
 
-* Box files live in RAM under `C:\SHZ\BOXES\B<key>`. A boxed program reads `C:\SHZ` (not `BOXES`, `ACCOUNTS`),
-  reads and writes its own box, and nothing else. The host reaches into no box except as its owner.
-* HKCU of a boxed program is a private hive `\REGISTRY\USER\SHZBOX-<key>`; HKLM is read-only for it.
-* Boxed programs have their own object names, see only their box's processes and windows, and cannot use drivers,
-  raw disks, named pipes, GPU contexts or SendInput. The network is off unless the owner allows it.
-* Only the boot-archive `SANDBOX.EXE` may create a box. The loader guards it: no other process can use a handle to
-  it or see its windows through the window API, and its environment and directory are built by the kernel.
-* The screen still shows every window the account policy allows, so the person can click box windows.
-* When the owner dies or destroys the box, its programs end and its files and hive are wiped.
+## Status
 
-## Vault plan
+Evidence: **GUEST_RUN** (QEMU TCG, one CPU). Not run on real hardware or under KVM.
 
-PBKDF2-HMAC-SHA256 (600000 rounds, Mbed TLS) wraps a random 256-bit master key with AES-256-GCM; an optional
-recovery key has its own slot. Two header slots and two index slots with sequence numbers, immutable file blobs with
-chunked AES-GCM, write then flush then switch, so a power cut leaves the previous state. A wrong password gives the
-same failure and decrypts nothing. Keys are zeroed on lock. The vault core is portable C so host tests can inject a
-power cut at every write. **A forgotten password without a recovery key means the data is lost**, and the app must
-say so.
+| What | Evidence | How |
+| --- | --- | --- |
+| Vault: wrong password, tamper, truncation, recovery key, password change, delete, no plaintext, power cut at every write | HOST_TESTED (ASan, UBSan) | `shizukudos/tests/test_sandbox_vault.py` |
+| A hostile program in a real box reaches no file, process, registry value, clipboard, window, screen, input, named object, socket or box control outside; its starter cannot read or end SANDBOX.EXE; outside screen capture shows Sandbox as black | GUEST_RUN | `shizukudos/tests/run_k64_sandbox.py` |
+| Installed system, standard account: create vault, save a note from the editor inside the box, cut power, sign in again, wrong password refused, note opens; no password, file name or content readable on the disk image | GUEST_RUN, checked by hand | `tests/installed_vm.py mkdisk`, then drive the desktop |
+| Auto-lock, minimise and reopen, hide from search | GUEST_RUN, checked by hand | same |
 
-## App plan
+Not yet tried in a guest: recovery-key unlock, password change and deletion (the vault functions behind them are
+host tested), network and clipboard switches turned on, and import or export of large files.
 
-`win64/apps/sandbox` (appkit, Korean): set-up, lock screen, 앱 / 파일 / 설정 tabs, import and export, save changed
-files every few seconds, auto-lock on idle and close, throwaway mode, network and clipboard switches, password
-change, vault deletion, hiding the launcher entry (coordinate with the shell's catalog).
+## How it is built
 
-## Not protected against (to be confirmed by tests)
+* `abi/shz_box.h`, `kernel64/box.c`: the box table and `NtShzBox` (0x95). Box files live in RAM under
+  `C:\SHZ\BOXES\B<key>`, so nothing a box writes reaches a disk unless SANDBOX.EXE encrypts it.
+* `win64/apps/sandbox/`: `vault.c` (portable encryption and storage), `store.c` (Win32 files, box to vault copy
+  every few seconds), `main.c` (window), `platform.c` (Mbed TLS hooks).
 
-A compromised kernel; offline guessing of a weak password; rollback of the whole vault to an older copy; blob
-count and sizes; RAM after power-off; old blocks on flash; host programs imitating the lock screen; a box program
-imitating host windows; the global atom table as a channel between box and host.
+### Kernel rules
+
+* A boxed program reads `C:\SHZ` (not `BOXES` or `ACCOUNTS`), reads and writes its own box, and no other file or
+  drive. The host reaches into no box except as its owner.
+* System calls are an allow list.
+* HKCU is a private hive; HKLM is read only.
+* It has its own object names, sees only its box's processes and windows, cannot capture the screen, inject
+  input, or use drivers, raw disks, named pipes or GPU contexts, and reaches the network only if the owner allows.
+* While Sandbox or a box window is in front, outside programs cannot read key states, and what was typed is not
+  reported to them afterwards.
+* Only the boot-archive `SANDBOX.EXE` may create a box. The loader guards it: no other program can use a handle to
+  it or to its windows, and its environment and directory are built by the kernel.
+* When the owner destroys the box or dies, its programs end and its files and hive are wiped.
+
+### Vault
+
+PBKDF2-HMAC-SHA256 (600000 rounds, Mbed TLS) wraps a random 256-bit master key with AES-256-GCM; the recovery
+key has its own slot. Two header slots and two index slots with sequence numbers, immutable file blobs with
+chunked AES-GCM, write then flush then switch, so a power cut leaves the previous state. Keys are zeroed on lock.
+
+## Limits
+
+* Locking closes the box programs. One that does not close within 3 seconds (for example while asking about an
+  unsaved document) is ended, and what it had not saved is lost.
+* Box files persist; the box's registry hive does not. Settings a program keeps in the registry reset at each lock.
+* Everything in an open box is in memory, so RAM limits how much it can hold; at most 2048 files and folders.
+* Changes are saved every few seconds. A power cut can lose the last few seconds of work.
+* Sandbox and box windows do not appear in the Dock. Reopen a minimised Sandbox from search.
+* Exported files are not encrypted.
+
+## Not protected against
+
+A compromised kernel or boot chain; offline guessing of a weak password by someone who has the disk; rollback of
+the whole vault to an older copy; the number and sizes of the stored files; RAM read after power off; old blocks
+on flash storage; a program imitating the lock screen; a box program imitating outside windows; the timing of
+keystrokes (an outside program can see when input last happened, not which keys); the global atom table as a
+channel between box and outside.
