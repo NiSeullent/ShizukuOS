@@ -27,7 +27,7 @@ typedef struct {
     uint8_t in, out;                    /* endpoint addresses; 0 none */
     uint16_t out_packet;                /* bytes per transfer */
     uint32_t head, count, failures;
-    uint8_t queue[PACKETS][4];
+    uint8_t (*queue)[4];                /* PACKETS entries; kept with the slot once taken */
 } device_t;
 typedef struct {
     int used;
@@ -37,7 +37,7 @@ typedef struct {
     uint32_t port, direction;
     struct shzum_encoder encoder;
     uint32_t head, count, dropped;
-    shz_midi_event events[EVENTS];
+    shz_midi_event *events;             /* EVENTS entries, input ports only */
 } open_t;
 
 static kmutex_t g_lock;
@@ -73,6 +73,7 @@ static open_t *find_open(const process_t *p, uint64_t handle)
 static void release_open(open_t *o)
 {
     if (o->object) ob_deref(o->object);
+    if (o->events) kfree(o->events);
     memset(o, 0, sizeof *o);
 }
 
@@ -144,6 +145,10 @@ static int32_t op_open(process_t *cur, const shz_midi_open_in *in, uint64_t uout
     }
     if (!slot) { s = STATUS_INSUFFICIENT_RESOURCES; goto out; }
     memset(slot, 0, sizeof *slot);
+    if (in->direction == SHZ_MIDI_DIR_IN && !(slot->events = kmalloc(EVENTS * sizeof *slot->events))) {
+        s = STATUS_INSUFFICIENT_RESOURCES;
+        goto out;
+    }
     slot->used = 1;
     slot->handle = (++g_generation << 8) | 0x4du;
     slot->owner = cur;
@@ -288,6 +293,7 @@ static int attach(void *context, struct xhcih_function *fn, const struct xhcih_u
                   const struct xhcih_usb_interface *intf, const uint8_t *config, uint32_t length)
 {
     device_t *d = 0;
+    uint8_t (*queue)[4];
     uint16_t name[SHZ_MIDI_NAME];
     uint32_t i, in_cables = 0, out_cables = 0, out_packet = 0;
     uint8_t in = 0, out = 0;
@@ -308,10 +314,14 @@ static int attach(void *context, struct xhcih_function *fn, const struct xhcih_u
     if (!in && !out) return -1;
     for (i = 0; i < DEVICES; ++i) if (!g_dev[i].fn) { d = &g_dev[i]; break; }
     if (!d) return -1;
+    queue = d->queue;
+    if (!queue && !(queue = kmalloc(PACKETS * sizeof *queue))) return -1;
+    d->queue = queue;
     if (in && xhcih_fn_listen(fn, in)) return -1;
     product_name(fn, name);
     mutex_lock(&g_lock);
     memset(d, 0, sizeof *d);
+    d->queue = queue;
     memcpy(d->name, name, sizeof name);
     d->vendor = id->vendor;
     d->product = id->product;

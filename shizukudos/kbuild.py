@@ -62,6 +62,7 @@ def standalone64_extra_sources():
             drivers / "shz_laptop" / "ps2_touchpad.c", drivers / "common" / "device.c",
             drivers / "shz_laptop" / "hidi2c.c", drivers / "shz_laptop" / "lpss_i2c.c",
             drivers / "shz_laptop" / "touchpad_i2c.c",
+            drivers / "shz_laptop" / "acpi_i2c.c",
             *sorted((REPO / "shizukufs" / "v1" / "libsfs").glob("*.c")), *kernel_font_sources()]
 
 
