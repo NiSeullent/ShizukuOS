@@ -2330,12 +2330,15 @@ void wm_screen_resized(uint32_t old_w, uint32_t old_h)
             cx = W;
             cy = H;
             flags |= SHZ_SWP_KEEPSTATE;                 /* it stays maximised */
-        } else if (x > W - 64 || y > H - 32) {          /* would be out of reach: bring it back on screen */
-            if (x > W - 64) x = W - cx > 0 ? W - cx : 0;
-            if (y > H - 32) y = H - cy > 0 ? H - cy : 0;
-            flags |= SWP_NOSIZE;
-        } else {
-            continue;
+        } else {                                        /* bring what hangs over the new edges back in */
+            if (w->style & 0x00010000u /* WS_MAXIMIZEBOX: the program copes with other sizes */) {
+                if (cx > W) cx = W;
+                if (cy > H) cy = H;
+            }
+            if (x + cx > W) x = W - cx > 0 ? W - cx : 0;
+            if (y + cy > H) y = H - cy > 0 ? H - cy : 0;
+            if (x == w->x && y == w->y && cx == w->w && cy == w->h) continue;
+            if (cx == w->w && cy == w->h) flags |= SWP_NOSIZE;
         }
         gq_post(w->q, w->handle, SHZ_WM_ASYNCPOS,
                 (uint64_t)(uint16_t)x | (uint64_t)(uint16_t)y << 16 | (uint64_t)(uint16_t)cx << 32 |
