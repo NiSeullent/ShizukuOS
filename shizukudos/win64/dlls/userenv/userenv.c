@@ -344,3 +344,22 @@ DLLAPI HRESULT WINAPI DeriveAppContainerSidFromAppContainerName(PCWSTR name, PSI
         return HRESULT_FROM_WIN32(GetLastError());
     return S_OK;
 }
+
+/* The folder that holds the profiles: the parent of this process's USERPROFILE, C:\\Users without one. */
+DLLAPI BOOL WINAPI GetProfilesDirectoryW(LPWSTR out, LPDWORD size)
+{
+    static const WCHAR users[] = { 'C', ':', '\\', 'U', 's', 'e', 'r', 's', 0 };
+    static const WCHAR var[] = { 'U', 'S', 'E', 'R', 'P', 'R', 'O', 'F', 'I', 'L', 'E', 0 };
+    WCHAR path[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(var, path, MAX_PATH), need;
+    if (!size) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    while (n > 3 && n < MAX_PATH && path[n - 1] != '\\') --n;
+    if (n > 3 && n < MAX_PATH) path[n - 1] = 0;
+    else memcpy(path, users, sizeof users);
+    for (need = 0; path[need]; ++need) { }
+    ++need;
+    if (!out || *size < need) { *size = need; SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    memcpy(out, path, need * sizeof *out);
+    *size = need;
+    return TRUE;
+}

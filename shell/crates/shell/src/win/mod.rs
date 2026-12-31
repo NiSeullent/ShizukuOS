@@ -11,6 +11,7 @@ mod shell;
 mod surface;
 mod sys;
 mod tasks;
+mod theme;
 mod wallpaper;
 
 use std::cell::RefCell;
