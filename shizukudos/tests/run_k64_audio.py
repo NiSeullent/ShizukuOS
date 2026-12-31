@@ -6,7 +6,7 @@ QEMU's wav audio backend writes the device output to a file; the guest test repo
 runner then checks levels, frequencies, lengths and dropouts in that file. Needs numpy, mtools, and a finished
 kbuild.py + win64/build.py. Evidence grade: GUEST_RUN (QEMU), never hardware.
 
-  python3 shizukudos/tests/run_k64_audio.py [--card ac97|hda] [--test mix|midi|api|winmm]
+  python3 shizukudos/tests/run_k64_audio.py [--card ac97|hda] [--test mix|midi|api|winmm|wasapi]
 """
 import argparse
 import json
@@ -197,7 +197,30 @@ def analyse_midi(x, results, card="ac97"):
                   f"{got:.1f} Hz, peak {np.abs(w).max() if len(w) else 0:.3f}")
 
 
-TESTS = {"midi": ("C:\\SHZ\\TESTS\\T_U_MIDI.EXE", "t_u_midi", analyse_midi),
+def analyse_wasapi(x, results, card="ac97"):
+    p = parts(x, 0.3 if card == "ac97" else 0.04)          # QEMU's HDA model omits the time a stream is stopped
+    check(results, "two tones, one after the other", len(p) == 2, f"{len(p)} parts")
+    if len(p) != 2:
+        return
+    gain = None                                                  # the card's own output level, from A
+    for (a, b), name, hz, seconds, amp in ((p[0], "A", 880, 1.5, 0.3), (p[1], "B", 660, 1.0, 0.15)):
+        w = x[a:b]
+        mid = w[len(w) // 10: -len(w) // 10]
+        got = pitch(mid[:, 0])
+        check(results, f"{name}: {hz} Hz", abs(got / hz - 1) < 0.01, f"{got:.1f} Hz")
+        check(results, f"{name}: length about {seconds} s", abs((b - a) / 48000 - seconds) < 0.1, f"{(b - a) / 48000:.3f} s")
+        level = amplitude(mid[:, 0], got)
+        if gain is None:
+            gain = level / amp
+            check(results, f"{name}: level", 0.6 < gain < 1.05, f"{level:.3f} for {amp} written (card gain {gain:.3f})")
+        else:
+            check(results, f"{name}: the program volume halves it", abs(level / gain - amp) < 0.01,
+                  f"{level / gain:.3f} of {amp} expected")
+        check(results, f"{name}: no dropouts", longest_silence(mid) < 2.0, f"{longest_silence(mid):.2f} ms")
+
+
+TESTS = {"wasapi": ("C:\\SHZ\\TESTS\\T_U_WASAPI.EXE", "t_u_wasapi", analyse_wasapi),
+         "midi": ("C:\\SHZ\\TESTS\\T_U_MIDI.EXE", "t_u_midi", analyse_midi),
          "mix": ("C:\\SHZ\\TESTS\\T_U_MIX.EXE", "t_u_mix", analyse_mix),
          "api": ("C:\\SHZ\\TESTS\\T_U_AUDIO.EXE", "t_u_audio", None),
          "winmm": ("C:\\SHZ\\TESTS\\T_U_WINMM2.EXE", "t_u_winmm2", None)}
