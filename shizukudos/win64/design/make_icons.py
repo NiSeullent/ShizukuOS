@@ -412,6 +412,18 @@ def icon_mines(a):
     return a.body("#b9c4da", "#7b879f", f)
 
 
+def icon_popion(a):
+    orb = a.radial(["#fff6b0", "#ffc13d", "#ff7a2f"], 0.38, 0.3, 0.8)
+    rays = "".join(stroke("M128 36 V52", "#ffffff", 11, f'transform="rotate({d} 128 124)" opacity="0.92"') for d in range(0, 360, 45))
+    star = "M128 82 Q136 116 170 124 Q136 132 128 166 Q120 132 86 124 Q120 116 128 82 Z"
+    dots = (circle(64, 62, 13, "#63e6d8") + circle(196, 70, 10, "#8fc2ff") + circle(194, 184, 14, "#8dff8a")
+            + circle(60, 182, 9, "#ffd1ec"))
+    f = (rays + dots + circle(128, 124, 58, orb, f'filter="{a.shadow(8, 9, 0.45, "#3a0a4a")}"')
+         + path(star, "#ffffff", f'filter="{a.shadow(2, 3, 0.3, "#8a3000")}"')
+         + circle(106, 98, 9, "#ffffff", 'opacity="0.75"'))
+    return a.body("#d64fd0", "#4a1a8f", f)
+
+
 def icon_launcher(a):
     colors = (("#ff7a7a", "#e5383f"), ("#ffc25c", "#f08300"), ("#ffe45c", "#f2b500"),
               ("#7ee08a", "#24a148"), ("#63d8e6", "#0c93a8"), ("#6fb4ff", "#1f6fe8"),
@@ -562,7 +574,7 @@ ICONS = {
     "photos": icon_photos, "music": icon_music, "media-center": icon_media_center, "browser": icon_browser,
     "calculator": icon_calculator, "paint": icon_paint, "taskmgr": icon_taskmgr, "clock": icon_clock,
     "archive": icon_archive, "sysinfo": icon_sysinfo, "charmap": icon_charmap, "snake": icon_snake,
-    "reversi": icon_reversi, "sandbox": icon_sandbox, "sudoku": icon_sudoku, "mines": icon_mines, "launcher": icon_launcher,
+    "reversi": icon_reversi, "sandbox": icon_sandbox, "sudoku": icon_sudoku, "mines": icon_mines, "popion": icon_popion, "launcher": icon_launcher,
     "search": icon_search, "run": icon_run, "app": icon_app, "shizukuos": icon_shizukuos,
     "folder": icon_folder, "folder-documents": icon_folder_documents, "folder-downloads": icon_folder_downloads,
     "folder-pictures": icon_folder_pictures, "folder-music": icon_folder_music, "folder-videos": icon_folder_videos,
