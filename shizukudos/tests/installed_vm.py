@@ -9,7 +9,7 @@ gives first boot, and the same image boots to the sign-in screen afterwards. Nee
   installed_vm.py run DISK OUTDIR SCRIPT
 
 SCRIPT lines: wait SECS | waitlog REGEX [SECS] | type TEXT | key K[+K] | shot NAME | move X Y | rel DX DY | click [right] |
-down | up (left button, for drags)
+down | up (left button, for drags) | quit
 First boot: waitlog SHZ-FIRSTBOOT operation=1, type USER, key tab, type PASSWORD, key tab, type PASSWORD, key ret,
 waitlog SHZ-FIRSTBOOT operation=3, wait, key ret, waitlog SHZ-SHELL READY. Later boots: key tab, type PASSWORD, key ret.
 QEMU and QEMU_ARGS override the program and add options (ShizukuVM needs QEMU 9.2+ and `-cpu max`).
@@ -77,6 +77,7 @@ try:
         if not line or line.startswith("#"): continue
         op, _, arg = line.partition(" ")
         if p.poll() is not None: print("qemu exited before", line); rc = 1; break
+        if op == "quit": break       # lets a script fed through a pipe (tail -f) end the run
         if op == "wait": time.sleep(float(arg))
         elif op == "waitlog":
             pat, _, t = arg.rpartition(" ")

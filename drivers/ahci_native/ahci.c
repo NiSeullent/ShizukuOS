@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * Original AHCI implementation from public interface facts. See REFERENCES.md.
  * Commands: IDENTIFY DEVICE, READ DMA EXT and, when the caller opted in (ahci_config.allow_write), WRITE DMA EXT and
- * FLUSH CACHE EXT. One slot, at most four 512-byte sectors per command, polled completion.
+ * FLUSH CACHE EXT. One slot, one PRDT entry, polled completion; four 512-byte sectors per command unless the caller
+ * provides a larger arena (ahci_config.max_sectors).
  */
 #include "ahci.h"
 
@@ -29,8 +30,13 @@ _Static_assert(DATA_OFFSET + AHCI_MAX_SECTORS * AHCI_SECTOR_BYTES <= AHCI_DMA_BY
 
 static void zero(void *memory, size_t bytes)
 { uint8_t *p=memory; while(bytes--) *p++=0; }
+typedef uint32_t __attribute__((may_alias, aligned(1))) word32;
 static void copy(void *out, const void *in, size_t bytes)
-{ uint8_t *d=out; const uint8_t *s=in; while(bytes--) *d++=*s++; }
+{
+    uint8_t *d=out; const uint8_t *s=in;
+    for(;bytes>=4;bytes-=4,d+=4,s+=4) *(word32 *)d=*(const word32 *)s;    /* large transfers: whole words */
+    while(bytes--) *d++=*s++;
+}
 static uint16_t get16(const uint8_t *p)
 { return (uint16_t)((uint16_t)p[0] | (uint16_t)((uint16_t)p[1]<<8)); }
 static uint32_t get32(const uint8_t *p)
@@ -107,6 +113,8 @@ static int clear_status(struct ahci_device *a)
         (result=wr(a,IS,UINT32_C(1)<<a->port))!=0) return result;
     return AHCI_OK;
 }
+static size_t data_offset(const struct ahci_device *a)
+{ return a->max_sectors>AHCI_MAX_SECTORS ? AHCI_DMA_BYTES : DATA_OFFSET; }
 static int sync_area(struct ahci_device *a,size_t offset,size_t bytes,int to_device)
 { return a->ops.sync(a->ops.context,&a->dma,offset,bytes,to_device)?AHCI_OK:AHCI_IO; }
 
@@ -303,12 +311,13 @@ int ahci_parse_identify(const uint8_t data[512], struct ahci_identity *out)
 static int issue(struct ahci_device *a,uint8_t command,uint64_t lba,unsigned count,const void *input)
 {
     uint8_t *memory=a->dma.cpu,*table=memory+TABLE_OFFSET;
-    uint64_t table_bus=a->dma.bus+TABLE_OFFSET,data_bus=a->dma.bus+DATA_OFFSET;
+    const size_t area=data_offset(a);
+    uint64_t table_bus=a->dma.bus+TABLE_OFFSET,data_bus=a->dma.bus+area;
     uint32_t value,active,status,expect_bytes; struct deadline d; unsigned i; int result;
     if (command!=0xec && command!=0x25 && command!=0x35 && command!=0xea) return AHCI_UNSUPPORTED;
     if ((command==0x35)!=(input!=0)) return AHCI_INVALID;
     if ((command==0xec && count!=1) || (command==0xea && count!=0) ||
-        ((command==0x25 || command==0x35) && (!count || count>AHCI_MAX_SECTORS))) return AHCI_INVALID;
+        ((command==0x25 || command==0x35) && (!count || count>a->max_sectors))) return AHCI_INVALID;
     expect_bytes=count*AHCI_SECTOR_BYTES;
     if ((result=rd(a,a->port_base+CMD,&status))!=0) return result;
     if ((status&(CMD_ST|CMD_FRE|CMD_CR|CMD_FR))!=(CMD_ST|CMD_FRE|CMD_CR|CMD_FR))
@@ -319,7 +328,7 @@ static int issue(struct ahci_device *a,uint8_t command,uint64_t lba,unsigned cou
     if ((result=wait_bits(a,a->port_base+TFD,0x88,0,a->timeout_us))!=0) return result;
     if ((result=clear_status(a))!=0) return result;
     zero(memory,32); zero(table,256);
-    if (input) copy(memory+DATA_OFFSET,input,expect_bytes); else zero(memory+DATA_OFFSET,expect_bytes);
+    if (input) copy(memory+area,input,expect_bytes); else zero(memory+area,expect_bytes);
     if (command==0xea) {
         put32(memory,5u); expect_bytes=0; /* 20-byte CFIS, no PRDT: non-data command */
     } else {
@@ -330,7 +339,7 @@ static int issue(struct ahci_device *a,uint8_t command,uint64_t lba,unsigned cou
     table[0]=0x27; table[1]=0x80; table[2]=command;
     if (command==0x25 || command==0x35) {
         uint32_t lower=(uint32_t)lba,upper=(uint32_t)(lba>>24);
-        table[7]=0x40; table[12]=(uint8_t)count;
+        table[7]=0x40; table[12]=(uint8_t)count; table[13]=(uint8_t)(count>>8);
         for(i=0;i<3;++i) { table[4+i]=(uint8_t)(lower>>(i*8)); table[8+i]=(uint8_t)(upper>>(i*8)); }
     } else if (command==0xea) {
         table[7]=0x40;
@@ -341,7 +350,7 @@ static int issue(struct ahci_device *a,uint8_t command,uint64_t lba,unsigned cou
     }
     if ((result=sync_area(a,0,32,1))!=0 ||
         (result=sync_area(a,TABLE_OFFSET,256,1))!=0 ||
-        (result=sync_area(a,DATA_OFFSET,expect_bytes ? expect_bytes : 512u,1))!=0) return result;
+        (result=sync_area(a,area,expect_bytes ? expect_bytes : 512u,1))!=0) return result;
     if ((result=wr(a,a->port_base+CI,1))!=0) return result;
     begin(a,&d);
     for (;;) {
@@ -370,7 +379,7 @@ static int issue(struct ahci_device *a,uint8_t command,uint64_t lba,unsigned cou
     if ((a->last_is&PORT_ERRORS) || (a->last_tfd&0xa9u)) return AHCI_DEVICE_ERROR;
     if ((status&0xf0fu)!=0x103u) return AHCI_NO_DEVICE;
     if ((result=sync_area(a,0,32,0))!=0 ||
-        (result=sync_area(a,DATA_OFFSET,expect_bytes ? expect_bytes : 512u,0))!=0) return result;
+        (result=sync_area(a,area,expect_bytes ? expect_bytes : 512u,0))!=0) return result;
     return get32(memory+4)==expect_bytes ? AHCI_OK : AHCI_DEVICE_ERROR;
 }
 
@@ -384,12 +393,14 @@ static int attach(struct ahci_device *a,const struct ahci_ops *ops,const struct 
         !ops->sync || !ops->now_us || !ops->relax || cfg->exclusive!=1 ||
         (cfg->pci_class!=0x010601 && cfg->pci_class!=0x010400) || (cfg->pci_command&6u)!=6u ||
         cfg->abar_bytes<0x180 || cfg->port>AHCI_AUTO_PORT ||
-        !cfg->command_timeout_us || cfg->command_timeout_us>30000000 || cfg->allow_write>1)
+        !cfg->command_timeout_us || cfg->command_timeout_us>30000000 || cfg->allow_write>1 ||
+        (cfg->max_sectors && (cfg->max_sectors<AHCI_MAX_SECTORS || cfg->max_sectors>AHCI_LARGE_MAX_SECTORS)))
         return AHCI_INVALID;
     copy(&callbacks,ops,sizeof(callbacks)); copy(&config,cfg,sizeof(config));
     ops=&callbacks; cfg=&config;
     zero(a,sizeof(*a)); copy(&a->ops,ops,sizeof(a->ops)); a->abar_bytes=cfg->abar_bytes;
     a->timeout_us=cfg->command_timeout_us; a->writable=cfg->allow_write?1u:0u; a->state=AHCI_STARTING;
+    a->max_sectors=cfg->max_sectors?cfg->max_sectors:AHCI_MAX_SECTORS;
     if ((result=rd(a,CAP,&a->cap))!=0 || (result=rd(a,PI,&a->ports))!=0 ||
         (result=rd(a,VS,&a->version))!=0) return fail(a,result);
     if (a->cap==UINT32_MAX || !a->ports || a->version<0x10000 || a->version>0x10301)
@@ -420,6 +431,7 @@ static int start_port(struct ahci_device *a)
 {
     uint32_t value,signature; uint64_t max_bus; int result;
     const struct ahci_ops *ops=&a->ops;
+    const size_t arena=ahci_dma_bytes(a->max_sectors);
     a->port_base=0x100u+a->port*0x80u;
     if ((result=rd(a,a->port_base+CI,&value))!=0 || (result=rd(a,a->port_base+SACT,&signature))!=0)
         return fail(a,result);
@@ -431,14 +443,14 @@ static int start_port(struct ahci_device *a)
         if(value&1u) return fail(a,AHCI_UNSUPPORTED);
     }
     max_bus=(a->cap&CAP_64)?UINT64_MAX:UINT32_MAX;
-    if (!ops->allocate(ops->context,AHCI_DMA_BYTES,1024,max_bus,&a->dma)) return fail(a,AHCI_NO_MEMORY);
+    if (!ops->allocate(ops->context,arena,1024,max_bus,&a->dma)) return fail(a,AHCI_NO_MEMORY);
     a->dma_owned=1;
     if (!a->dma.cpu || ((uintptr_t)a->dma.cpu&1023u) ||
-        (uintptr_t)a->dma.cpu>UINTPTR_MAX-(AHCI_DMA_BYTES-1u) || (a->dma.bus&1023u) ||
-        a->dma.bytes<AHCI_DMA_BYTES || a->dma.bus>max_bus-(AHCI_DMA_BYTES-1u))
+        (uintptr_t)a->dma.cpu>UINTPTR_MAX-(arena-1u) || (a->dma.bus&1023u) ||
+        a->dma.bytes<arena || a->dma.bus>max_bus-(arena-1u))
         return fail(a,AHCI_INVALID);
-    zero(a->dma.cpu,AHCI_DMA_BYTES);
-    if ((result=sync_area(a,0,AHCI_DMA_BYTES,1))!=0) return fail(a,result);
+    zero(a->dma.cpu,arena);
+    if ((result=sync_area(a,0,arena,1))!=0) return fail(a,result);
     /* From the first base write onward, any ambiguous failure must quiesce the
      * engine before freeing; write callbacks may fail after reaching hardware. */
     a->dma_published=1;
@@ -457,7 +469,7 @@ static int start_port(struct ahci_device *a)
         (result=wait_bits(a,a->port_base+CMD,CMD_CR,CMD_CR,STOP_US))!=0)
         return fail(a,result);
     if ((result=issue(a,0xec,0,1,0))!=0) return fail(a,result);
-    if ((result=ahci_parse_identify((uint8_t *)a->dma.cpu+DATA_OFFSET,&a->identity))!=0)
+    if ((result=ahci_parse_identify((uint8_t *)a->dma.cpu+data_offset(a),&a->identity))!=0)
         return fail(a,result);
     a->state=AHCI_READY; return AHCI_OK;
 }
@@ -520,15 +532,15 @@ int ahci_read_sectors(struct ahci_device *a,uint64_t lba,unsigned count,void *ou
 {
     int result; uintptr_t start=(uintptr_t)out,dma,context;
     size_t transfer=(size_t)count*AHCI_SECTOR_BYTES;
-    if (!a || a->state!=AHCI_READY || !out || !count || count>AHCI_MAX_SECTORS ||
+    if (!a || a->state!=AHCI_READY || !out || !count || count>a->max_sectors ||
         bytes<transfer || lba>=a->identity.sectors || count>a->identity.sectors-lba ||
         lba>=UINT64_C(0x0001000000000000) || count>UINT64_C(0x0001000000000000)-lba ||
         start>UINTPTR_MAX-transfer) return AHCI_INVALID;
     dma=(uintptr_t)a->dma.cpu; context=(uintptr_t)a;
-    if ((start<=dma ? dma-start<transfer : start-dma<AHCI_DMA_BYTES) ||
+    if ((start<=dma ? dma-start<transfer : start-dma<ahci_dma_bytes(a->max_sectors)) ||
         (start<=context ? context-start<transfer : start-context<sizeof(*a))) return AHCI_INVALID;
     if ((result=issue(a,0x25,lba,count,0))!=0) return fail(a,result);
-    copy(out,(uint8_t *)a->dma.cpu+DATA_OFFSET,transfer);
+    copy(out,(uint8_t *)a->dma.cpu+data_offset(a),transfer);
     return AHCI_OK;
 }
 
@@ -539,13 +551,13 @@ int ahci_write_sectors(struct ahci_device *a,uint64_t lba,unsigned count,const v
 {
     int result; uintptr_t start=(uintptr_t)in,dma,context;
     size_t transfer=(size_t)count*AHCI_SECTOR_BYTES;
-    if (!a || a->state!=AHCI_READY || !in || !count || count>AHCI_MAX_SECTORS ||
+    if (!a || a->state!=AHCI_READY || !in || !count || count>a->max_sectors ||
         bytes!=transfer || lba>=a->identity.sectors || count>a->identity.sectors-lba ||
         lba>=UINT64_C(0x0001000000000000) || count>UINT64_C(0x0001000000000000)-lba ||
         start>UINTPTR_MAX-transfer) return AHCI_INVALID;
     if (!a->writable) return AHCI_UNSUPPORTED;
     dma=(uintptr_t)a->dma.cpu; context=(uintptr_t)a;
-    if ((start<=dma ? dma-start<transfer : start-dma<AHCI_DMA_BYTES) ||
+    if ((start<=dma ? dma-start<transfer : start-dma<ahci_dma_bytes(a->max_sectors)) ||
         (start<=context ? context-start<transfer : start-context<sizeof(*a))) return AHCI_INVALID;
     if ((result=issue(a,0x35,lba,count,in))!=0) return fail(a,result);
     return AHCI_OK;

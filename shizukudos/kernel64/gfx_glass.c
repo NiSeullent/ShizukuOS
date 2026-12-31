@@ -56,13 +56,14 @@ static inline uint32_t luma_of(uint32_t c)
 }
 
 /* ---------------------------------------------------------------- materials */
-void gl_material(uint32_t material, int dark, uint32_t tint, gl_style_t *st)
+void gl_material(uint32_t material, const shz_theme_t *theme, int dark, uint32_t tint, gl_style_t *st)
 {
-#define ARGB(n) (dark ? (SHZ_DARK_GLASS_##n##_ALPHA << 24 | SHZ_DARK_GLASS_##n) : (SHZ_GLASS_##n##_ALPHA << 24 | SHZ_GLASS_##n))
+    const shz_palette_t *p = dark ? &theme->dark : &theme->light;
+#define T(n) shz_theme_tint(theme, p->glass_##n)
     st->dark = dark != 0;
     st->pad = 0;
     st->saturation = SHZ_GLASS_SATURATION * 256 / 100;
-    st->rim_top = dark ? SHZ_DARK_GLASS_RIM : SHZ_GLASS_RIM;
+    st->rim_top = p->glass_rim;
     st->rim_bottom = st->rim_top / 2;
     st->specular = dark ? 110 : 180;
     st->glow = 20;
@@ -70,37 +71,37 @@ void gl_material(uint32_t material, int dark, uint32_t tint, gl_style_t *st)
     st->blur = 5;
     switch (material) {
     case SHZ_MAT_CLEAR:                                     /* the dock: a thick lens, lightly frosted */
-        st->tint = ARGB(DOCK);
+        st->tint = T(dock);
         st->down = 2; st->blur = 2; st->bevel = 22; st->refraction = 32; st->glow = 34;
         break;
     case SHZ_MAT_MENU:
-        st->tint = dark ? 0xd0232329u : 0xd2f4f6fbu;
+        st->tint = T(menu);
         st->bevel = 7; st->refraction = 8;
         break;
     case SHZ_MAT_THIN:                                      /* tiles and overlays */
-        st->tint = ARGB(TILE);
+        st->tint = T(tile);
         st->blur = 2; st->bevel = 12; st->refraction = 16;
         break;
     case SHZ_MAT_SIDEBAR:
-        st->tint = ARGB(SIDEBAR);
+        st->tint = T(sidebar);
         st->bevel = 10; st->refraction = 12;
         break;
     case SHZ_MAT_MENUBAR:
-        st->tint = ARGB(MENUBAR);                           /* runs edge to edge: no lit outline, only a soft lower lip */
+        st->tint = T(menubar);                              /* runs edge to edge: no lit outline, only a soft lower lip */
         st->bevel = 6; st->refraction = 8;
         st->rim_top = st->specular = 0; st->rim_bottom /= 2; st->glow = 0;
         break;
     case SHZ_MAT_CAPTION:
-        st->tint = dark ? 0xb4252529u : 0xbcf5f6f9u;
+        st->tint = T(caption);
         st->blur = 4; st->bevel = 10; st->refraction = 12;
         break;
     default:                                                /* SHZ_MAT_PANEL: menus, popovers, control centre */
-        st->tint = ARGB(PANEL);
+        st->tint = T(panel);
         st->bevel = 16; st->refraction = 20;
         break;
     }
     if (tint) st->tint = tint;
-#undef ARGB
+#undef T
 }
 
 /* Two radii cover all but a sliver of three box passes; the sample area is clamped there. */

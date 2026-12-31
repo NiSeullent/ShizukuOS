@@ -161,10 +161,18 @@ DLLAPI HRESULT WINAPI DwmGetCompositionTimingInfo(HWND hwnd, DWM_TIMING_INFO *in
 DLLAPI HRESULT WINAPI DwmGetColorizationColor(DWORD *color, BOOL *opaque)
 {
     shz_winop_t o;
+    shz_theme_t t;
+    uint32_t dark, accent;
     if (!color || !opaque) return E_INVALIDARG;
     memset(&o, 0, sizeof o);
     if (FAILED(winop(&o, SHZ_WOP_GET_APPEARANCE, 0))) o.flags = 0;
-    *color = 0xff000000u | ((o.flags & SHZ_LOOK_DARK) ? SHZ_DARK_ACCENT : SHZ_ACCENT);
+    dark = o.flags & SHZ_LOOK_DARK;
+    memset(&o, 0, sizeof o);
+    o.bits = (uint64_t)(uintptr_t)&t;
+    o.count = sizeof t;
+    if (FAILED(winop(&o, SHZ_WOP_GET_THEME, 0))) accent = dark ? SHZ_DARK_ACCENT : SHZ_ACCENT;
+    else accent = dark ? t.dark.accent : t.light.accent;
+    *color = 0xff000000u | accent;
     *opaque = FALSE;
     return S_OK;
 }

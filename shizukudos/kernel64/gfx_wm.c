@@ -81,6 +81,8 @@ gqueue_t *g_fg_q;
 static uint32_t win_gen;
 static uint64_t shell_window;            /* gfx_lock: cleared when this window (or its owning thread) dies */
 static uint32_t g_look;                  /* gfx_lock: SHZ_LOOK_* chosen by the desktop shell */
+static shz_theme_t g_theme = SHZ_THEME_INIT;   /* gfx_lock: the running theme (shztheme.h) */
+static int g_themed;                           /* a theme was set: the flat frames follow it too */
 static int wm_ready;
 static kmutex_t wm_init_lock;
 #define DESKTOP (&g_win[0])
@@ -245,6 +247,7 @@ static inline uint32_t *tgt_at(int x, int y) { return tgt_px + (uint64_t)(uint32
 static int is_active_root(const gwin_t *w) { return g_fg_q && g_fg_q->active == w->handle; }
 
 uint32_t wm_look(void) { return g_look; }
+const shz_theme_t *wm_theme(void) { return &g_theme; }
 int wm_is_active(const gwin_t *w) { return is_active_root(w); }
 int wm_render_ok(const gwin_t *w) { return render_authorized(w); }
 gl_img_t wm_target(int *is_screen)
@@ -288,9 +291,10 @@ static void ring(int l, int t, int r, int b, uint32_t tl, uint32_t br, const shz
 /* rounded corners: captioned, not maximised, top level */
 static int corner_radius(const gwin_t *w)
 {
+    const int r = g_themed ? (int)g_theme.window_radius : SHZ_CORNER_R;
     if (w->parent != DESKTOP || (w->style & SHZ_WS_CAPTION) != SHZ_WS_CAPTION || (w->style & (SHZ_WS_MAXIMIZE | SHZ_WS_CHILD)))
         return 0;
-    return w->w >= 2 * SHZ_CORNER_R && w->h >= 2 * SHZ_CORNER_R ? SHZ_CORNER_R : 0;
+    return w->w >= 2 * r && w->h >= 2 * r ? r : 0;
 }
 
 static uint32_t mix_rgb(uint32_t under, uint32_t over, unsigned a16)        /* a16 = 0..16 */
@@ -410,9 +414,12 @@ static void draw_nc(gwin_t *w, int ox, int oy, const shz_rect_t *clip)
     const shz_rect_t wr = { ox, oy, ox + w->w, oy + w->h };
     const int captioned = (w->style & SHZ_WS_CAPTION) == SHZ_WS_CAPTION;
     const int active = is_active_root(w) || !captioned;
-    const uint32_t face = NC_DARK ? (active ? SHZ_DARK_CAPTION : SHZ_DARK_CAPTION_OFF) : (active ? NC_FACE_ACTIVE : NC_FACE_INACTIVE);
-    const uint32_t border = NC_DARK ? SHZ_DARK_BORDER : (active ? NC_BORDER_ACTIVE : NC_BORDER_INACTIVE);
-    const uint32_t line = NC_DARK ? SHZ_DARK_LINE : NC_LINE;
+    const shz_palette_t *p = NC_DARK ? &g_theme.dark : &g_theme.light;
+    const uint32_t face = g_themed ? (active ? p->caption : p->caption_off)
+                          : NC_DARK ? (active ? SHZ_DARK_CAPTION : SHZ_DARK_CAPTION_OFF)
+                                    : (active ? NC_FACE_ACTIVE : NC_FACE_INACTIVE);
+    const uint32_t border = g_themed ? p->border : NC_DARK ? SHZ_DARK_BORDER : (active ? NC_BORDER_ACTIVE : NC_BORDER_INACTIVE);
+    const uint32_t line = g_themed ? p->line : NC_DARK ? SHZ_DARK_LINE : NC_LINE;
     const int rad = corner_radius(w);
     int frame;
     if (fx_modern() && w->parent == DESKTOP) { fx_frame_chrome(w, ox, oy, clip); return; }
@@ -437,27 +444,34 @@ static void draw_nc(gwin_t *w, int ox, int oy, const shz_rect_t *clip)
     if (captioned) {
         static const uint32_t dot[3] = { 0x00ff5f57u, 0x00febc2eu, 0x0028c840u };
         const int cl = wr.left + frame, ct = wr.top + frame, cr = wr.right - frame, cb = ct + SHZ_CAPTION_H - 1;
-        int n, left = cl + 8;
+        const shz_capgeom_t g = shz_capbtn_geom(g_theme.button_style);
+        int n, left = cl + 8, right = cr - 8;
         fillc(cl, cb, cr, cb + 1, line, clip);
-        if (w->style & SHZ_WS_SYSMENU) {
+        if (w->style & SHZ_WS_SYSMENU) {                        /* the flat frame keeps dots, where the theme puts them */
             for (n = SHZ_CAPBTN_CLOSE; n <= SHZ_CAPBTN_ZOOM; ++n) {
                 const int on = shz_capbtn_enabled(w->style, w->exstyle, n);
+                const int bx = wr.left + shz_capbtn_cx(n, w->style, w->exstyle, w->w, g_theme.button_side,
+                                                       g_theme.button_style);
                 if ((w->exstyle & SHZ_WS_EX_TOOLWINDOW) && n != SHZ_CAPBTN_CLOSE) continue;
-                draw_dot(cl + SHZ_CAPBTN_FIRST + (n - 1) * SHZ_CAPBTN_STEP, ct + SHZ_CAPTION_H / 2,
-                         on && active ? dot[n - 1] : NC_DARK ? SHZ_DARK_DOT_OFF : NC_DOT_OFF, on ? n : 0, clip);
-                left = cl + SHZ_CAPBTN_FIRST + (n - 1) * SHZ_CAPBTN_STEP + SHZ_CAPBTN_STEP / 2 + 6;
+                draw_dot(bx, ct + SHZ_CAPTION_H / 2,
+                         on && active ? dot[n - 1] : g_themed ? p->dot_off : NC_DARK ? SHZ_DARK_DOT_OFF : NC_DOT_OFF,
+                         on ? n : 0, clip);
+                if (g_theme.button_side == SHZ_BTN_RIGHT) { if (bx - g.step / 2 - 6 < right) right = bx - g.step / 2 - 6; }
+                else if (bx + g.step / 2 + 6 > left) left = bx + g.step / 2 + 6;
             }
         }
         if (w->title_len) {
             const int tw = gfx_text_width(w->title, w->title_len), ty = ct + (SHZ_CAPTION_H - GFX_FONT_H) / 2;
             int tx = (cl + cr - tw) / 2;                            /* centred, clear of the buttons */
             shz_rect_t cap, o;
+            if (tx + tw > right) tx = right - tw;
             if (tx < left) tx = left;
-            cap.left = tx; cap.top = ty; cap.right = cr - 8; cap.bottom = ty + GFX_FONT_H;
+            cap.left = tx; cap.top = ty; cap.right = right; cap.bottom = ty + GFX_FONT_H;
             if (tx + tw < cap.right) cap.right = tx + tw;
             if (rc_isect(&cap, clip, &o))
                 gfx_text(tgt_px, (int)tgt_w, (int)tgt_w, (int)tgt_h, tx, ty, w->title, w->title_len,
-                         NC_DARK ? (active ? SHZ_DARK_TEXT : SHZ_DARK_TEXT_OFF) : (active ? NC_TEXT_ACTIVE : NC_TEXT_INACTIVE),
+                         g_themed ? (active ? p->caption_text : p->caption_text_off)
+                         : NC_DARK ? (active ? SHZ_DARK_TEXT : SHZ_DARK_TEXT_OFF) : (active ? NC_TEXT_ACTIVE : NC_TEXT_INACTIVE),
                          o.left, o.top, o.right, o.bottom);
         }
     }
@@ -1940,6 +1954,11 @@ int32_t gfx_syscall_present(process_t *cur, uint64_t arg)
     if (w == DESKTOP || wm_is_visible(w)) {
         wm_client_origin(w, &sx, &sy);
         dmg.left = r.left + sx; dmg.top = r.top + sy; dmg.right = r.right + sx; dmg.bottom = r.bottom + sy;
+        if (w != DESKTOP && w->parent == DESKTOP && fx_modern()) {   /* fx_frame_edges repeats the client's edge pixels */
+            if (r.left <= 0) dmg.left -= w->ncl;
+            if (r.right >= client_w(w)) dmg.right += w->ncr;
+            if (r.bottom >= client_h(w)) dmg.bottom += w->ncb;
+        }
         if (w == DESKTOP || (wm_screen_rect(w, &vis) && rc_isect(&dmg, &vis, &dmg))) {
             if (w != DESKTOP) fx_presented(wm_toplevel(w));
             damage_content(w, &dmg);
@@ -2047,29 +2066,69 @@ static int32_t winop_print(process_t *cur, gwin_t *w, shz_winop_t *o)
     return STATUS_SUCCESS;
 }
 
-/* The desktop's appearance. Once a shell window exists only its process may change it. */
+/* gfx_lock: redraw everything after the look or the theme changed. */
+static void repaint_desktop(void)
+{
+    const shz_rect_t all = { 0, 0, (int32_t)g_fb.width, (int32_t)g_fb.height };
+    uint32_t i;
+    for (i = 1; i < GFX_MAX_WINDOWS; ++i) {
+        gwin_t *w = &g_win[i];
+        shz_rect_t full;
+        if (!w->used || w == DESKTOP || client_w(w) <= 0 || client_h(w) <= 0) continue;
+        full.left = 0; full.top = 0; full.right = client_w(w); full.bottom = client_h(w);
+        gq_invalidate(w, &full, 1, SHZ_INV_ERASE);
+    }
+    wm_damage(&all);
+}
+
+/* gfx_lock: once a shell window exists only its process may change the desktop's look. */
+static int may_set_look(process_t *cur)
+{
+    gwin_t *shell = shell_window ? wm_lookup(shell_window) : 0;
+    return !shell || wm_owner_ok(cur, shell);
+}
+
+/* The desktop's appearance. */
 static int32_t winop_appearance(process_t *cur, shz_winop_t *o)
 {
     int32_t st = STATUS_SUCCESS;
-    gwin_t *shell;
-    uint32_t i;
     mutex_lock(&gfx_lock);
     if (o->op == SHZ_WOP_GET_APPEARANCE) o->flags = g_look;
-    else {
-        shell = shell_window ? wm_lookup(shell_window) : 0;
-        if (shell && !wm_owner_ok(cur, shell)) st = STATUS_ACCESS_DENIED;
-        else if ((o->flags & SHZ_LOOK_MASK) != g_look) {
-            shz_rect_t all = { 0, 0, (int32_t)g_fb.width, (int32_t)g_fb.height };
-            g_look = o->flags & SHZ_LOOK_MASK;
-            for (i = 1; i < GFX_MAX_WINDOWS; ++i) {
-                gwin_t *w = &g_win[i];
-                shz_rect_t full;
-                if (!w->used || w == DESKTOP || client_w(w) <= 0 || client_h(w) <= 0) continue;
-                full.left = 0; full.top = 0; full.right = client_w(w); full.bottom = client_h(w);
-                gq_invalidate(w, &full, 1, SHZ_INV_ERASE);
-            }
-            wm_damage(&all);
-        }
+    else if (!may_set_look(cur)) st = STATUS_ACCESS_DENIED;
+    else if ((o->flags & SHZ_LOOK_MASK) != g_look) {
+        g_look = o->flags & SHZ_LOOK_MASK;
+        repaint_desktop();
+    }
+    mutex_unlock(&gfx_lock);
+    return st;
+}
+
+/* The desktop's theme: a fixed structure of numbers, checked before it is used. */
+static int32_t winop_theme(process_t *cur, shz_winop_t *o)
+{
+    shz_theme_t t;
+    int32_t st = STATUS_SUCCESS;
+    if (o->op == SHZ_WOP_GET_THEME) {
+        if (o->count < sizeof t) return STATUS_BUFFER_TOO_SMALL;
+        mutex_lock(&gfx_lock);
+        t = g_theme;
+        o->flags = (uint32_t)g_themed;
+        mutex_unlock(&gfx_lock);
+        if (copy_to_user(cur, o->bits, &t, sizeof t)) return STATUS_ACCESS_VIOLATION;
+        o->count = sizeof t;
+        return STATUS_SUCCESS;
+    }
+    if (o->count != sizeof t) return STATUS_INVALID_PARAMETER;
+    if (copy_from_user(cur, &t, o->bits, sizeof t)) return STATUS_ACCESS_VIOLATION;
+    if (!shz_theme_valid(&t)) return STATUS_INVALID_PARAMETER;
+    mutex_lock(&gfx_lock);
+    if (!may_set_look(cur)) st = STATUS_ACCESS_DENIED;
+    else if (memcmp(&t, &g_theme, sizeof t)) {
+        static const shz_theme_t plain = SHZ_THEME_INIT;
+        g_theme = t;
+        g_themed = memcmp(&t, &plain, sizeof t) != 0;   /* putting the default back is the same as no theme */
+        gin_theme_pointer(t.cursor_style, t.cursor_size, t.light.accent);
+        repaint_desktop();
     }
     mutex_unlock(&gfx_lock);
     return st;
@@ -2101,6 +2160,11 @@ static int32_t sys_winop(process_t *cur, uint64_t arg)
     }
     if (o.op == SHZ_WOP_SET_APPEARANCE || o.op == SHZ_WOP_GET_APPEARANCE) {
         st = winop_appearance(cur, &o);
+        if (!st && copy_to_user(cur, arg, &o, sizeof o)) return STATUS_ACCESS_VIOLATION;
+        return st;
+    }
+    if (o.op == SHZ_WOP_SET_THEME || o.op == SHZ_WOP_GET_THEME) {
+        st = winop_theme(cur, &o);
         if (!st && copy_to_user(cur, arg, &o, sizeof o)) return STATUS_ACCESS_VIOLATION;
         return st;
     }

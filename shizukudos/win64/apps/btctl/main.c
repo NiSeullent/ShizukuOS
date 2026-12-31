@@ -5,7 +5,8 @@
  *   btctl on | off
  *   btctl scan [seconds]       search (default 10 s), then list
  *   btctl pair ADDRESS [keys]  pair and wait; asks the questions the pairing needs. "keys" then waits for the
- *                              letter A from the new keyboard, to show that it types.
+ *                              letter A from the new keyboard, to show that it types. "tone" instead plays a test
+ *                              tone through the new headphones.
  *   btctl connect | disconnect | forget ADDRESS
  *   btctl discoverable on|off
  */
@@ -117,6 +118,39 @@ static int watch_keys(void)
     return 1;
 }
 
+/* Two seconds of 440 Hz, as soon as there is something to play on. */
+static int play_tone(void)
+{
+    static int16_t pcm[2 * 96000];
+    const WAVEFORMATEX f = { WAVE_FORMAT_PCM, 2, 48000, 192000, 4, 16, 0 };
+    WAVEHDR h;
+    HWAVEOUT out;
+    float y1 = 0.0f, y2 = -575.64f;                   /* a sine of amplitude 10000 by recurrence */
+    uint32_t i;
+    for (i = 0; i < 96000; ++i) {
+        const float y = 1.9966836f * y1 - y2;
+        y2 = y1; y1 = y;
+        pcm[2 * i] = pcm[2 * i + 1] = (int16_t)y;
+    }
+    for (i = 0; waveOutOpen(&out, WAVE_MAPPER, &f, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR; ++i) {
+        if (i >= 75) { shz_puts("No audio output appeared.\n"); return 1; }
+        Sleep(200);
+    }
+    memset(&h, 0, sizeof h);
+    h.lpData = (char *)pcm;
+    h.dwBufferLength = sizeof pcm;
+    if (waveOutPrepareHeader(out, &h, sizeof h) || waveOutWrite(out, &h, sizeof h)) {
+        shz_puts("Playing failed.\n");
+        return 1;
+    }
+    for (i = 0; i < 400 && !(*(volatile DWORD *)&h.dwFlags & WHDR_DONE); ++i) Sleep(20);
+    Sleep(500);                                       /* what is still on its way to the headphones */
+    waveOutUnprepareHeader(out, &h, sizeof h);
+    waveOutClose(out);
+    shz_puts(i < 400 ? "Tone played.\n" : "The tone did not finish.\n");
+    return i < 400 ? 0 : 1;
+}
+
 static int pair(const uint8_t a[6])
 {
     uint32_t asked = 0, waited;
@@ -188,7 +222,9 @@ int main(int argc, char **argv)
     } else if (argc > 2 && address_parse(argv[2], a)) {
         if (!strcmp(cmd, "pair")) {
             const int rc = pair(a);
-            return !rc && argc > 3 && !strcmp(argv[3], "keys") ? watch_keys() : rc;
+            if (rc || argc <= 3) return rc;
+            if (!strcmp(argv[3], "keys")) return watch_keys();
+            return !strcmp(argv[3], "tone") ? play_tone() : rc;
         }
         if (!strcmp(cmd, "connect")) op = SHZBT_OP_CONNECT;
         else if (!strcmp(cmd, "disconnect")) op = SHZBT_OP_DISCONNECT;

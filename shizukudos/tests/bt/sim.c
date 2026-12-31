@@ -8,6 +8,8 @@ const uint8_t SIM_MOUSE_IDENTITY[6] = { 0x99, 0x88, 0x77, 0x66, 0x55, 0x44 };
 const uint8_t SIM_MOUSE_IRK[16] = { 0x9b,0x7d,0x39,0x0a,0xa6,0x10,0x10,0x34,0x05,0xad,0xc8,0x57,0xa3,0x34,0x02,0xec };
 
 #define KB_HANDLE 0x0001
+#define HS_HANDLE 0x0002
+const uint8_t SIM_HEADSET[6] = { 0x21, 0x32, 0x43, 0x54, 0x65, 0x76 };
 #define MOUSE_HANDLE 0x0040
 
 /* boot-style keyboard */
@@ -373,6 +375,152 @@ void sim_mouse_disconnects(struct sim *m)
     m->mouse_connected = m->encrypted_mouse = m->ccc_on = 0;
 }
 
+/* ------------------------------------------------------------------ headphones: an AVDTP sink with SBC */
+static void avdtp(struct sim *m, const uint8_t *p, uint16_t n)
+{
+    uint8_t r[16] = {0};
+    uint16_t len = 2;
+    if (n < 2 || (p[0] & 3)) return;                     /* we only send commands to be answered */
+    r[0] = (uint8_t)((p[0] & 0xf0) | 2);
+    r[1] = p[1];
+    switch (p[1]) {
+    case 1: r[2] = 2 << 2; r[3] = 0x08; len = 4; break;  /* one SEP: audio sink */
+    case 2: case 12: {
+        static const uint8_t caps[10] = { 0x01, 0x00, 0x07, 0x06, 0x00, 0x00, 0x3f, 0xff, 2, 53 };
+        memcpy(r + 2, caps, 10); len = 12;
+        break;
+    }
+    case 3: m->hs_configured = n >= 4 && (p[2] >> 2) == 2; if (!m->hs_configured) r[0] |= 1; break;
+    case 6: break;
+    case 7: m->hs_started = 1; break;
+    case 8: case 10: m->hs_started = m->hs_configured = 0; break;
+    default: r[0] |= 1; break;
+    }
+    l2cap(m, HS_HANDLE, m->hs_peer[0], r, len);
+}
+
+void sim_headset_suspends(struct sim *m)
+{
+    const uint8_t p[3] = { 0x50, 9, 1 << 2 };
+    m->hs_started = 0;
+    l2cap(m, HS_HANDLE, m->hs_peer[0], p, 3);
+}
+
+static void headset_media(struct sim *m, const uint8_t *p, uint16_t n)
+{
+    uint16_t sequence;
+    assert(m->fuzzing || (m->hs_started && n > 13 && p[0] == 0x80 && (p[1] & 0x7f) == 0x60));
+    if (n <= 13) return;
+    sequence = rd16be(p + 2);
+    assert(m->fuzzing || !m->media_packets || sequence == (uint16_t)(m->media_sequence + 1));
+    m->media_sequence = sequence;
+    ++m->media_packets;
+    m->sbc_frames += p[12] & 15;
+    if (m->media) m->media(m, p + 13, (uint32_t)(n - 13));
+}
+
+static void headset_l2cap(struct sim *m, const uint8_t *p, uint16_t n, uint16_t cid)
+{
+    unsigned i;
+    if (cid != 1) {
+        if (cid == 0x70) avdtp(m, p, n);
+        else if (cid == 0x71) headset_media(m, p, n);
+        return;
+    }
+    if (n < 8) return;
+    {
+        const uint8_t code = p[0], id = p[1];
+        const uint8_t *d = p + 4;
+        if (code == 2) {                                  /* the host opens a channel */
+            const uint16_t psm = rd16(d), scid = rd16(d + 2);
+            uint8_t r[8] = {0};
+            wr16(r + 2, scid);
+            if (psm != 0x19 || m->hs_cids >= 2) { wr16(r + 4, 2); sig(m, HS_HANDLE, 3, id, r, 8); return; }
+            m->hs_peer[m->hs_cids] = scid;
+            wr16(r, (uint16_t)(0x70 + m->hs_cids));
+            ++m->hs_cids;
+            sig(m, HS_HANDLE, 3, id, r, 8);
+            { uint8_t q[4]; wr16(q, scid); wr16(q + 2, 0); sig(m, HS_HANDLE, 4, (uint8_t)(40 + m->hs_cids), q, 4); }
+        } else if (code == 4) {                           /* its configuration request */
+            const uint16_t dcid = rd16(d);
+            for (i = 0; i < 2; ++i) if (dcid == 0x70 + i) {
+                uint8_t r[6] = {0};
+                wr16(r, m->hs_peer[i]);
+                sig(m, HS_HANDLE, 5, id, r, 6);
+            }
+        } else if (code == 6) {
+            sig(m, HS_HANDLE, 7, id, d, 4);
+            if (m->hs_cids) --m->hs_cids;
+        }
+    }
+}
+
+/* Link commands when the peer is the headset. 0: not one of them. */
+static int headset_command(struct sim *m, uint16_t op, const uint8_t *a)
+{
+    uint8_t r[16] = {0};
+    switch (op) {
+    case 0x0401:
+        status(m, op);
+        {
+            uint8_t e[255] = { 1 };
+            memcpy(e + 1, SIM_HEADSET, 6); e[7] = 1; e[9] = 0x04; e[10] = 0x04; e[11] = 0x24; e[14] = (uint8_t)-45;
+            e[15] = 11; e[16] = 0x09; memcpy(e + 17, "Headphones", 10);
+            sim_event(m, 0x2f, e, 255);
+        }
+        return 1;
+    case 0x0405:
+        status(m, op);
+        m->hs_cids = m->hs_configured = m->hs_started = 0;
+        conn_complete(m, SIM_HEADSET, HS_HANDLE);
+        return 1;
+    case 0x0411: status(m, op); sim_event(m, 0x17, SIM_HEADSET, 6); return 1;
+    case 0x040c: complete(m, op, r, 7); sim_event(m, 0x31, SIM_HEADSET, 6); return 1;
+    case 0x042b: {
+        uint8_t e[10] = {0};
+        complete(m, op, r, 7);
+        memcpy(e, SIM_HEADSET, 6); e[6] = 3;              /* NoInputNoOutput */
+        sim_event(m, 0x32, e, 9);
+        passkey_event(m, 0x33, SIM_HEADSET, 1234);
+        return 1;
+    }
+    case 0x042c: {
+        uint8_t c[7] = { 0 }, k[23], done[3] = { 0 };
+        unsigned i;
+        complete(m, op, r, 7);
+        memcpy(c + 1, SIM_HEADSET, 6);
+        sim_event(m, 0x36, c, 7);
+        memcpy(k, SIM_HEADSET, 6);
+        for (i = 0; i < 16; ++i) k[6 + i] = (uint8_t)(0x60 + i);
+        k[22] = 4;                                        /* unauthenticated key: Just Works */
+        m->hs_has_key = 1;
+        sim_event(m, 0x18, k, 23);
+        wr16(done + 1, HS_HANDLE);
+        sim_event(m, 0x06, done, 3);
+        return 1;
+    }
+    case 0x040b: {
+        uint8_t done[3] = { 0 };
+        complete(m, op, r, 7);
+        done[0] = m->hs_has_key && a[6] == 0x60 && a[21] == 0x6f ? 0 : 0x06;
+        wr16(done + 1, HS_HANDLE);
+        sim_event(m, 0x06, done, 3);
+        return 1;
+    }
+    case 0x0413: status(m, op); encryption_change(m, HS_HANDLE, 1); return 1;
+    case 0x0406: {
+        uint8_t b[4] = { 0, 0, 0, 0x16 };
+        status(m, op);
+        wr16(b + 1, rd16(a));
+        m->hs_cids = m->hs_configured = m->hs_started = 0;
+        sim_event(m, 0x05, b, 4);
+        return 1;
+    }
+    default:
+        return 0;
+    }
+}
+
 /* ------------------------------------------------------------------ controller commands */
 static void command(struct sim *m, const uint8_t *p, uint32_t n)
 {
@@ -380,6 +528,7 @@ static void command(struct sim *m, const uint8_t *p, uint32_t n)
     const uint8_t *a = p + 3;
     uint8_t r[80] = {0};
     assert(n >= 3 && (uint32_t)p[2] + 3 == n);        /* the host must always be well formed */
+    if (m->headset && headset_command(m, op, a)) return;
     switch (op) {
     case 0x0c03: m->kb_connected = m->mouse_connected = m->encrypted_kb = m->encrypted_mouse = m->scan_on = 0;
         ok(m, op); break;
@@ -519,6 +668,7 @@ static void from_host_acl(struct sim *m, const uint8_t *p, uint32_t n)
         else if (cid == 4) from_host_att(m, buf[i] + 4, len);
         return;
     }
+    if (handle == HS_HANDLE) { headset_l2cap(m, buf[i] + 4, len, cid); return; }
     if (cid == 1) { from_host_signal(m, buf[i] + 4, len); }
     else if (cid == 0x50) sdp_reply(m, buf[i] + 4, len);
     else if (cid == m->host_cid[2] && cid && len == 3 && buf[i][4] == 0xa2) {     /* HID output report */
@@ -534,6 +684,8 @@ void sim_send_from_host(struct sim *m, uint8_t type, const uint8_t *p, uint32_t 
 }
 
 /* ------------------------------------------------------------------ stack port */
+static void port_audio_start(void *c, uint32_t id, const char *name) { struct sim *m = c; m->audio_id = id; ++m->audio_starts; (void)name; }
+static void port_audio_stop(void *c, uint32_t id) { ++((struct sim *)c)->audio_stops; (void)id; }
 static int port_send(void *c, uint8_t type, const uint8_t *p, uint32_t n) { sim_send_from_host(c, type, p, n); return 0; }
 static uint64_t port_now(void *c) { return ((struct sim *)c)->ms; }
 static void port_random(void *c, uint8_t *p, uint32_t n) { rnd(c, p, n); }
@@ -561,10 +713,12 @@ static void port_keys(void *c)
 
 void sim_init(struct sim *m, struct bt_stack *s)
 {
-    struct bt_port port = { m, port_send, port_now, port_random, port_attach, port_input, port_detach, port_keys, 0 };
+    struct bt_port port = { m, port_send, port_now, port_random, port_attach, port_input, port_detach, port_keys, 0, 0, 0 };
     uint8_t hash[3];
     memset(m, 0, sizeof *m);
     m->stack = s;
+    port.audio_start = port_audio_start;
+    port.audio_stop = port_audio_stop;
     m->ms = 1000;
     m->rng = 7;
     m->m_ediv = 0x1234;
