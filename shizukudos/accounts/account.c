@@ -16,10 +16,20 @@ int shz_account_register(shz_accounts *d,const shz_subject *who,int bootstrap,co
  if(!d->count&&roles!=SHZ_ROLE_ADMIN)return SHZ_AUTH_DENIED;
  if(d->count>=SHZ_ACCOUNT_LIMIT)return SHZ_AUTH_FULL;
  for(i=0;i<d->count;i++)if(!strcmp(n,d->accounts[i].name))return SHZ_AUTH_DENIED;
- memset(&a,0,sizeof a);memcpy(a.name,n,sizeof n);a.uid=1000+d->count;a.roles=roles;
+ memset(&a,0,sizeof a);memcpy(a.name,n,sizeof n);a.uid=d->count?d->accounts[d->count-1].uid+1:1000;a.roles=roles;
+ if(a.uid<d->uid_floor)a.uid=d->uid_floor;   /* uids only grow: a removed account's files never pass to a new one */
  if(!d->entropy||d->entropy(d->entropy_ctx,a.salt,32))return SHZ_AUTH_ENTROPY;
  if(shz_pbkdf2(pw,pn,a.salt,32,SHZ_KDF_ROUNDS,a.digest)){shz_secret_clear(&a,sizeof a);return SHZ_AUTH_INVALID;}
  d->accounts[d->count++]=a;shz_secret_clear(&a,sizeof a);return 0;
+}
+int shz_account_remove(shz_accounts *d,uint32_t uid) {
+ unsigned i;
+ if(!d)return SHZ_AUTH_INVALID;
+ for(i=1;i<d->count;i++)if(d->accounts[i].uid==uid) {
+  for(;i+1<d->count;i++)d->accounts[i]=d->accounts[i+1];
+  shz_secret_clear(&d->accounts[--d->count],sizeof d->accounts[0]);return 0;
+ }
+ return SHZ_AUTH_DENIED;
 }
 /* The same work and the same lockout whether or not the account exists. */
 static int password_matches(shz_account *a,const void *pw,size_t pn,uint64_t now) {
