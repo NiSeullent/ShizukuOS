@@ -1,24 +1,61 @@
 //! The choices the desktop keeps, in the file and with the keys the Settings
-//! app uses: %APPDATA%\macRust\settings.txt, `key = value` lines.
+//! app uses (`shz_apps::settings_path`), `key = value` lines.
 
-use std::path::PathBuf;
+use shz_apps::clock;
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, RegisterWindowMessageW};
+use windows::core::w;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
+    /// "light", "dark" or "auto".
+    pub appearance: String,
+    /// What `appearance` means now.
     pub dark: bool,
     pub magnification: bool,
     pub autohide: bool,
     pub icon_size: f32,
     pub magnified_size: f32,
+    /// An installed picture's name, or a JPEG's full path.
     pub wallpaper: String,
+    pub transparency: bool,
+    pub animations: bool,
+    pub clock_24h: bool,
+    pub clock_date: bool,
     /// Minutes without input before the screen locks; 0 never.
     pub lock_after: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { dark: false, magnification: true, autohide: false, icon_size: 48.0, magnified_size: 68.0, wallpaper: "drop".into(), lock_after: 10 }
+        Self {
+            appearance: "light".into(),
+            dark: false,
+            magnification: true,
+            autohide: false,
+            icon_size: 48.0,
+            magnified_size: 68.0,
+            wallpaper: "drop".into(),
+            transparency: true,
+            animations: true,
+            clock_24h: true,
+            clock_date: true,
+            lock_after: 10,
+        }
     }
+}
+
+impl Settings {
+    /// Whether it should be dark at this hour ("auto" changes on its own).
+    pub fn dark_now(&self) -> bool {
+        clock::is_dark(&self.appearance, clock::now().hour)
+    }
+}
+
+fn wallpaper_value(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let file = value.get(1..3) == Some(":\\") && (lower.ends_with(".jpg") || lower.ends_with(".jpeg"));
+    file || (!value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
 
 fn parse(text: &str) -> Settings {
@@ -27,45 +64,40 @@ fn parse(text: &str) -> Settings {
         let Some((key, value)) = line.split_once('=') else { continue };
         let (key, value) = (key.trim(), value.trim());
         match key {
-            "appearance" => s.dark = value == "dark",
+            "appearance" => s.appearance = value.into(),
             "magnification" => s.magnification = value != "false",
             "dock_autohide" => s.autohide = value == "true",
             "icon_size" => s.icon_size = value.parse().unwrap_or(s.icon_size).clamp(24.0, 128.0),
             "magnified_size" => s.magnified_size = value.parse().unwrap_or(s.magnified_size).clamp(24.0, 160.0),
             "lock_after" => s.lock_after = value.parse().unwrap_or(s.lock_after),
-            "wallpaper" if !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') => {
-                s.wallpaper = value.into();
-            }
+            "wallpaper" if wallpaper_value(value) => s.wallpaper = value.into(),
+            "transparency" => s.transparency = value != "false",
+            "animations" => s.animations = value != "false",
+            "clock_24h" => s.clock_24h = value != "false",
+            "clock_date" => s.clock_date = value != "false",
             _ => {}
         }
     }
+    s.dark = s.dark_now();
     s
 }
 
-fn path() -> PathBuf {
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\SHZ"));
-    let dir = base.join("macRust");
-    let _ = std::fs::create_dir_all(&dir);
-    dir.join("settings.txt")
-}
-
 pub fn load() -> Settings {
-    std::fs::read_to_string(path()).map(|t| parse(&t)).unwrap_or_default()
+    let text = std::fs::read_to_string(shz_apps::settings_path()).unwrap_or_default();
+    parse(&text)
 }
 
-/// Rewrites the keys the shell changes and keeps the others.
-pub fn save(s: &Settings) {
-    let path = path();
-    let mut lines: Vec<String> = std::fs::read_to_string(&path)
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| !matches!(l.split('=').next().map(str::trim), Some("appearance" | "magnification" | "dock_autohide")))
-        .map(str::to_string)
-        .collect();
-    lines.push(format!("appearance = {}", if s.dark { "dark" } else { "light" }));
-    lines.push(format!("magnification = {}", s.magnification));
-    lines.push(format!("dock_autohide = {}", s.autohide));
-    if let Err(e) = std::fs::write(&path, lines.join("\n") + "\n") {
-        super::sys::log(format!("settings were not saved: {e}"));
+/// Stores one key the shell changed and tells an open Settings window.
+pub fn save(key: &str, value: &str) {
+    if let Err(e) = shz_apps::store::write_value(&shz_apps::settings_path(), key, value) {
+        super::sys::log(format!("{key} was not saved: {e}"));
+        return;
+    }
+    // SAFETY: a registered message without pointers.
+    unsafe {
+        let msg = RegisterWindowMessageW(w!("macRust.SettingsChanged"));
+        if msg != 0 {
+            let _ = PostMessageW(Some(HWND_BROADCAST), msg, WPARAM(0), LPARAM(0));
+        }
     }
 }

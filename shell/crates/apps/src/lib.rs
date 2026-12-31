@@ -1,10 +1,15 @@
 //! ShizukuOS Files and Settings. The pixels come from macrust-ui; this crate
 //! owns their windows and everything they do to the machine.
 
+pub mod clock;
 pub mod images;
+pub mod machine;
 pub mod ops;
+pub mod pages;
 pub mod store;
 pub mod zip;
+
+pub use machine::{data_dir, settings_path};
 
 #[cfg(windows)]
 mod win;
@@ -15,6 +20,13 @@ pub fn run_files(args: &[String]) {
     win::files::run(args);
     #[cfg(not(windows))]
     let _ = args;
+}
+
+/// Puts back after a boot the settings that do not stay by themselves. The
+/// shell calls it once at start.
+pub fn restore_settings() {
+    let text = std::fs::read_to_string(machine::settings_path()).unwrap_or_default();
+    pages::restore(&mut pages::all(), &macrust_ui::settings::Values::parse(&text));
 }
 
 /// `--settings [page]`. Returns when the window closes.
