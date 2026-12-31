@@ -162,6 +162,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "shz-theme"
+version = "0.1.0"
+
+[[package]]
 name = "shz-touch"
 version = "0.10.1"
 dependencies = [
