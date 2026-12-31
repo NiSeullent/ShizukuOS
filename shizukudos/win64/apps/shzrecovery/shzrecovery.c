@@ -95,7 +95,11 @@ static void read_drives(void)
         if (!GetDiskFreeSpaceExW(root, &avail, &total, NULL)) continue;
         d->free = avail.QuadPart;
         d->total = total.QuadPart;
-        GetVolumeInformationW(root, d->label, 40, NULL, NULL, NULL, d->fs, 16);
+        {
+            DWORD flags = 0;
+            GetVolumeInformationW(root, d->label, 40, NULL, NULL, &flags, d->fs, 16);
+            if (flags & FILE_READ_ONLY_VOLUME) continue;    /* the boot partition, a write-protected stick */
+        }
         ++drive_n;
     }
 }
