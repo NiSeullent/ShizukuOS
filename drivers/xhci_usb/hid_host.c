@@ -312,7 +312,7 @@ static uint32_t interval(uint32_t speed,uint32_t b)
 {
     uint32_t v,e=0;
     if(!b) b=1;
-    if(speed==3u) { if(b>16u) b=16u;return b-1u; }          /* 125 us exponent */
+    if(speed>=3u) { if(b>16u) b=16u;return b-1u; }          /* 125 us exponent */
     v=b*8u;while(v>1u) { v>>=1;++e; }                        /* floor(log2(8*ms)) */
     return e<3u?3u:e>10u?10u:e;
 }
@@ -390,6 +390,7 @@ static void release_function(struct xhcih *h,struct xhcih_function *fn)
     for(i=0;i<XHCIH_FN_ENDPOINTS;++i)
         if(fn->pipe[i].buffer.cpu) h->x->ops.release(h->x->ops.context,&fn->pipe[i].buffer);
     if(fn->dma.cpu) h->x->ops.release(h->x->ops.context,&fn->dma);
+    if(fn->bulk.cpu) h->x->ops.release(h->x->ops.context,&fn->bulk);
     xhci_i_zero(fn,sizeof(*fn));
 }
 static void detach(struct xhcih *h,uint32_t index)
@@ -730,18 +731,30 @@ int xhcih_fn_bulk(struct xhcih_function *fn,uint8_t endpoint,void *data,uint32_t
                   uint32_t timeout_us)
 {
     struct xhcih *h;struct xhcih_fn_pipe *p;uint32_t i,total=0,most,in=endpoint&0x80u;uint8_t *bounce;int r;
+    struct xhci_dma *area;size_t offset;uint32_t room=PAGE;
     if(!usable(fn) || length>XHCIH_FN_TRANSFER_MAX || (length && !data) || !(p=pipe_of(fn,endpoint,&i)) ||
        p->listening) return XHCI_INVALID;
     h=fn->h;
     if(h->sync_pending) return XHCI_INVALID;       /* one synchronous transfer at a time */
-    bounce=(uint8_t *)fn->dma.cpu+(size_t)FN_BOUNCE*PAGE;
-    most=PAGE-PAGE%p->mps;                          /* whole packets, so only the device ends a transfer early */
+    area=&fn->dma;offset=(size_t)FN_BOUNCE*PAGE;
+    if(length>PAGE && !fn->bulk.cpu && !fn->no_bulk &&
+       !h->x->ops.allocate(h->x->ops.context,XHCIH_FN_TRANSFER_MAX,PAGE,
+                           (h->x->hccparams1&1u)?UINT64_MAX:UINT32_MAX,&fn->bulk)) {
+        xhci_i_zero(&fn->bulk,sizeof(fn->bulk));fn->no_bulk=1;  /* page-sized pieces still work */
+    }
+    if(fn->bulk.cpu) { area=&fn->bulk;offset=0;room=XHCIH_FN_TRANSFER_MAX; }
+    most=room-room%p->mps;                          /* whole packets, so only the device ends a transfer early */
     do {
-        uint32_t chunk=length-total>most?most:length-total,got;uint64_t start,at;
+        uint32_t chunk=length-total>most?most:length-total,got,edge;uint64_t start,at;
+        /* the large buffer is filled front to back; a TRB must not cross a 64 KiB boundary */
+        if(room!=PAGE) offset=total;
+        edge=0x10000u-(uint32_t)((area->bus+offset)&0xffffu);
+        if(chunk>edge) chunk=edge;
+        bounce=(uint8_t *)area->cpu+offset;
         if(!in && chunk) xhci_i_copy(bounce,(const uint8_t *)data+total,chunk);
-        if(chunk && xhci_i_sync(h->x,&fn->dma,(size_t)FN_BOUNCE*PAGE,chunk,1)) return XHCI_IO;
+        if(chunk && xhci_i_sync(h->x,area,offset,chunk,1)) return XHCI_IO;
         h->sync_slot=h->device[fn->device].slot;h->sync_dci=p->dci;h->sync_code=0;h->sync_residue=0;
-        at=pipe_trb(h,fn,i,fn->dma.bus+(uint64_t)FN_BOUNCE*PAGE,chunk,0);
+        at=pipe_trb(h,fn,i,area->bus+offset,chunk,0);
         if(!at) return XHCI_IO;
         h->sync_pointer=at;h->sync_pending=1;
         if(doorbell(h,h->sync_slot,p->dci)) { h->sync_pending=0;return XHCI_IO; }
@@ -763,11 +776,11 @@ int xhcih_fn_bulk(struct xhcih_function *fn,uint8_t endpoint,void *data,uint32_t
         if(h->sync_residue>chunk) return XHCI_BAD_EVENT;
         got=chunk-h->sync_residue;
         if(in && got) {
-            if(xhci_i_sync(h->x,&fn->dma,(size_t)FN_BOUNCE*PAGE,got,0)) return XHCI_IO;
+            if(xhci_i_sync(h->x,area,offset,got,0)) return XHCI_IO;
             xhci_i_copy((uint8_t *)data+total,bounce,got);
         }
         total+=got;
-        if(got<chunk) break;
+        if(got<chunk || !chunk) break;
     } while(total<length);
     if(actual) *actual=total;
     return XHCI_OK;
@@ -846,7 +859,7 @@ static int enumerate(struct xhcih *h,uint32_t root_port,uint32_t parent,uint32_t
         }
         p->child[parent_port]=(uint8_t)(index+1u);
     } else h->port_child[root_port]=(uint8_t)(index+1u);
-    d->ep0_packet=speed==3u?64u:8u;
+    d->ep0_packet=speed>=4u?512u:speed==3u?64u:8u;
     if(dsync(h,d,0,XHCIH_DEVICE_PAGES*PAGE,1)) { r=XHCI_IO;goto fail; }
     *stage=2;
     if((r=command(h,CMD_ENABLE,0,(uint32_t)h->port_type[root_port]<<16,&slot))!=0) goto fail;
@@ -874,6 +887,7 @@ static int enumerate(struct xhcih *h,uint32_t root_port,uint32_t parent,uint32_t
     id.vendor=d->vendor;id.product=d->product;id.bcd_device=(uint16_t)rd16(data+12);
     id.device_class=data[4];id.device_subclass=data[5];id.device_protocol=data[6];id.speed=(uint8_t)speed;
     *stage=5;
+    if(klass==9u && speed>=4u) return XHCI_OK;   /* SuperSpeed hubs: not driven; their USB 2 half is */
     if((r=get(h,d,0x80,6,0x0200,0,9,9))!=0) goto fail;
     total=rd16(data+2);value=data[5];
     if(data[1]!=2u || total<9u) { r=XHCI_BAD_EVENT;goto fail; }
@@ -925,18 +939,21 @@ static void root_port(struct xhcih *h,uint32_t port)
     delay(h,100000u);                                              /* connect debounce */
     if(xhci_i_read(h->x,port_reg(h->x,port),&s) || !(s&PORT_CCS)) return;
     ++h->port_attempts[port];
-    (void)port_write(h,port,s,(s&PORT_CHANGES)|PORT_PR);
-    start=now_us(h);
-    for(;;) {
-        if(xhci_i_read(h->x,port_reg(h->x,port),&s)) return;
-        if(!(s&PORT_CCS)) return;
-        if((s&PORT_PRC) && !(s&PORT_PR)) break;
-        if(now_us(h)-start>=500000u) { failed(h,port,XHCI_TIMEOUT,0);return; }
-        h->sink.sleep_us(h->sink.context,1000u);
+    /* A USB 3 port trains its link and enables itself; only when it has not, is it reset like a USB 2 port. */
+    if(h->port_major[port]!=3u || !(s&PORT_PED)) {
+        (void)port_write(h,port,s,(s&PORT_CHANGES)|PORT_PR);
+        start=now_us(h);
+        for(;;) {
+            if(xhci_i_read(h->x,port_reg(h->x,port),&s)) return;
+            if(!(s&PORT_CCS)) return;
+            if((s&PORT_PRC) && !(s&PORT_PR)) break;
+            if(now_us(h)-start>=500000u) { failed(h,port,XHCI_TIMEOUT,0);return; }
+            h->sink.sleep_us(h->sink.context,1000u);
+        }
     }
     (void)port_write(h,port,s,s&PORT_CHANGES);
     speed=(s>>10)&15u;
-    if(!(s&PORT_PED) || speed<1u || speed>3u) { failed(h,port,XHCI_UNSUPPORTED,0);return; }
+    if(!(s&PORT_PED) || speed<1u || (speed>3u && h->port_major[port]!=3u)) { failed(h,port,XHCI_UNSUPPORTED,0);return; }
     delay(h,20000u);                                               /* reset recovery */
     r=enumerate(h,port,0,0,speed,&stage);
     if(r) failed(h,port,r,stage);
@@ -946,7 +963,7 @@ static void scan_root(struct xhcih *h)
 {
     uint32_t port;
     for(port=1;port<=h->x->max_ports && port<XHCIH_PORTS && !h->dead;++port)
-        if(h->port_usb2[port]) root_port(h,port);
+        if(h->port_major[port]) root_port(h,port);
 }
 
 /* ---------------------------------------------------------------- hubs */
@@ -1029,7 +1046,7 @@ static void service_interfaces(struct xhcih *h)
 }
 
 /* ---------------------------------------------------------------- host */
-/* Supported Protocol capabilities: which root ports are USB 2.0 and their slot type. */
+/* Supported Protocol capabilities: the USB 2 and USB 3 root ports and their slot types. */
 static int protocols(struct xhcih *h)
 {
     struct xhci_device *x=h->x;uint32_t offset=(x->hccparams1>>16)*4u,header,ports,slot,next,i,count=0;
@@ -1037,10 +1054,10 @@ static int protocols(struct xhcih *h)
     while(offset && ++count<=256u) {
         if(xhci_i_read(x,offset,&header)) return XHCI_IO;
         next=((header>>8)&255u)*4u;
-        if((header&255u)==2u && (header>>24)==2u) {
+        if((header&255u)==2u && ((header>>24)==2u || (header>>24)==3u)) {
             if(xhci_i_read(x,offset+8u,&ports) || xhci_i_read(x,offset+12u,&slot)) return XHCI_IO;
             for(i=ports&255u;i && i<(ports&255u)+((ports>>8)&255u) && i<XHCIH_PORTS;++i) {
-                h->port_usb2[i]=1;h->port_type[i]=(uint8_t)(slot&31u);found=1;
+                h->port_major[i]=(uint8_t)(header>>24);h->port_type[i]=(uint8_t)(slot&31u);found=1;
             }
         }
         if(!next) break;

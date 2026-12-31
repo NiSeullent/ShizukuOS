@@ -722,10 +722,14 @@ static int32_t make_profile_dirs(uint32_t uid,char path[48]) {
     }
     st=profile_dir(parent,0,persistent,volume);if(st)return st;
     st=profile_dir(path,uid,persistent,volume);if(st)return st;
-    {size_t n=strlen(path);memcpy(leaf,path,n);memcpy(leaf+n,"\\Temp",6);}
-    st=profile_dir(leaf,uid,persistent,volume);if(st)return st;
-    {size_t n=strlen(path);memcpy(leaf,path,n);memcpy(leaf+n,"\\Documents",11);}
-    return profile_dir(leaf,uid,persistent,volume);
+    /* The known folders shell32 answers with, parents before children. */
+    static const char *const folders[]={"\\Temp","\\Desktop","\\Documents","\\Downloads","\\Music","\\Pictures",
+        "\\Videos","\\AppData","\\AppData\\Roaming","\\AppData\\Local"};
+    for(unsigned i=0;i<sizeof folders/sizeof *folders;i++) {
+        size_t n=strlen(path);memcpy(leaf,path,n);memcpy(leaf+n,folders[i],strlen(folders[i])+1);
+        st=profile_dir(leaf,uid,persistent,volume);if(st)return st;
+    }
+    return 0;
 }
 /* Fixed paths derived from the authority's own uid: made with the mechanism credential, because
  * the logon helper that asks holds no right to create another account's home. */
@@ -735,13 +739,15 @@ static int32_t make_profile(uint32_t uid,char path[48]) {
 static uint32_t profile_env(const char *path,uint16_t env[512]) {
     static const char *const entries[]={"SystemRoot=C:\\SHZ","SystemDrive=C:","PATH=C:\\SHZ\\SYS64",
         "COMPUTERNAME=SHZ-K64","OS=Windows_NT","PROCESSOR_ARCHITECTURE=AMD64","NUMBER_OF_PROCESSORS=1",0};
-    static const char *const keys[]={"USERPROFILE=","TEMP=","TMP="};
+    static const char *const keys[]={"USERPROFILE=","TEMP=","TMP=","APPDATA=","LOCALAPPDATA="};
+    static const char *const below[]={"","\\Temp","\\Temp","\\AppData\\Roaming","\\AppData\\Local"};
     unsigned i,k=0;const char *s;
     for(i=0;entries[i];i++){for(s=entries[i];*s;s++)env[k++]=(uint8_t)*s;env[k++]=0;}
-    for(i=0;i<3;i++){
+    /* An account without a profile (uid 0, "C:\\") has no per-user data folders. */
+    for(i=0;i<(strcmp(path,"C:\\")?5:3);i++){
         for(s=keys[i];*s;s++){env[k++]=(uint8_t)*s;}
         for(s=path;*s;s++){env[k++]=(uint8_t)*s;}
-        if(i&&strcmp(path,"C:\\")){for(s="\\Temp";*s;s++){env[k++]=(uint8_t)*s;}}
+        if(strcmp(path,"C:\\")){for(s=below[i];*s;s++){env[k++]=(uint8_t)*s;}}
         env[k++]=0;
     }
     env[k++]=0;return k;
