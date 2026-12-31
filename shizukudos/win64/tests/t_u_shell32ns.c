@@ -168,7 +168,16 @@ int main(void)
         HINSTANCE r = ShellExecuteW(0, L"open", L"C:\\SHZ\\TESTS\\T_HELLO.EXE", 0, L"C:\\SHZ\\TESTS", SW_HIDE);
         U_CHECKF("ShellExecuteW(open, T_HELLO.EXE) starts it (return > 32)", (ULONG_PTR)r > 32, "r=%d", (int)(ULONG_PTR)r);
         U_CHECK("ShellExecuteW of a missing file is SE_ERR_FNF", ShellExecuteW(0, 0, L"C:\\SHZ\\TESTS\\NOPE.EXE", 0, 0, SW_SHOW) == (HINSTANCE)SE_ERR_FNF && GetLastError() == ERROR_FILE_NOT_FOUND);
-        U_CHECK("ShellExecuteW of a document is SE_ERR_NOASSOC (no associations); an unknown verb too", ShellExecuteW(0, 0, L"C:\\SHZ\\TESTS\\NOTPE.TXT", 0, 0, SW_SHOW) == (HINSTANCE)SE_ERR_NOASSOC && GetLastError() == ERROR_NO_ASSOCIATION && ShellExecuteW(0, L"print", L"C:\\SHZ\\TESTS\\T_HELLO.EXE", 0, 0, SW_SHOW) == (HINSTANCE)SE_ERR_NOASSOC);
+        {
+            WCHAR doc[MAX_PATH];
+            HANDLE f;
+            GetTempPathW(MAX_PATH - 16, doc);
+            lstrcatW(doc, L"unknown.shzq");
+            f = CreateFileW(doc, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+            if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+            U_CHECK("ShellExecuteW of an unknown type is SE_ERR_NOASSOC; an unknown verb too", ShellExecuteW(0, 0, doc, 0, 0, SW_SHOW) == (HINSTANCE)SE_ERR_NOASSOC && GetLastError() == ERROR_NO_ASSOCIATION && ShellExecuteW(0, L"print", L"C:\\SHZ\\TESTS\\T_HELLO.EXE", 0, 0, SW_SHOW) == (HINSTANCE)SE_ERR_NOASSOC && ShellExecuteW(0, L"print", L"C:\\SHZ\\TESTS\\NOTPE.TXT", 0, 0, SW_SHOW) == (HINSTANCE)SE_ERR_NOASSOC);
+            DeleteFileW(doc);
+        }
         U_CHECK("ShellExecuteA works the same", (ULONG_PTR)ShellExecuteA(0, "open", "C:\\SHZ\\TESTS\\T_HELLO.EXE", 0, 0, SW_HIDE) > 32 && ShellExecuteA(0, 0, "C:\\SHZ\\TESTS\\NOPE.EXE", 0, 0, SW_SHOW) == (HINSTANCE)SE_ERR_FNF);
         memset(&ei, 0, sizeof ei);
         ei.cbSize = sizeof ei;
@@ -178,7 +187,17 @@ int main(void)
         U_CHECK("ShellExecuteExW(NOCLOSEPROCESS) gives a process handle that exits with T_HELLO's code 7", ShellExecuteExW(&ei) && ei.hProcess && WaitForSingleObject(ei.hProcess, 60000) == WAIT_OBJECT_0 && GetExitCodeProcess(ei.hProcess, &code) && code == 7 && (ULONG_PTR)ei.hInstApp > 32);
         if (ei.hProcess) CloseHandle(ei.hProcess);
         ei.lpFile = L"C:\\SHZ\\TESTS\\NOTPE.TXT";
-        U_CHECK("ShellExecuteExW of a document is FALSE with ERROR_NO_ASSOCIATION and hInstApp = SE_ERR_NOASSOC", !ShellExecuteExW(&ei) && GetLastError() == ERROR_NO_ASSOCIATION && ei.hInstApp == (HINSTANCE)SE_ERR_NOASSOC);
+        ei.hProcess = 0;
+        U_CHECK("ShellExecuteExW opens a text document with the editor", ShellExecuteExW(&ei) && ei.hProcess && (ULONG_PTR)ei.hInstApp > 32);
+        if (ei.hProcess) {
+            TerminateProcess(ei.hProcess, 0);
+            WaitForSingleObject(ei.hProcess, 60000);
+            CloseHandle(ei.hProcess);
+            ei.hProcess = 0;
+        }
+        ei.lpVerb = L"print";
+        U_CHECK("ShellExecuteExW with no program for the verb is FALSE with ERROR_NO_ASSOCIATION and SE_ERR_NOASSOC", !ShellExecuteExW(&ei) && GetLastError() == ERROR_NO_ASSOCIATION && ei.hInstApp == (HINSTANCE)SE_ERR_NOASSOC);
+        ei.lpVerb = 0;
         /* a document with a registered program (HKCU\Software\Classes): the program starts with the file in "%1" */
         {
             static const WCHAR cmdline[] = L"\"C:\\SHZ\\TESTS\\T_HELLO.EXE\" \"%1\"";
