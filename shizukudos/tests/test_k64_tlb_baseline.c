@@ -30,6 +30,10 @@ static void host_evidence(unsigned kind,uint64_t value) { (void)kind;(void)value
 #define K64_VIRT_BASE 0x30000000ull
 #define DIRECT_MAP K64_VIRT_BASE
 #define SHZ_STANDALONE 1
+/* mem.c maps the kernel image and retires the loader's alias in mem_init; the harness stands in for the link script and kaslr.c. */
+const uint8_t __text_start[1], __text_end[1], __rodata_end[1];
+uint64_t k64_image_base = K64_VIRT_BASE;
+void k64_kaslr_retire_loader_alias(void) { }
 #include "../kernel64/mem.c"
 #define ap_entry host_boot_consumer
 #include "../kernel64/smp_boot.c"

@@ -5,9 +5,10 @@
  * STANDALONE PROFILE ONLY: under the Supervisor no disk is passed through and port I/O is trapped, so
  * ahci_blk_init() reports "no device" there. QEMU fixture: -device ahci + ide-hd (ICH9 8086:2922, class 010601).
  *
- * ahci_native's contract: callbacks return nonzero on success; up to four 512-byte sectors per command; the core polls
- * PxCI/PxTFD with now_us() as its deadline clock (the TSC here, so it also works with interrupts masked) and never
- * touches memory outside the one 4 KiB DMA block it was given. Each disk has its own core instance, DMA block and lock.
+ * ahci_native's contract: callbacks return nonzero on success; the core polls PxCI/PxTFD with now_us() as its
+ * deadline clock (the TSC here, so it also works with interrupts masked) and never touches memory outside the one DMA
+ * block it was given. Each disk has its own core instance, DMA block and lock. Commands carry up to 64 KiB (a
+ * contiguous 68 KiB block per disk); if that block cannot be had, the disk runs with the 4 KiB one (2 KiB commands).
  * Intel controllers in RAID mode are driven as AHCI (the disks, not the firmware's volumes). A disk carrying Intel
  * RAID (IMSM) metadata is registered read-only: writing to one member would corrupt the array. VMD, and NVMe drives
  * remapped behind a RAID-mode controller, are not supported and are reported in the log.
@@ -42,6 +43,7 @@ typedef struct {
     struct ahci_device disk;
     ahci_hba_t *hba;
     uint64_t dma_pa;
+    unsigned dma_pages;
     kmutex_t lock;                                  /* one command at a time: the core is not reentrant */
     unsigned port;
     unsigned reopen_failures;                       /* in a row; AHCI_REOPEN_LIMIT ends the attempts */
@@ -67,13 +69,26 @@ static int mmio_write(void *ctx, uint32_t off, uint32_t v)
     h->abar[off / 4] = v;
     return 1;
 }
+static void free_dma(ahci_disk_t *a)
+{
+    if (a->dma_pages == 1) pmm_free(a->dma_pa);
+    else pmm_free_contig(a->dma_pa, a->dma_pages);
+    a->dma_pa = 0;
+    a->dma_pages = 0;
+}
 static int dma_allocate(void *ctx, size_t bytes, size_t align, uint64_t max_bus, struct ahci_dma *b)
 {
     ahci_disk_t *a = ctx;
-    if (!b || a->dma_pa || bytes > PAGE_SIZE || !align || (align & (align - 1)) || align > PAGE_SIZE) return 0;
-    a->dma_pa = pmm_alloc();                        /* zeroed, 4 KiB aligned, physical == bus (no IOMMU programmed) */
+    unsigned pages;
+    if (!b || a->dma_pa || !bytes || bytes > ahci_dma_bytes(AHCI_LARGE_MAX_SECTORS) || !align || (align & (align - 1)) ||
+        align > PAGE_SIZE)
+        return 0;
+    pages = (unsigned)((bytes + PAGE_SIZE - 1) / PAGE_SIZE);
+    /* zeroed, 4 KiB aligned, physical == bus (no IOMMU programmed) */
+    a->dma_pa = pages == 1 ? pmm_alloc() : pmm_alloc_contig(pages);
     if (!a->dma_pa) return 0;
-    if (a->dma_pa + bytes - 1 > max_bus) { pmm_free(a->dma_pa); a->dma_pa = 0; return 0; }
+    a->dma_pages = pages;
+    if (a->dma_pa + bytes - 1 > max_bus) { free_dma(a); return 0; }
     b->cpu = (void *)p2v(a->dma_pa);
     b->bus = a->dma_pa;
     b->bytes = bytes;
@@ -82,13 +97,14 @@ static int dma_allocate(void *ctx, size_t bytes, size_t align, uint64_t max_bus,
 static void dma_release(void *ctx, struct ahci_dma *b)
 {
     ahci_disk_t *a = ctx;
-    if (b && a->dma_pa && b->bus == a->dma_pa) { pmm_free(a->dma_pa); a->dma_pa = 0; }
+    if (b && a->dma_pa && b->bus == a->dma_pa) free_dma(a);
 }
 static int dma_sync(void *ctx, const struct ahci_dma *b, size_t off, size_t bytes, int to_device)
 {
     const ahci_disk_t *a = ctx;
     (void)to_device;
-    if (!b || !a->dma_pa || off > PAGE_SIZE || bytes > PAGE_SIZE - off) return 0;
+    const size_t arena = (size_t)a->dma_pages * PAGE_SIZE;
+    if (!b || !a->dma_pa || off > arena || bytes > arena - off) return 0;
     __asm__ volatile("mfence" ::: "memory");        /* coherent DMA under QEMU: ordering only */
     return 1;
 }
@@ -115,8 +131,15 @@ static int open_disk(ahci_disk_t *a)
 {
     struct ahci_config cfg = a->hba->cfg;
     struct ahci_ops ops = disk_ops(a);
+    int rc;
     cfg.port = a->port;
-    return ahci_open_port(&a->disk, &ops, &cfg);
+    cfg.max_sectors = AHCI_LARGE_MAX_SECTORS;
+    rc = ahci_open_port(&a->disk, &ops, &cfg);
+    if (rc == AHCI_NO_MEMORY) {                     /* no contiguous block: the single page */
+        cfg.max_sectors = 0;
+        rc = ahci_open_port(&a->disk, &ops, &cfg);
+    }
+    return rc;
 }
 
 /* Called with the lock held: AHCI_OK when the port is usable, reopening it if an earlier error closed it. A port the
@@ -148,8 +171,9 @@ static int ahci_rw(ahci_disk_t *a, int write, uint64_t lba, unsigned count, uint
     int rc = AHCI_OK, retried = 0;
     mutex_lock(&a->lock);
     while (count) {
-        const unsigned n = count < AHCI_MAX_SECTORS ? count : AHCI_MAX_SECTORS;
+        unsigned n;
         if ((rc = usable(a)) != AHCI_OK) break;
+        n = count < a->disk.max_sectors ? count : a->disk.max_sectors;
         rc = write ? ahci_write_sectors(&a->disk, lba, n, b, (size_t)n * AHCI_SECTOR_BYTES)
                    : ahci_read_sectors(&a->disk, lba, n, b, (size_t)n * AHCI_SECTOR_BYTES);
         if (rc != AHCI_OK) {
@@ -243,7 +267,7 @@ static void add_disk(ahci_hba_t *h, unsigned port)
     a->dev.driver = "ahci";                         /* storage-track metadata (blk.h extensions) */
     a->dev.irq_mode = "poll";
     a->dev.queue_depth = 1;
-    a->dev.max_sectors = AHCI_MAX_SECTORS;
+    a->dev.max_sectors = a->disk.max_sectors;
     if (raid_member(a)) { a->dev.write = 0; a->dev.flags |= BLK_F_READONLY; }
     if (blk_register(&a->dev)) { ahci_close(&a->disk); return; }
     ++ndisk;

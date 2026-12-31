@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <stdarg.h>
 #include <stdint.h>
+#include "shztheme.h"
 
 static HANDLE out;
 static int failures;
@@ -29,6 +30,17 @@ static void check(const char *what, int ok)
 {
     print("SBX %s %s (error %u)\r\n", ok ? "OK" : "FAIL", what, (unsigned)GetLastError());
     if (!ok) ++failures;
+}
+
+/* The desktop's theme with one colour changed, or put back. ShizukuOS's own user32 exports. */
+static int recolour_desktop(uint32_t flip)
+{
+    BOOL (WINAPI *get)(shz_theme_t *) = (void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "ShzGetDesktopTheme");
+    BOOL (WINAPI *set)(const shz_theme_t *) = (void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "ShzSetDesktopTheme");
+    shz_theme_t t;
+    if (!get || !set || !get(&t)) return -1;
+    t.light.accent ^= flip;
+    return set(&t) != 0;
 }
 
 static int opens(const WCHAR *path, DWORD access, DWORD disposition)
@@ -196,6 +208,7 @@ static void inside(void)
     h = OpenFileMappingW(FILE_MAP_READ, FALSE, L"ShzOutsideShared");
     check("object: outside shared memory cannot be opened", !h);
     check("network: off by default, no socket", !socket_opens());
+    check("theme: the desktop's theme cannot be changed", recolour_desktop(0x10) == 0);
     {
         box_request r;
         box_fn box = (box_fn)(void (*)(void))GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtShzBox");
@@ -279,6 +292,7 @@ static void host(void)
     check("host: setup", w && mutex && shared && clipboard_is(L"OUTSIDE-CLIP") &&
                          reg_has(HKEY_CURRENT_USER, L"Software\\ShzOutside", L"Secret"));
     check("host: a socket opens outside", socket_opens());
+    check("host: the theme can be changed outside", recolour_desktop(0x10) == 1 && recolour_desktop(0x10) == 1);
     if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
         check("host: start SANDBOX.EXE", 0);
         return;
