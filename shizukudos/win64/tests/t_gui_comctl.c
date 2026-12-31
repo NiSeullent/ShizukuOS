@@ -10,6 +10,55 @@ static HWND make(HWND parent, const WCHAR *cls, DWORD style, int id)
                            (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
 }
 
+static WCHAR heard[64];
+
+static INT_PTR CALLBACK ansi_dialog(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
+{
+    (void)wp;
+    if (msg == WM_INITDIALOG) SetWindowTextA(dlg, "PuTTY Configuration");
+    if (msg == WM_SETTEXT) lstrcpynW(heard, L"", 1), MultiByteToWideChar(CP_ACP, 0, (const char *)lp, -1, heard, 64);
+    return FALSE;
+}
+
+/* ANSI text goes through the dialog procedures in both directions: a DLGPROC given to the "A" creation functions, and a
+ * window class whose procedure is DefDlgProcA (PuTTY's configuration box). */
+static void ansi_dialogs(void)
+{
+    static struct { DLGTEMPLATE t; WORD menu, cls, title; } tpl = { { WS_POPUP | WS_CAPTION, 0, 0, 0, 0, 100, 60 }, 0, 0, 0 };
+    WNDCLASSA wc;
+    HWND dlg;
+    WCHAR text[64];
+    BITMAPINFO bmi;
+    HBITMAP bitmap;
+
+    dlg = CreateDialogIndirectParamA(GetModuleHandleW(NULL), &tpl.t, NULL, ansi_dialog, 0);
+    CHECK(dlg != NULL, "create a dialog with an ANSI procedure");
+    CHECK(GetWindowTextW(dlg, text, 64) && k32t_weq(text, L"PuTTY Configuration"), "ANSI title set from WM_INITDIALOG");
+    CHECK(k32t_weq(heard, L"PuTTY Configuration"), "the ANSI procedure reads WM_SETTEXT as ANSI");
+    DestroyWindow(dlg);
+
+    memset(&wc, 0, sizeof wc);
+    wc.lpfnWndProc = DefDlgProcA;
+    wc.cbWndExtra = DLGWINDOWEXTRA;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = "T_ANSI_DIALOG_CLASS";
+    CHECK(RegisterClassA(&wc) != 0, "register a class over DefDlgProcA");
+    dlg = CreateWindowExA(0, wc.lpszClassName, "box", WS_OVERLAPPEDWINDOW, 0, 0, 100, 80, NULL, NULL, wc.hInstance, NULL);
+    CHECK(dlg != NULL && GetWindowTextW(dlg, text, 64) && k32t_weq(text, L"box"), "DefDlgProcA keeps the creation title");
+    CHECK(SetWindowTextA(dlg, "PuTTY Fatal Error") && GetWindowTextW(dlg, text, 64) && k32t_weq(text, L"PuTTY Fatal Error"),
+          "DefDlgProcA converts WM_SETTEXT");
+    DestroyWindow(dlg);
+
+    memset(&bmi, 0, sizeof bmi);
+    bmi.bmiHeader.biSize = sizeof bmi.bmiHeader;
+    bmi.bmiHeader.biWidth = bmi.bmiHeader.biHeight = 16;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bitmap = CreateDIBSection(NULL, &bmi, DIB_RGB_COLORS, NULL, NULL, 0);
+    CHECK(bitmap != NULL, "a DIB section without asking for the bits (image lists)");
+    DeleteObject(bitmap);
+}
+
 int main(void)
 {
     WNDCLASSW wc;
@@ -115,5 +164,6 @@ int main(void)
     }
     UpdateWindow(top);
     CHECK(DestroyWindow(top), "destroy the window and its controls");
+    ansi_dialogs();
     return k32t_finish("T_GUI_COMCTL");
 }

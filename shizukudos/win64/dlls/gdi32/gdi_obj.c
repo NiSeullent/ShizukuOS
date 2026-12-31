@@ -441,8 +441,10 @@ DLLAPI HBITMAP WINAPI CreateDIBSection(HDC hdc, const BITMAPINFO *bmi, UINT usag
     DWORD masks[3] = {0, 0, 0};
     int bpp, direct;
     size_t stride, app_bytes;
-    if (ppv) *ppv = NULL;
-    if (!ppv || !bmi || bmi->bmiHeader.biSize < sizeof(BITMAPINFOHEADER) || (usage != DIB_RGB_COLORS && usage != DIB_PAL_COLORS)) {
+    VOID *unwanted;
+    if (!ppv) ppv = &unwanted;                  /* allowed: comctl32's image lists only need the handle */
+    *ppv = NULL;
+    if (!bmi || bmi->bmiHeader.biSize < sizeof(BITMAPINFOHEADER) || (usage != DIB_RGB_COLORS && usage != DIB_PAL_COLORS)) {
         SetLastError(ERROR_INVALID_PARAMETER);
         return 0;
     }

@@ -338,6 +338,15 @@ DLLAPI LRESULT WINAPI DefWindowProcA(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return a_to_w(to_def, 0, hwnd, msg, wp, lp);
 }
 
+static LRESULT to_def_dlg(void *ctx, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) { (void)ctx; return DefDlgProcW(hwnd, msg, wp, lp); }
+
+/* A dialog's window procedure that ends in the "A" default procedure hands ANSI text back (WM_SETTEXT and the like). */
+DLLAPI LRESULT WINAPI DefDlgProcA(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_NCCREATE || msg == WM_CREATE) return DefWindowProcA(hwnd, msg, wp, lp);
+    return a_to_w(to_def_dlg, 0, hwnd, msg, wp, lp);
+}
+
 DLLAPI LRESULT WINAPI CallWindowProcA(WNDPROC proc, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (!proc) return 0;
@@ -428,16 +437,20 @@ DLLAPI HACCEL WINAPI LoadAcceleratorsA(HINSTANCE inst, LPCSTR name) { WCHAR *c; 
 DLLAPI HWND WINAPI CreateDialogParamA(HINSTANCE inst, LPCSTR name, HWND owner, DLGPROC proc, LPARAM init)
 {
     WCHAR *c;
-    const HWND r = CreateDialogParamW(inst, prop_name(name, &c), owner, proc, init);
+    HWND r;
+    u32_ansi_proc_add((uint64_t)(uintptr_t)proc);
+    r = CreateDialogParamW(inst, prop_name(name, &c), owner, proc, init);
     unmem(c);
     return r;
 }
 DLLAPI HWND WINAPI CreateDialogIndirectParamA(HINSTANCE inst, LPCDLGTEMPLATEA tpl, HWND owner, DLGPROC proc, LPARAM init)
 {
+    u32_ansi_proc_add((uint64_t)(uintptr_t)proc);
     return CreateDialogIndirectParamW(inst, (LPCDLGTEMPLATEW)tpl, owner, proc, init);     /* templates hold UTF-16 text */
 }
 DLLAPI INT_PTR WINAPI DialogBoxIndirectParamA(HINSTANCE inst, LPCDLGTEMPLATEA tpl, HWND owner, DLGPROC proc, LPARAM init)
 {
+    u32_ansi_proc_add((uint64_t)(uintptr_t)proc);
     return DialogBoxIndirectParamW(inst, (LPCDLGTEMPLATEW)tpl, owner, proc, init);
 }
 
@@ -1136,4 +1149,11 @@ DLLAPI BOOL WINAPI SystemParametersInfoA(UINT action, UINT param, PVOID pv, UINT
     default:
         return SystemParametersInfoW(action, param, pv, winini);
     }
+}
+
+/* The tolerance lets Windows batch timers; a timer that fires on time satisfies every tolerance. */
+DLLAPI UINT_PTR WINAPI SetCoalescableTimer(HWND hwnd, UINT_PTR id, UINT elapse, TIMERPROC proc, ULONG tolerance)
+{
+    (void)tolerance;
+    return SetTimer(hwnd, id, elapse, proc);
 }

@@ -8,6 +8,7 @@
 
 HICON u32_icon_create_argb(uint32_t *argb, int w, int h, int cursor, int hx, int hy);   /* user32_icon.c, takes argb */
 uint32_t *u32_png_argb(const uint8_t *data, size_t size, int *w, int *h);                 /* user32_png.c */
+HBITMAP u32_oem_bitmap(UINT id);                                                          /* user32_oembmp.c */
 
 /* ---------------------------------------------------------------- the resource tree */
 typedef struct {
@@ -398,7 +399,11 @@ DLLAPI HBITMAP WINAPI LoadBitmapW(HINSTANCE inst, LPCWSTR name)
 {
     DWORD size = 0;
     const uint8_t *p;
-    if (!inst) { SetLastError(ERROR_RESOURCE_NAME_NOT_FOUND); return 0; }   /* OBM_* system bitmaps do not exist */
+    if (!inst) {                                            /* a system bitmap, OBM_* */
+        HBITMAP oem = IS_INTRESOURCE(name) ? u32_oem_bitmap((UINT)(ULONG_PTR)name) : 0;
+        if (!oem) SetLastError(ERROR_RESOURCE_NAME_NOT_FOUND);
+        return oem;
+    }
     p = u32_find_resource(inst, (LPCWSTR)RT_BITMAP, name, &size);
     if (!p) { SetLastError(ERROR_RESOURCE_NAME_NOT_FOUND); return 0; }
     return u32_bitmap_from_dib(p, size);

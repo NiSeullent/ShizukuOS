@@ -7,6 +7,7 @@
  *   OpenThemeData / OpenThemeDataEx    NULL with last error E_?: ERROR_NOT_FOUND (no theme data for the class list; the
  *                                      documented "cannot open" result, which callers answer by drawing classic controls).
  *                                      An invalid window handle: ERROR_INVALID_WINDOW_HANDLE.
+ *   GetWindowTheme                     NULL: no window has a theme handle.
  *   CloseThemeData, DrawThemeBackground(+Ex, ordinal 47), GetThemeBackgroundContentRect, GetThemePartSize,
  *   IsThemePartDefined, GetThemeColor   no theme handle is ever issued, so every handle is invalid: E_HANDLE
  *                                      (IsThemePartDefined: FALSE).
@@ -50,6 +51,8 @@ DLLAPI HTHEME WINAPI OpenThemeData(HWND hwnd, LPCWSTR classes)
 }
 
 DLLAPI HTHEME WINAPI OpenThemeDataEx(HWND hwnd, LPCWSTR classes, DWORD flags) { (void)flags; return OpenThemeData(hwnd, classes); }
+
+DLLAPI HTHEME WINAPI GetWindowTheme(HWND hwnd) { (void)hwnd; return 0; }    /* no window ever has a theme */
 
 DLLAPI HRESULT WINAPI CloseThemeData(HTHEME t) { (void)t; return E_HANDLE_; }
 DLLAPI HRESULT WINAPI DrawThemeBackground(HTHEME t, HDC dc, int part, int state, const RECT *r, const RECT *clip) { (void)t; (void)dc; (void)part; (void)state; (void)r; (void)clip; return E_HANDLE_; }

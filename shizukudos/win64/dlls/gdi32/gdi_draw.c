@@ -881,6 +881,121 @@ DLLAPI BOOL WINAPI GdiAlphaBlend(HDC hdcd, int xd, int yd, int wd, int hd, HDC h
     RET(TRUE);
 }
 
+DLLAPI BOOL WINAPI GdiTransparentBlt(HDC hdcd, int xd, int yd, int wd, int hd, HDC hdcs, int xs, int ys, int ws, int hs,
+                                     UINT key)
+{
+    dc_t *d, *s;
+    gctx_t g;
+    bitmap_t *sb, *shot = 0;
+    int i, x, y;
+    const uint32_t rgb = (uint32_t)(GetRValue(key) << 16 | GetGValue(key) << 8 | GetBValue(key));
+    GDI_ENTER();
+    d = gdi_dc_get(hdcd);
+    s = gdi_dc_get(hdcs);
+    if (!d || !s || wd <= 0 || hd <= 0 || ws <= 0 || hs <= 0) { SetLastError(ERROR_INVALID_PARAMETER); RET(FALSE); }
+    if (!gctx_begin(&g, d)) RET(TRUE);
+    xd = dc_lx(d, xd); yd = dc_ly(d, yd); xs = dc_lx(s, xs); ys = dc_ly(s, ys);
+    if (gdi_dc_is_screen(s)) {
+        sb = shot = gdi_screen_snapshot(xs, ys, ws, hs);
+        xs = ys = 0;
+    } else {
+        sb = gdi_dc_target(s);
+    }
+    if (!sb || !sb->bits) RET(FALSE);
+    for (i = 0; i < g.clip->n; ++i) {
+        RECT want, o;
+        want.left = xd; want.top = yd; want.right = xd + wd; want.bottom = yd + hd;
+        if (!rc_intersect(&o, &want, &g.clip->r[i])) continue;
+        for (y = o.top; y < o.bottom; ++y)
+            for (x = o.left; x < o.right; ++x) {
+                const int ux = xs + (int)((int64_t)(x - xd) * ws / wd), uy = ys + (int)((int64_t)(y - yd) * hs / hd);
+                uint32_t sp;
+                if (ux < 0 || uy < 0 || ux >= sb->w || uy >= sb->h) continue;
+                sp = *bm_px(sb, ux, uy);
+                if ((sp & 0xffffff) != rgb) *bm_px(g.bm, x, y) = sp;
+            }
+        mark(&g, o.left, o.top, o.right, o.bottom);
+    }
+    gctx_end(&g);
+    gdi_screen_discard(shot);
+    RET(TRUE);
+}
+
+/* one gradient vertex in device space, colour channels 0..0xff00 */
+typedef struct { int x, y, c[3]; } gvert_t;
+
+static void gradient_vertex(const dc_t *d, const TRIVERTEX *v, gvert_t *out)
+{
+    out->x = dc_lx(d, v->x); out->y = dc_ly(d, v->y);
+    out->c[0] = v->Red; out->c[1] = v->Green; out->c[2] = v->Blue;
+}
+
+static uint32_t gradient_pixel(const gvert_t *a, const gvert_t *b, const gvert_t *c, int64_t wa, int64_t wb, int64_t wc, int64_t all)
+{
+    uint32_t px = 0;
+    int k;
+    for (k = 0; k < 3; ++k)
+        px = px << 8 | (uint32_t)(((a->c[k] * wa + b->c[k] * wb + c->c[k] * wc) / all) >> 8 & 255);
+    return px;
+}
+
+DLLAPI BOOL WINAPI GdiGradientFill(HDC hdc, PTRIVERTEX vert, ULONG nvert, PVOID mesh, ULONG nmesh, ULONG mode)
+{
+    dc_t *d;
+    gctx_t g;
+    ULONG m;
+    GDI_ENTER();
+    d = gdi_dc_get(hdc);
+    if (!d || !vert || !mesh || !nvert || !nmesh || mode > GRADIENT_FILL_TRIANGLE) { SetLastError(ERROR_INVALID_PARAMETER); RET(FALSE); }
+    for (m = 0; m < nmesh; ++m) {                                    /* every index is checked before anything is drawn */
+        const ULONG *index = (const ULONG *)mesh + m * (mode == GRADIENT_FILL_TRIANGLE ? 3 : 2);
+        if (index[0] >= nvert || index[1] >= nvert || (mode == GRADIENT_FILL_TRIANGLE && index[2] >= nvert)) {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            RET(FALSE);
+        }
+    }
+    if (!gctx_begin(&g, d)) RET(TRUE);
+    for (m = 0; m < nmesh; ++m) {
+        const ULONG *index = (const ULONG *)mesh + m * (mode == GRADIENT_FILL_TRIANGLE ? 3 : 2);
+        gvert_t a, b, c;
+        RECT want, o;
+        int i, x, y;
+        int64_t area = 0;
+        gradient_vertex(d, &vert[index[0]], &a);
+        gradient_vertex(d, &vert[index[1]], &b);
+        c = b;
+        if (mode == GRADIENT_FILL_TRIANGLE) {
+            gradient_vertex(d, &vert[index[2]], &c);
+            area = (int64_t)(b.x - a.x) * (c.y - a.y) - (int64_t)(c.x - a.x) * (b.y - a.y);
+            if (!area) continue;
+        }
+        want.left = min(a.x, min(b.x, c.x)); want.right = max(a.x, max(b.x, c.x));
+        want.top = min(a.y, min(b.y, c.y)); want.bottom = max(a.y, max(b.y, c.y));
+        for (i = 0; i < g.clip->n; ++i) {
+            if (!rc_intersect(&o, &want, &g.clip->r[i])) continue;
+            for (y = o.top; y < o.bottom; ++y)
+                for (x = o.left; x < o.right; ++x) {
+                    if (mode == GRADIENT_FILL_TRIANGLE) {
+                        /* barycentric weights at the pixel centre, in units of half pixels */
+                        const int64_t px = 2 * (int64_t)x + 1, py = 2 * (int64_t)y + 1, all = 4 * area;
+                        int64_t wb = (px - 2 * a.x) * 2 * (c.y - a.y) - (int64_t)2 * (c.x - a.x) * (py - 2 * a.y);
+                        int64_t wc = (int64_t)2 * (b.x - a.x) * (py - 2 * a.y) - (px - 2 * a.x) * 2 * (b.y - a.y);
+                        int64_t wa = all - wb - wc;
+                        if (all < 0 ? (wa > 0 || wb > 0 || wc > 0) : (wa < 0 || wb < 0 || wc < 0)) continue;
+                        *bm_px(g.bm, x, y) = gradient_pixel(&a, &b, &c, wa, wb, wc, all);
+                    } else {
+                        const int64_t len = mode == GRADIENT_FILL_RECT_H ? b.x - a.x : b.y - a.y;
+                        const int64_t at = mode == GRADIENT_FILL_RECT_H ? x - a.x : y - a.y;
+                        *bm_px(g.bm, x, y) = gradient_pixel(&a, &b, &b, len - at, at, 0, len);
+                    }
+                }
+            mark(&g, o.left, o.top, o.right, o.bottom);
+        }
+    }
+    gctx_end(&g);
+    RET(TRUE);
+}
+
 /* Private export for user32's icons and cursors (not a Windows API): draws a top-down sw x sh image of straight
  * (non-premultiplied) 0xAARRGGBB pixels scaled nearest-neighbour to w x h at logical (x,y), clipped like any primitive.
  * mode 3 (DI_NORMAL) blends with the per-pixel alpha, mode 2 (DI_IMAGE) copies the colour ignoring alpha, mode 1 (DI_MASK)

@@ -648,31 +648,6 @@ static BOOL process_entry(HANDLE h, LPPROCESSENTRY32W pe, int first)
     return ok ? TRUE : fail_err(ERROR_NO_MORE_FILES);
 }
 
-static BOOL thread_entry(HANDLE h, LPTHREADENTRY32 te, int first)
-{
-    snap_t *s;
-    BOOL ok = FALSE;
-    if (!te || te->dwSize < sizeof *te) return fail_err(ERROR_BAD_LENGTH);
-    AcquireSRWLockExclusive(&g_snap_lock);
-    s = snap_find(h);
-    if (!s) { ReleaseSRWLockExclusive(&g_snap_lock); return fail_err(ERROR_INVALID_HANDLE); }
-    if (first) s->thread_pos = 0;
-    if (s->thread_pos < s->nthreads) {
-        const struct snap_thread *t = &s->threads[s->thread_pos++];
-        te->cntUsage = 0;
-        te->th32ThreadID = t->tid;
-        te->th32OwnerProcessID = t->pid;
-        te->tpBasePri = 8;
-        te->tpDeltaPri = 0;
-        te->dwFlags = 0;
-        ok = TRUE;
-    }
-    ReleaseSRWLockExclusive(&g_snap_lock);
-    return ok ? TRUE : fail_err(ERROR_NO_MORE_FILES);
-}
-K32API BOOL WINAPI Thread32First(HANDLE h, LPTHREADENTRY32 te) { return thread_entry(h, te, 1); }
-K32API BOOL WINAPI Thread32Next(HANDLE h, LPTHREADENTRY32 te) { return thread_entry(h, te, 0); }
-
 K32API BOOL WINAPI Process32FirstW(HANDLE h, LPPROCESSENTRY32W pe) { return process_entry(h, pe, 1); }
 K32API BOOL WINAPI Process32NextW(HANDLE h, LPPROCESSENTRY32W pe) { return process_entry(h, pe, 0); }
 
@@ -714,6 +689,31 @@ static BOOL module_entry(HANDLE h, LPMODULEENTRY32W me, int first)
 
 K32API BOOL WINAPI Module32FirstW(HANDLE h, LPMODULEENTRY32W me) { return module_entry(h, me, 1); }
 K32API BOOL WINAPI Module32NextW(HANDLE h, LPMODULEENTRY32W me) { return module_entry(h, me, 0); }
+
+static BOOL thread_entry(HANDLE h, LPTHREADENTRY32 te, int first)
+{
+    snap_t *s;
+    BOOL ok = FALSE;
+    if (!te || te->dwSize < sizeof *te) return fail_err(ERROR_BAD_LENGTH);
+    AcquireSRWLockExclusive(&g_snap_lock);
+    s = snap_find(h);
+    if (!s) { ReleaseSRWLockExclusive(&g_snap_lock); return fail_err(ERROR_INVALID_HANDLE); }
+    if (first) s->thread_pos = 0;
+    if (s->thread_pos < s->nthreads) {
+        const struct snap_thread *t = &s->threads[s->thread_pos++];
+        te->cntUsage = 0;
+        te->th32ThreadID = t->tid;
+        te->th32OwnerProcessID = t->pid;
+        te->tpBasePri = 8;
+        te->tpDeltaPri = 0;
+        te->dwFlags = 0;
+        ok = TRUE;
+    }
+    ReleaseSRWLockExclusive(&g_snap_lock);
+    return ok ? TRUE : fail_err(ERROR_NO_MORE_FILES);
+}
+K32API BOOL WINAPI Thread32First(HANDLE h, LPTHREADENTRY32 te) { return thread_entry(h, te, 1); }
+K32API BOOL WINAPI Thread32Next(HANDLE h, LPTHREADENTRY32 te) { return thread_entry(h, te, 0); }
 
 /* ---------------------------------------------------------------- PSAPI */
 K32API DWORD WINAPI K32GetMappedFileNameW(HANDLE h, LPVOID addr, LPWSTR buf, DWORD size)

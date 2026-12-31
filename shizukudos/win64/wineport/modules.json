@@ -90,6 +90,7 @@
   }
  },
  "modules": [
+  {"name": "msimg32", "makedep": true, "link": ["gdi32", "ntdll"]},
   {
    "name": "cryptbase",
    "link": [
