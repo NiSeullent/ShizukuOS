@@ -18,7 +18,8 @@
 #define AHEAD_US 32000u                 /* audio queued on the endpoint; the USB thread polls every few ms */
 #define STUCK_NS 500000000ull
 
-static uint8_t g_slots[AUDIO_RING_SLOTS][AUDIO_SLOT_BYTES] __attribute__((aligned(4096)));
+/* The ring the service writes: taken when the first device appears and kept (the kernel image has little room). */
+static uint8_t (*g_slots)[AUDIO_SLOT_BYTES];
 static struct {
     uint32_t samples[AUDIO_RING_SLOTS];
     uint32_t civ, lvi, used;            /* used: frames taken from slot civ */
@@ -189,6 +190,7 @@ static int attach(void *context, struct xhcih_function *fn, const struct xhcih_u
     uint32_t scale = id->speed >= 3u ? 8u : 1u;
     (void)context;
     if (g_dev.fn) return -1;                                             /* one output device */
+    if (!g_slots && !(g_slots = kmalloc_large((uint64_t)AUDIO_RING_SLOTS * AUDIO_SLOT_BYTES))) return -1;
     if (!shzua_parse(config, length, intf->number, scale, &f)) return -1;    /* a microphone, or an odd format */
     if (xhcih_fn_iso_open(fn, f.alternate, f.endpoint, f.max_packet, f.interval)) return -1;
     if (f.rate_control) {
