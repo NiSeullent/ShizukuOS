@@ -15,8 +15,8 @@
  * boot-mouse fallback when the report descriptor is not understood; other HID
  * interfaces (game controllers, report-protocol keyboards) through the sink's
  * hid_* calls; other classes through struct xhcih_class (usb_function.h), with
- * interrupt and bulk endpoints; endpoint halt recovery. Not handled: SuperSpeed
- * devices, isochronous endpoints, suspend/resume. */
+ * interrupt and bulk endpoints; endpoint halt recovery. Isochronous OUT for function classes.
+ * Not handled: SuperSpeed hubs, isochronous IN, suspend/resume. */
 #define XHCIH_DEVICES 24u
 #define XHCIH_INTERFACES 4u
 #define XHCIH_LAYOUTS 8u        /* pointer interfaces with a parsed report layout */
@@ -68,6 +68,12 @@ struct xhcih_fn_pipe {
     uint16_t done_length[16];
     struct xhci_dma buffer;                 /* receive buffers, allocated by xhcih_fn_listen */
 };
+struct xhcih_iso {
+    struct xhci_dma area;                   /* a page of TRBs, then the packet buffers */
+    uint8_t dci,open;
+    uint16_t mps;
+    uint32_t index,cycle,queued,sequence;
+};
 struct xhcih_function {
     struct xhcih *h;
     const struct xhcih_class *cls;          /* NULL: attach refused it */
@@ -76,6 +82,7 @@ struct xhcih_function {
     void *user;
     uint8_t used,device,number,pipes,no_bulk;
     struct xhcih_fn_pipe pipe[XHCIH_FN_ENDPOINTS];
+    struct xhcih_iso iso;
 };
 struct xhcih_device {
     struct xhci_dma dma;

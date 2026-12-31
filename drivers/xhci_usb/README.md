@@ -271,3 +271,15 @@ the protocol against a host model that also answers with random bytes; `shizukud
 unplugs and replugs a QEMU stick while a Windows program reads and writes it (`--high-speed` for USB 2). Not run on
 physical hardware. Limits: LUN 0 only, FAT32 only, 512-byte sectors for mounting, no "safely remove" (wait for a copy to
 finish), and no host endpoint reset after a Bulk-Only reset recovery.
+
+## USB speakers and headsets
+
+`usb_audio.c` reads a USB Audio Class 1 configuration and converts the PCM service's 48 kHz stereo to the device's
+format; `shizukudos/kernel64/usb_sound.c` sends it on an isochronous endpoint (`xhcih_fn_iso_*` in `usb_function.h`)
+and presents it to `audio.c` as one more backend. A plugged USB output takes over from the PCI sound device when no
+stream is open, and gives it back when it is removed. A device unplugged during playback leaves the stream running
+silently until it is closed.
+
+Tests: `test_usb_audio.c` (host, run by `test.py`) and `shizukudos/tests/run_k64_usb_audio.py` (QEMU's `usb-audio`,
+captured to WAV). No real headset has run it. Not done: USB Audio Class 2 and 3, microphones, volume keys and the
+device's own volume, choosing between several outputs.

@@ -6,7 +6,7 @@ enum { PORT_CCS=1, PORT_PED=2, PORT_PR=16, PORT_PP=512, PORT_CSC=1u<<17, PORT_PR
        PORT_CHANGES=0x00fe0000u, PORT_KEEP=0x0e00c200u };
 enum { TRB_NORMAL=1, TRB_SETUP=2, TRB_DATA=3, TRB_STATUS=4, TRB_LINK=6,
        CMD_ENABLE=9, CMD_DISABLE=10, CMD_ADDRESS=11, CMD_CONFIGURE=12, CMD_EVALUATE=13,
-       CMD_RESET_EP=14, CMD_SET_DEQUEUE=16, EV_TRANSFER=32, EV_COMMAND=33, EV_PORT=34 };
+       CMD_RESET_EP=14, CMD_STOP_EP=15, CMD_SET_DEQUEUE=16, TRB_ISOCH=5, EV_TRANSFER=32, EV_COMMAND=33, EV_PORT=34 };
 enum { CC_SUCCESS=1, CC_BABBLE=3, CC_TRANSACTION=4, CC_STALL=6, CC_SHORT=13 };
 enum { RING_TRBS=16, QUEUE_DEPTH=8, DEPTH_MAX=5, RECOVERY_MAX=8, ATTEMPTS=3,
        COMMAND_US=1000000, TRANSFER_US=1000000, EVENTS_PER_PUMP=64 };
@@ -96,6 +96,27 @@ static void pipe_event(struct xhcih *h,uint32_t device,uint32_t dci,uint32_t cod
     }
 }
 
+#define ISO_TRBS 256u
+#define ISO_BUFFERS 64u
+#define ISO_BYTES (PAGE+ISO_BUFFERS*XHCIH_ISO_PACKET_MAX)
+
+/* A completion on an isochronous ring. Every TRB interrupts; one that was skipped (missed service) is retired by the
+ * next completion behind it. Underrun and overrun events point nowhere in the queued range and change nothing. */
+static int iso_event(struct xhcih *h,uint32_t device,uint32_t dci,uint64_t pointer)
+{
+    uint32_t k;
+    for(k=0;k<XHCIH_FUNCTIONS;++k) {
+        struct xhcih_function *fn=&h->function[k];struct xhcih_iso *iso=&fn->iso;uint32_t at,head,distance;
+        if(!fn->used || fn->device!=device || !iso->open || iso->dci!=dci) continue;
+        if(pointer<iso->area.bus || pointer-iso->area.bus>=(ISO_TRBS-1u)*16u || (pointer&15u)) return 1;
+        at=(uint32_t)((pointer-iso->area.bus)/16u);
+        head=(iso->index+(ISO_TRBS-1u)-iso->queued)%(ISO_TRBS-1u);
+        distance=(at+(ISO_TRBS-1u)-head)%(ISO_TRBS-1u);
+        if(distance<iso->queued) iso->queued-=distance+1u;
+        return 1;
+    }
+    return 0;
+}
 static void transfer_event(struct xhcih *h,const uint32_t *w)
 {
     uint32_t slot=w[3]>>24,dci=(w[3]>>16)&31u,code=w[2]>>24,residue=w[2]&0xffffffu,i,index;
@@ -129,6 +150,7 @@ static void transfer_event(struct xhcih *h,const uint32_t *w)
         if(residue) deliver(h,d,i,copy,residue);
         return;
     }
+    if(iso_event(h,(uint32_t)h->slot_device[slot]-1u,dci,pointer)) return;
     pipe_event(h,(uint32_t)h->slot_device[slot]-1u,dci,code,residue,pointer);
 }
 
@@ -391,6 +413,7 @@ static void release_function(struct xhcih *h,struct xhcih_function *fn)
         if(fn->pipe[i].buffer.cpu) h->x->ops.release(h->x->ops.context,&fn->pipe[i].buffer);
     if(fn->dma.cpu) h->x->ops.release(h->x->ops.context,&fn->dma);
     if(fn->bulk.cpu) h->x->ops.release(h->x->ops.context,&fn->bulk);
+    if(fn->iso.area.cpu) h->x->ops.release(h->x->ops.context,&fn->iso.area);
     xhci_i_zero(fn,sizeof(*fn));
 }
 static void detach(struct xhcih *h,uint32_t index)
@@ -596,7 +619,7 @@ static int setup_functions(struct xhcih *h,struct xhcih_device *d,uint32_t devic
     struct xhcih_usb_interface list[FN_INTERFACES];
     struct xhcih_function *fresh[XHCIH_FUNCTIONS];
     uint32_t which[XHCIH_FUNCTIONS];
-    uint32_t n,i,k,e,made=0,add=1u,maximum=1u;
+    uint32_t n,i,k,e,made=0,add=1u,maximum=1u,endpoints=0;
     n=interfaces_of(h->config,total,list,FN_INTERFACES);
     for(i=0;i<d->interfaces;++i) { add|=1u<<d->iface[i].dci;if(d->iface[i].dci>maximum) maximum=d->iface[i].dci; }
     {
@@ -625,12 +648,13 @@ static int setup_functions(struct xhcih *h,struct xhcih_device *d,uint32_t devic
                 p->cycle=1u;
                 add|=1u<<dci;if(dci>maximum) maximum=dci;
             }
-            if(!fn->pipes) { release_function(h,fn);continue; }
+            if(!fn->pipes && !cls->alternates) { release_function(h,fn);continue; }
             fn->used=1;which[made]=i;fresh[made++]=fn;
         }
         if(!made) return h->dead?h->last_error:XHCI_OK;
         /* Only the new endpoints are added; the HID ones are already running. */
         if(input_from_output(h,d,(add&~configured)|1u)) goto refused;
+        endpoints=add&~configured;
     }
     {
         uint32_t entries=xhci_i_get32(input(h,d,1))>>27;
@@ -645,7 +669,7 @@ static int setup_functions(struct xhcih *h,struct xhcih_device *d,uint32_t devic
         xhci_i_put64(ep+8,(fresh[k]->dma.bus+(uint64_t)i*PAGE)|1u);
         xhci_i_put32(ep+16,(uint32_t)p->mps|(p->type==3u?(uint32_t)p->mps<<16:0u));
     }
-    if(input_command(h,d,CMD_CONFIGURE)) goto refused;
+    if(endpoints && input_command(h,d,CMD_CONFIGURE)) goto refused;
     for(k=0;k<made;++k) {
         struct xhcih_function *fn=fresh[k];const struct xhcih_class *cls=fn->cls;
         if(cls->attach && cls->attach(cls->context,fn,id,&list[which[k]],h->config,total)) {
@@ -785,6 +809,86 @@ int xhcih_fn_bulk(struct xhcih_function *fn,uint8_t endpoint,void *data,uint32_t
         if(got<chunk || !chunk) break;
     } while(total<length);
     if(actual) *actual=total;
+    return XHCI_OK;
+}
+int xhcih_fn_iso_open(struct xhcih_function *fn,uint8_t alternate,uint8_t endpoint,uint16_t max_packet,
+                      uint8_t b_interval)
+{
+    struct xhcih *h;struct xhcih_device *d;uint32_t dci,k,i,entries,exponent,b=b_interval;uint8_t *ep;int r;
+    if(!usable(fn) || fn->iso.open || (endpoint&0x80u) || !(endpoint&15u) || !max_packet ||
+       max_packet>XHCIH_ISO_PACKET_MAX) return XHCI_INVALID;
+    h=fn->h;d=&h->device[fn->device];dci=(uint32_t)(endpoint&15u)*2u;
+    for(i=0;i<d->interfaces;++i) if(d->iface[i].dci==dci) return XHCI_INVALID;
+    for(k=0;k<XHCIH_FUNCTIONS;++k) {
+        const struct xhcih_function *o=&h->function[k];
+        if(!o->used || o->device!=fn->device) continue;
+        if(o->iso.open && o->iso.dci==dci) return XHCI_INVALID;
+        for(i=0;i<o->pipes;++i) if(o->pipe[i].dci==dci) return XHCI_INVALID;
+    }
+    if(!fn->iso.area.cpu && !h->x->ops.allocate(h->x->ops.context,ISO_BYTES,PAGE,
+                                                (h->x->hccparams1&1u)?UINT64_MAX:UINT32_MAX,&fn->iso.area))
+        return XHCI_NO_MEMORY;
+    xhci_i_zero(fn->iso.area.cpu,ISO_BYTES);
+    if(xhci_i_sync(h->x,&fn->iso.area,0,ISO_BYTES,1)) return XHCI_IO;
+    if((r=control(h,d,0x01,11,alternate,fn->number,0,0))!=0) return r;          /* SET_INTERFACE */
+    if((r=input_from_output(h,d,(1u<<dci)|1u))!=0) return r;
+    entries=xhci_i_get32(input(h,d,1))>>27;
+    if(dci>entries) entries=dci;
+    xhci_i_put32(input(h,d,1),(xhci_i_get32(input(h,d,1))&~(31u<<27))|(entries<<27));
+    if(!b) b=1;
+    if(b>16u) b=16u;
+    exponent=d->speed>=3u?b-1u:b+2u;                                  /* periods of 125 us, as a power of two */
+    if(exponent>15u) exponent=15u;
+    ep=input(h,d,dci+1u);
+    xhci_i_put32(ep,exponent<<16);
+    xhci_i_put32(ep+4,((uint32_t)max_packet<<16)|(1u<<3));             /* isochronous OUT, no retries */
+    xhci_i_put64(ep+8,fn->iso.area.bus|1u);
+    xhci_i_put32(ep+16,(uint32_t)max_packet|((uint32_t)max_packet<<16));
+    if((r=input_command(h,d,CMD_CONFIGURE))!=0) return r;
+    fn->iso.dci=(uint8_t)dci;fn->iso.mps=max_packet;fn->iso.index=0;fn->iso.cycle=1u;fn->iso.queued=0;
+    fn->iso.open=1;
+    return XHCI_OK;
+}
+int xhcih_fn_iso_write(struct xhcih_function *fn,const void *data,uint32_t length)
+{
+    struct xhcih *h;struct xhcih_iso *iso;size_t buffer,offset;uint8_t *area,*t;
+    if(!usable(fn) || !fn->iso.open || !data || !length || length>fn->iso.mps) return XHCI_INVALID;
+    h=fn->h;iso=&fn->iso;area=iso->area.cpu;
+    if(iso->queued>=XHCIH_ISO_DEPTH) return XHCI_NO_MEMORY;
+    buffer=PAGE+(size_t)(iso->sequence%ISO_BUFFERS)*XHCIH_ISO_PACKET_MAX;
+    xhci_i_copy(area+buffer,data,length);
+    if(xhci_i_sync(h->x,&iso->area,buffer,length,1)) return XHCI_IO;
+    if(iso->index>=ISO_TRBS-1u) {
+        offset=(ISO_TRBS-1u)*16u;
+        trb(area+offset,iso->area.bus,0,((uint32_t)TRB_LINK<<10)|2u|iso->cycle);
+        if(xhci_i_sync(h->x,&iso->area,offset,16u,1)) return XHCI_IO;
+        iso->index=0;iso->cycle^=1u;
+    }
+    offset=(size_t)iso->index*16u;t=area+offset;
+    /* Start Isoch ASAP, interrupt on completion */
+    trb(t,iso->area.bus+buffer,length,0x80000000u|((uint32_t)TRB_ISOCH<<10)|(1u<<5)|(iso->cycle^1u));
+    if(xhci_i_sync(h->x,&iso->area,offset,16u,1)) return XHCI_IO;
+    xhci_i_put32(t+12,xhci_i_get32(t+12)^1u);
+    if(xhci_i_sync(h->x,&iso->area,offset+12u,4u,1)) return XHCI_IO;
+    ++iso->index;++iso->queued;++iso->sequence;
+    return XHCI_OK;
+}
+int xhcih_fn_iso_start(struct xhcih_function *fn)
+{
+    if(!usable(fn) || !fn->iso.open) return XHCI_INVALID;
+    return doorbell(fn->h,fn->h->device[fn->device].slot,fn->iso.dci);
+}
+uint32_t xhcih_fn_iso_queued(const struct xhcih_function *fn) { return fn && fn->used?fn->iso.queued:0u; }
+int xhcih_fn_iso_reset(struct xhcih_function *fn)
+{
+    struct xhcih *h;struct xhcih_device *d;int r;
+    if(!usable(fn) || !fn->iso.open) return XHCI_INVALID;
+    h=fn->h;d=&h->device[fn->device];
+    (void)command(h,CMD_STOP_EP,0,slot_ep(d,fn->iso.dci),0);          /* refused when already stopped */
+    xhci_i_zero(fn->iso.area.cpu,ISO_TRBS*16u);
+    if(xhci_i_sync(h->x,&fn->iso.area,0,ISO_TRBS*16u,1)) return XHCI_IO;
+    fn->iso.index=0;fn->iso.cycle=1u;fn->iso.queued=0;
+    if((r=command(h,CMD_SET_DEQUEUE,fn->iso.area.bus|1u,slot_ep(d,fn->iso.dci),0))!=0) return r;
     return XHCI_OK;
 }
 void xhcih_fn_set_user(struct xhcih_function *fn,void *user) { if(fn) fn->user=user; }
