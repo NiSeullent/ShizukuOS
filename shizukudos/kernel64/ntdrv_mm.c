@@ -17,7 +17,7 @@ static uint64_t va_to_phys(uint64_t va)
 {
     uint64_t pa, flags;
     if (va >= DIRECT_MAP && va < DIRECT_MAP + (256ull << 30)) return v2p_direct(va);
-    if (va >= K64_VIRT_BASE) return kimage_v2p(va);
+    if (va >= k64_image_base) return kimage_v2p(va);
     pa = vm_lookup(kernel_pml4(), va & ~0xfffull, &flags);
     return pa ? pa | (va & 0xfff) : 0;
 }
