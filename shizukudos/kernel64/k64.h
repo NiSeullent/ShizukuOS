@@ -16,7 +16,12 @@
 #define KVER "ShizukuOS Core Kernel64 10"
 #define PAGE_SIZE 4096ull
 #define K64_VIRT_BASE 0xffffffff80000000ull
-#define DIRECT_MAP 0xffff800000000000ull
+/* The image and the direct map move at boot (kaslr.c): K64_VIRT_BASE is where the image is linked and where the loader's
+ * tables show low physical memory, k64_image_base where the image runs. */
+#define K64_DIRECT_NOMINAL 0xffff800000000000ull
+extern uint64_t k64_image_base, k64_direct_base;
+void k64_kaslr_retire_loader_alias(void);
+#define DIRECT_MAP k64_direct_base
 #define KWIN_BASE 0xffffc10000000000ull            /* kernel windows (kwin.c): PML4 slot 386, 512 GiB of virtual space */
 #define KWIN_SIZE 0x0000008000000000ull
 #define NTDRV_VA_BASE 0xffffe00000000000ull        /* NT driver host .sys images (ntdrv_ldr.c): PML4 slot 448, 1 GiB used */
@@ -29,7 +34,7 @@
 extern uint64_t phys_base_va;                   /* boot alias first, DIRECT_MAP once the final tables are live */
 static inline uint64_t p2v(uint64_t pa) { return phys_base_va + pa; }
 static inline uint64_t v2p_direct(uint64_t va) { return va - DIRECT_MAP; }
-static inline uint64_t kimage_v2p(uint64_t va) { return va - K64_VIRT_BASE; }
+static inline uint64_t kimage_v2p(uint64_t va) { return va - k64_image_base; }
 
 /* ---- interrupt/syscall frame (matches isr_common in start.asm) ---- */
 struct regs {
