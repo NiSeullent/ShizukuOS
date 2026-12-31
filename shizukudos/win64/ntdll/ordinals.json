@@ -527,6 +527,8 @@
     "NtShzPortReply": 524,
     "ZwShzPortReply": 525,
     "NtShzWlan": 526,
-    "ZwShzWlan": 527
+    "ZwShzWlan": 527,
+    "NtSetSystemTime": 528,
+    "ZwSetSystemTime": 529
   }
 }

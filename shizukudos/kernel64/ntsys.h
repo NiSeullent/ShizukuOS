@@ -18,7 +18,7 @@
     X(NtWaitForSingleObject, 0x0c) X(NtWaitForMultipleObjects, 0x0d) X(NtCreateEvent, 0x0e) \
     X(NtSetEvent, 0x0f) X(NtResetEvent, 0x10) X(NtCreateMutant, 0x11) X(NtReleaseMutant, 0x12) \
     X(NtCreateSemaphore, 0x13) X(NtReleaseSemaphore, 0x14) X(NtDelayExecution, 0x15) \
-    X(NtQuerySystemTime, 0x16) X(NtQueryPerformanceCounter, 0x17) X(NtYieldExecution, 0x18) \
+    X(NtQuerySystemTime, 0x16) X(NtSetSystemTime, 0x1b) X(NtQueryPerformanceCounter, 0x17) X(NtYieldExecution, 0x18) \
     X(NtQueryInformationProcess, 0x19) X(NtQueryInformationThread, 0x1a) X(NtContinue, 0x1c) \
     X(NtRaiseException, 0x1d) X(NtDuplicateObject, 0x20) X(NtQueryInformationFile, 0x21) \
     X(NtSetInformationFile, 0x22) X(NtOpenFile, 0x23) X(NtQueryDirectoryFile, 0x24) \

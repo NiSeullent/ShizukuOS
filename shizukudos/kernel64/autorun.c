@@ -81,6 +81,23 @@ static void start_wlan_service(void)
     else kprintf("K64 wlan: service started pid %d\n", p->pid);
 }
 
+/* Network time (win64/apps/w32tm): started with the desktop, because certificate checks depend on a correct clock. It waits
+ * before its first query. shz.notimesync on the command line keeps it off (offline tests). */
+static void start_time_service(void)
+{
+    static const char image[] = "C:\\SHZ\\SYS64\\W32TM.EXE";
+    extern int32_t shz_auth_time_service_prepare(process_t *p, void *unused);
+    ldr_create_ex_t ex;
+    process_t *p = 0;
+    thread_t *t = 0;
+    int32_t st;
+    if (k64_cmdline_has("shz.notimesync") || !fs_lookup(image)) return;
+    memset(&ex, 0, sizeof ex);
+    ex.prepare = shz_auth_time_service_prepare;
+    st = ldr_create_process_ex(0, image, "w32tm.exe /service", "C:\\SHZ", &ex, &p, &t);
+    if (st) kprintf("K64 time: service start failed status=%x\n", (uint32_t)st);
+}
+
 /* shzlaunchd (docs/SERVICES.md) runs when the image declares services; it is the only process that may create "shz."
  * ports. Programs start once it has created every service port. */
 static int32_t launchd_prepare(process_t *p, void *unused)
@@ -169,6 +186,7 @@ unsigned k64_desktop(void)
         pid=p->pid;kprintf("K64 firstboot: helper pid=%d\n",pid);
         k64_launchd();
         start_wlan_service();                   /* after the helper: it must be prepared while no other process lives */
+        start_time_service();
         helper_failure=proc_wait(pid,&code,&faulted)||code||faulted;
         p=0;t=0;pid=shz_auth_logon_child_pid();
         if(!pid){kprintf("K64 firstboot: no authenticated session; helper-failed=%d\n",helper_failure);return 1;}
@@ -191,6 +209,7 @@ unsigned k64_desktop(void)
     /* Display, compositor and input use their normal, lazy initialisation when
      * the shell calls the graphics syscalls. Only the shell can report GUI ready. */
     start_wlan_service();
+    start_time_service();
     kprintf("K64 desktop: starting %s\n", image);
     memset(&desktop_launch,0,sizeof desktop_launch);
     desktop_launch.prepare=protect_native_desktop;
