@@ -9,7 +9,7 @@
  */
 #include "ntdll_int.h"
 
-#define SHZ_TEB_HARD_ERROR_MODE 0x16b0u
+#define SHZ_TEB_HARD_ERROR_MODE SHZ_ARCH(0x16b0u, 0xf28u)
 #define SHZ_RTL_THREAD_ERROR_MASK 0x70u
 
 SHZ_EXPORT ULONG NTAPI RtlGetThreadErrorMode(void)

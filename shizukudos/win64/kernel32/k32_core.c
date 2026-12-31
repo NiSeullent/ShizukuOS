@@ -418,9 +418,9 @@ K32API LONG WINAPI InterlockedCompareExchange(LONG volatile *p, LONG x, LONG c) 
 K32API LONG64 WINAPI InterlockedCompareExchange64(LONG64 volatile *p, LONG64 x, LONG64 c) { return __sync_val_compare_and_swap(p, c, x); }
 
 /* ---------------------------------------------------------------- TLS and FLS */
-#define TEB_TLS_SLOTS 0x1480
-#define TEB_TLS_EXPANSION 0x1680
-#define TEB_FLS_DATA 0x17c8
+#define TEB_TLS_SLOTS SHZ_ARCH(0x1480, 0xe10)
+#define TEB_TLS_EXPANSION SHZ_ARCH(0x1680, 0xf94)
+#define TEB_FLS_DATA SHZ_ARCH(0x17c8, 0xfb4)
 #define FLS_MAX 128
 
 static volatile LONG tls_bitmap_lock;
@@ -439,7 +439,7 @@ K32API DWORD WINAPI TlsAlloc(void)
         if (!(tls_bitmap[i >> 6] & (1ull << (i & 63)))) {
             tls_bitmap[i >> 6] |= 1ull << (i & 63);
             ulk(&tls_bitmap_lock);
-            if (i < 64) *(PVOID *)(shz_teb() + TEB_TLS_SLOTS + i * 8) = 0;
+            if (i < 64) *(PVOID *)(shz_teb() + TEB_TLS_SLOTS + i * sizeof(PVOID)) = 0;
             return i;
         }
     ulk(&tls_bitmap_lock);
@@ -448,7 +448,7 @@ K32API DWORD WINAPI TlsAlloc(void)
 }
 static PVOID *tls_slot(DWORD i, int create)
 {
-    if (i < 64) return (PVOID *)(shz_teb() + TEB_TLS_SLOTS + i * 8);
+    if (i < 64) return (PVOID *)(shz_teb() + TEB_TLS_SLOTS + i * sizeof(PVOID));
     if (i < 128) {
         PVOID *exp = *(PVOID **)(shz_teb() + TEB_TLS_EXPANSION);
         if (!exp && create) {

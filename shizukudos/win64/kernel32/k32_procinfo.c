@@ -410,7 +410,7 @@ K32API BOOL WINAPI CheckRemoteDebuggerPresent(HANDLE h, PBOOL present)
 K32API VOID WINAPI DebugBreak(void) { __asm__ volatile("int3"); }
 
 /* ---------------------------------------------------------------- sessions */
-#define PEB_SESSION_ID(peb) (*(ULONG *)((peb) + 0x2c0))
+#define PEB_SESSION_ID(peb) (*(ULONG *)((peb) + SHZ_ARCH(0x2c0, 0x1d4)))
 
 static BOOL pid_exists(DWORD pid)
 {
@@ -822,7 +822,7 @@ K32API BOOL WINAPI IsThreadAFiber(void)
 {
     /* TEB.SameTebFlags (0x17ee) bit 2 is HasFiberData. The cooperative fiber
      * family sets/clears this bit during forward/reverse conversion. */
-    return (*(const USHORT *)(shz_teb() + 0x17ee) & 4) != 0;
+    return (*(const USHORT *)(shz_teb() + SHZ_ARCH(0x17ee, 0xfca)) & 4) != 0;
 }
 
 /* ---------------------------------------------------------------- packages (none are installed) */

@@ -6,7 +6,7 @@
 
 /* TEB.LastStatusValue (x64 offset 0x1250): the NTSTATUS behind the last Win32 error. RtlNtStatusToDosError stores into it,
  * exactly as the Windows function does, so RtlGetLastNtStatus reports the status of the last translated failure. */
-#define SHZ_TEB_LAST_STATUS 0x1250
+#define SHZ_TEB_LAST_STATUS SHZ_ARCH(0x1250, 0xbf4)
 static inline NTSTATUS shz_last_status(void)
 {
     NTSTATUS v;

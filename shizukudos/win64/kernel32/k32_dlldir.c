@@ -94,8 +94,8 @@ K32API BOOL WINAPI RemoveDllDirectory(DLL_DIRECTORY_COOKIE cookie)
 K32API VOID WINAPI GetCurrentThreadStackLimits(PULONG_PTR low, PULONG_PTR high)
 {
     const uint64_t teb = shz_teb();
-    const ULONG_PTR base = *(const ULONG_PTR *)(teb + 0x08), limit = *(const ULONG_PTR *)(teb + 0x10);
-    const ULONG_PTR dealloc = *(const ULONG_PTR *)(teb + 0x1478);
+    const ULONG_PTR base = *(const ULONG_PTR *)(teb + SHZ_ARCH(0x08, 0x04)), limit = *(const ULONG_PTR *)(teb + SHZ_ARCH(0x10, 0x08));
+    const ULONG_PTR dealloc = *(const ULONG_PTR *)(teb + SHZ_ARCH(0x1478, 0xe0c));
     *low = dealloc ? dealloc : limit;
     *high = base;
 }
