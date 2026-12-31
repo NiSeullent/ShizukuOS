@@ -8,7 +8,8 @@ gives first boot, and the same image boots to the sign-in screen afterwards. Nee
   installed_vm.py mkdisk DISK
   installed_vm.py run DISK OUTDIR SCRIPT
 
-SCRIPT lines: wait SECS | waitlog REGEX [SECS] | type TEXT | key K[+K] | shot NAME | move X Y | rel DX DY | click [right]
+SCRIPT lines: wait SECS | waitlog REGEX [SECS] | type TEXT | key K[+K] | shot NAME | move X Y | rel DX DY | click [right] |
+down | up (left button, for drags)
 First boot: waitlog SHZ-FIRSTBOOT operation=1, type USER, key tab, type PASSWORD, key tab, type PASSWORD, key ret,
 waitlog SHZ-FIRSTBOOT operation=3, wait, key ret, waitlog SHZ-SHELL READY. Later boots: key tab, type PASSWORD, key ret.
 TCG only here; QEMU screenshots and the serial log are written to OUTDIR.
@@ -94,6 +95,8 @@ try:
             while x > 0 or y > 0:
                 dx, dy = min(x, 4), min(y, 4); rel(dx, dy); x -= dx; y -= dy
         elif op == "rel": rel(*map(int, arg.split()))
+        elif op in ("down", "up"):
+            call("input-send-event", {"events": [{"type": "btn", "data": {"down": op == "down", "button": "left"}}]}); time.sleep(0.3)
         elif op == "click":
             b = arg or "left"
             for down in (True, False):
