@@ -259,14 +259,15 @@ descriptor, boot fallback), USB 2 hubs with transaction translators, hot plug, l
 Intel 7/8/9-series ports are routed from EHCI to xHCI.
 
 Evidence: GUEST_RUN. In QEMU (`run_k64_gui.py --usb`, no i8042) a keyboard and a mouse behind a USB hub delivered the
-key, pointer, button and wheel input of `T_GUI_INPUT`. Not run on physical hardware. Absent: SuperSpeed hubs, EHCI-only
+key, pointer, button and wheel input of `T_GUI_INPUT`. Not run on physical hardware. Absent: EHCI-only
 machines, mass storage, and devices other than HID input.
 
 ## USB storage (`usb_msc.c`, `shizukudos/kernel64/usb_storage.c`)
 
 Bulk-Only mass storage (class 08/06/50): sticks, disks and card readers appear as `usb0`..`usb3`, and their FAT32
 volumes take the next free drive letters as removable drives. Unplugging (or taking a card out) frees the letter; open
-handles then fail. SuperSpeed devices on a USB 3 root port are driven; SuperSpeed hubs are not. `test_usb_msc.c` runs
+handles then fail. SuperSpeed devices on a USB 3 root port are driven, and
+SuperSpeed hubs (hub descriptor 2Ah, `SET_HUB_DEPTH`, warm reset of a stuck link). `test_usb_msc.c` runs
 the protocol against a host model that also answers with random bytes; `shizukudos/tests/run_k64_usb_storage.py` plugs,
 unplugs and replugs a QEMU stick while a Windows program reads and writes it (`--high-speed` for USB 2). Not run on
 physical hardware. Limits: LUN 0 only, FAT32 only, 512-byte sectors for mounting, no "safely remove" (wait for a copy to
@@ -295,3 +296,10 @@ the byte stream and the 4-byte event packets (`test_usb_midi.c`).
 Test: `shizukudos/tests/run_k64_usb_midi.py` (an emulated device behind usb-redir; QEMU has no MIDI device). Not tried
 on real hardware. winmm's midiIn/midiOut do not use these ports yet. Not done: MIDI 2.0 endpoints (devices are used in
 their 1.0 setting) and devices that need their own vendor protocol.
+
+## SuperSpeed hubs
+
+A USB 3 hub is two hubs: the USB 2 one was already driven, the SuperSpeed one now is too, so a fast stick or camera
+behind it runs at its own speed. Test: `shizukudos/tests/run_k64_usb_hub.py` checks the SuperSpeed hub requests
+against an emulated hub (usb-redir) and a keyboard behind QEMU's USB 2 hub. QEMU cannot place a device behind the
+emulated hub, so enumeration through a SuperSpeed hub has not run anywhere yet.

@@ -16,7 +16,7 @@
  * interfaces (game controllers, report-protocol keyboards) through the sink's
  * hid_* calls; other classes through struct xhcih_class (usb_function.h), with
  * interrupt and bulk endpoints; endpoint halt recovery. Isochronous OUT for function classes.
- * Not handled: SuperSpeed hubs, isochronous IN, suspend/resume. */
+ * Not handled: isochronous IN, suspend/resume. */
 #define XHCIH_DEVICES 24u
 #define XHCIH_INTERFACES 4u
 #define XHCIH_LAYOUTS 8u        /* pointer interfaces with a parsed report layout */

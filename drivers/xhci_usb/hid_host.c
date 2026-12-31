@@ -550,9 +550,12 @@ static int setup_hid(struct xhcih *h,struct xhcih_device *d,const struct candida
 
 static int setup_hub(struct xhcih *h,struct xhcih_device *d,uint32_t protocol)
 {
-    uint8_t *data=page(d,PAGE_DATA);uint32_t i;int r;
+    uint8_t *data=page(d,PAGE_DATA);uint32_t i;int r;const int super=d->speed>=4u;
     if(d->depth>=DEPTH_MAX) return XHCI_UNSUPPORTED;
-    if((r=get(h,d,0xa0,6,0x2900,0,8,7))!=0) return r;
+    /* A SuperSpeed hub has its own descriptor and must be told how deep it sits before it routes (USB 3.2, 10.16). */
+    if(super) {
+        if((r=get(h,d,0xa0,6,0x2a00,0,12,7))!=0) return r;
+    } else if((r=get(h,d,0xa0,6,0x2900,0,8,7))!=0) return r;
     d->hub_ports=data[2]>XHCIH_HUB_PORTS?XHCIH_HUB_PORTS:data[2];
     d->power_good=data[5];
     d->ttt=d->speed==3u?(uint8_t)((rd16(data+3)>>5)&3u):0u;
@@ -563,6 +566,7 @@ static int setup_hub(struct xhcih *h,struct xhcih_device *d,uint32_t protocol)
     xhci_i_put32(input(h,d,1)+8,(xhci_i_get32(input(h,d,1)+8)&~(3u<<16))|((uint32_t)d->ttt<<16));
     if((r=input_command(h,d,CMD_CONFIGURE))!=0) return r;
     d->hub=1;
+    if(super && (r=control(h,d,0x20,12,d->depth,0,0,0))!=0) return r;              /* SET_HUB_DEPTH */
     for(i=1;i<=d->hub_ports;++i) if((r=control(h,d,0x23,3,8,i,0,0))!=0) return r;
     delay(h,(uint32_t)d->power_good*2000u+100000u);
     h->next_hub_us=0;
@@ -959,7 +963,7 @@ static int enumerate(struct xhcih *h,uint32_t root_port,uint32_t parent,uint32_t
         uint32_t shift=(uint32_t)p->depth*4u;
         d->parent=(uint8_t)parent;d->parent_port=(uint8_t)parent_port;d->depth=(uint8_t)(p->depth+1u);
         d->route=p->route|(parent_port<<shift);
-        if(speed!=3u) {             /* low/full speed below a high-speed hub uses its TT */
+        if(speed<3u) {              /* low/full speed below a high-speed hub uses its TT */
             if(p->speed==3u) { d->tt_slot=p->slot;d->tt_port=(uint8_t)parent_port; }
             else { d->tt_slot=p->tt_slot;d->tt_port=p->tt_port; }
         }
@@ -993,7 +997,6 @@ static int enumerate(struct xhcih *h,uint32_t root_port,uint32_t parent,uint32_t
     id.vendor=d->vendor;id.product=d->product;id.bcd_device=(uint16_t)rd16(data+12);
     id.device_class=data[4];id.device_subclass=data[5];id.device_protocol=data[6];id.speed=(uint8_t)speed;
     *stage=5;
-    if(klass==9u && speed>=4u) return XHCI_OK;   /* SuperSpeed hubs: not driven; their USB 2 half is */
     if((r=get(h,d,0x80,6,0x0200,0,9,9))!=0) goto fail;
     total=rd16(data+2);value=data[5];
     if(data[1]!=2u || total<9u) { r=XHCI_BAD_EVENT;goto fail; }
@@ -1076,6 +1079,7 @@ static void scan_root(struct xhcih *h)
 static void hub_port(struct xhcih *h,uint32_t index,uint32_t port)
 {
     struct xhcih_device *d=&h->device[index];uint32_t status,change,speed,stage=0;uint64_t start;int r;
+    const int super=d->speed>=4u;
     if(get(h,d,0xa3,0,0,port,4,4)) return;
     status=rd16(page(d,PAGE_DATA));change=rd16(page(d,PAGE_DATA)+2);
     if(change&1u) {
@@ -1083,7 +1087,19 @@ static void hub_port(struct xhcih *h,uint32_t index,uint32_t port)
         if(d->child[port]) detach(h,d->child[port]-1u);
         d->attempts[port]=0;
     }
-    if(change&2u) (void)control(h,d,0x23,1,17,port,0,0);
+    if(super) {                     /* C_OVER_CURRENT, C_PORT_RESET, C_BH_RESET, C_LINK_STATE, C_CONFIG_ERROR */
+        if(change&8u) (void)control(h,d,0x23,1,19,port,0,0);
+        if(change&16u) (void)control(h,d,0x23,1,20,port,0,0);
+        if(change&32u) (void)control(h,d,0x23,1,29,port,0,0);
+        if(change&64u) (void)control(h,d,0x23,1,25,port,0,0);
+        if(change&128u) (void)control(h,d,0x23,1,26,port,0,0);
+        /* A link stuck in SS.Inactive or compliance only leaves it by a warm reset (BH_PORT_RESET). */
+        if((((status>>5)&15u)==6u || ((status>>5)&15u)==10u) && d->attempts[port]<ATTEMPTS) {
+            ++d->attempts[port];
+            (void)control(h,d,0x23,3,28,port,0,0);
+            return;
+        }
+    } else if(change&2u) (void)control(h,d,0x23,1,17,port,0,0);
     if(!(status&1u)) {
         if(d->child[port]) detach(h,d->child[port]-1u);
         d->attempts[port]=0;return;
@@ -1102,7 +1118,7 @@ static void hub_port(struct xhcih *h,uint32_t index,uint32_t port)
     }
     (void)control(h,d,0x23,1,20,port,0,0);                        /* C_PORT_RESET */
     if(!(status&1u) || !(status&2u)) return;
-    speed=(status&0x200u)?2u:(status&0x400u)?3u:1u;
+    speed=super?4u:(status&0x200u)?2u:(status&0x400u)?3u:1u;
     delay(h,20000u);
     r=enumerate(h,d->root_port,index+1u,port,speed,&stage);
     if(r) failed(h,d->root_port,r,stage);
