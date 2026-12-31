@@ -220,23 +220,43 @@ static const COLORREF flat_colors[31] = {
     RGB(236, 236, 236), RGB(246, 246, 246), RGB(0, 100, 210), RGB(246, 246, 247)
 };
 
+
+/* The selection and link colours follow the theme's accent once the shell has set a theme. */
+static COLORREF sys_color(int index)
+{
+    if (index == COLOR_HIGHLIGHT || index == COLOR_HOTLIGHT || index == COLOR_MENUHILIGHT) {
+        shz_theme_t t;
+        if (u32_theme(&t)) {
+            const uint32_t c = t.light.accent;
+            return RGB(c >> 16 & 255, c >> 8 & 255, c & 255);
+        }
+    }
+    return flat_colors[index];
+}
+
 COLORREF u32_syscolor(int index)
 {
-    return index >= 0 && index < 31 ? flat_colors[index] : 0;
+    return index >= 0 && index < 31 ? sys_color(index) : 0;
 }
 
 static HBRUSH g_sysbrush[31];
+static COLORREF g_sysbrush_rgb[31];
 HBRUSH u32_sysbrush(int index)
 {
+    COLORREF rgb;
     if (index < 0 || index >= 31) return 0;
-    if (!g_sysbrush[index]) g_sysbrush[index] = ShzGdiCreateStockSolidBrush(flat_colors[index]);
+    rgb = sys_color(index);
+    if (!g_sysbrush[index] || g_sysbrush_rgb[index] != rgb) {   /* an old accent brush is left to live: callers hold it */
+        g_sysbrush[index] = ShzGdiCreateStockSolidBrush(rgb);
+        g_sysbrush_rgb[index] = rgb;
+    }
     return g_sysbrush[index];
 }
 
 DLLAPI DWORD WINAPI GetSysColor(int index)
 {
     if (index < 0 || index >= 31) return 0;
-    return flat_colors[index];
+    return sys_color(index);
 }
 
 DLLAPI HBRUSH WINAPI GetSysColorBrush(int index) { return u32_sysbrush(index); }

@@ -203,7 +203,13 @@ static inline void rc_union(shz_rect_t *a, const shz_rect_t *b)
 
 /* gfx_wm.c */
 extern kmutex_t gfx_lock;                           /* protects every structure in this file set; never held across a sleep */
+/* The lock screen (lockscreen.c): while g_lock_on, only the windows of process g_lock_pid are shown or get input. */
+extern int g_lock_on;
+extern uint32_t g_lock_pid;
+void wm_lockscreen(int on, uint32_t pid);           /* takes gfx_lock */
+static inline int gfx_lock_hides(uint32_t pid) { return g_lock_on && pid != g_lock_pid; }
 void gin_note_input(void);                          /* gfx_lock held: counts as user input */
+void gin_lockscreen_changed(void);                  /* gfx_lock held: drop captures and key state */
 /* The big tables live in graphics-arena pages allocated when the window manager starts (gfx_tables_init), not in .bss:
  * the kernel image must stay small, and a machine without a display never pays for them. */
 extern gwin_t *g_win;                               /* [GFX_MAX_WINDOWS], slot 0 is the desktop */
@@ -250,6 +256,7 @@ void gin_draw_pointer(const shz_rect_t *clip);      /* compositor: the pointer s
 /* lock held: row holds screen pixels [left, right) of line y; puts back what the pointer covers */
 void gin_pointer_erase(uint32_t *row, int y, int left, int right);
 void gin_windows_changed(void);                     /* lock held: the window under the pointer may have changed */
+void gin_theme_pointer(uint32_t style, uint32_t size, uint32_t accent);   /* lock held: the built-in arrow */
 void gin_tick(void);                                /* gfxd, lock held: mouse-hover tracking */
 int32_t gfx_syscall_input(process_t *cur, uint64_t arg);
 void gin_queue_gone(gqueue_t *q);                   /* lock held: the queue's thread is gone (hot keys) */

@@ -68,6 +68,35 @@ int main(void) {
     assert(!shz_account_elevate(&db,"admin","correct horse",13,40000,&guest));
     assert(guest.integrity==0x3000&&guest.roles==SHZ_ROLE_ADMIN);
     assert(shz_account_elevate(&db,"bob","bobby pass",10,40000,&guest)==SHZ_AUTH_DENIED);
+    /* Lock screen check and password change: same lockout, no session, the old password stops working. */
+    {
+        const uint32_t sessions=db.next_session;
+        assert(!shz_account_check(&db,user.uid,"alice pass",10,50000));
+        assert(shz_account_check(&db,user.uid,"bobby pass",10,50001)==SHZ_AUTH_DENIED);
+        assert(shz_account_check(&db,9999,"alice pass",10,50002)==SHZ_AUTH_DENIED);
+        assert(shz_account_set_password(&db,user.uid,"wrong wrong",11,"new secret",10,50003)==SHZ_AUTH_DENIED);
+        assert(shz_account_set_password(&db,user.uid,"alice pass",10,"short",5,50004)==SHZ_AUTH_INVALID);
+        assert(!shz_account_set_password(&db,user.uid,"alice pass",10,"new secret",10,50005));
+        assert(db.next_session==sessions);
+        assert(shz_account_login(&db,"alice","alice pass",10,50006,&guest)==SHZ_AUTH_DENIED);
+        assert(!shz_account_login(&db,"alice","new secret",10,50007,&guest));
+        for(unsigned i=0;i<5;i++) assert(shz_account_check(&db,user.uid,"wrong wrong",11,60000+i)==SHZ_AUTH_DENIED);
+        assert(shz_account_check(&db,user.uid,"new secret",10,60005)==SHZ_AUTH_LOCKED);
+        assert(!shz_account_check(&db,user.uid,"new secret",10,90005));
+    }
+    {   /* removal keeps the first account, and uids never come back below the newest or the floor */
+        const unsigned n=db.count;const uint32_t first=db.accounts[0].uid,last=db.accounts[n-1].uid;
+        assert(shz_account_remove(&db,first)==SHZ_AUTH_DENIED&&db.count==n);
+        assert(shz_account_remove(&db,9999)==SHZ_AUTH_DENIED);
+        assert(!shz_account_remove(&db,user.uid)&&db.count==n-1);
+        assert(shz_account_login(&db,"alice","new secret",10,100000,&guest)==SHZ_AUTH_DENIED);
+        db.uid_floor=last+5;
+        assert(!shz_account_register(&db,&admin,0,"carol","carol pass",10,0));
+        assert(db.accounts[db.count-1].uid==last+5);
+        db.uid_floor=0;
+        assert(!shz_account_register(&db,&admin,0,"dave","dave pass!",10,0));
+        assert(db.accounts[db.count-1].uid==last+6);
+    }
     shz_accounts_init(&db,bad_entropy,0);
     assert(shz_account_register(&db,&guest,1,"admin","correct horse",13,SHZ_ROLE_ADMIN)==SHZ_AUTH_ENTROPY);
     assert(!db.count);

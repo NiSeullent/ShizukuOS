@@ -512,6 +512,49 @@ int u32_icon_argb32(HICON h, uint32_t *out, int *w, int *hh, int *hx, int *hy)
     return 1;
 }
 
+/* The pixels to show for h, at most SHZ_CURSOR_PIXELS a side. The system cursors take the theme's style and size; a
+ * program's own cursors are shown as it drew them. `out` holds SHZ_CURSOR_PIXELS^2 pixels. */
+int u32_cursor_image(HCURSOR h, uint32_t *out, int *w, int *hh, int *hx, int *hy)
+{
+    uint32_t base[IC * IC], white, black;
+    shz_theme_t t;
+    uicon_t *ic;
+    uintptr_t id = 0;
+    int x, y, ow, oh, bars;
+    if (!u32_icon_argb32((HICON)h, base, w, hh, hx, hy)) return 0;
+    icon_lock();
+    ic = icon_of(h);
+    if (ic && ic->shared && ic->is_cursor) id = ic->sys_id;
+    icon_unlock();
+    ow = *w;
+    oh = *hh;
+    if (!id || !u32_theme(&t)) {
+        memcpy(out, base, (size_t)ow * (size_t)oh * 4);
+        return 1;
+    }
+    /* The arrow and hand families are white with a black edge; the I-beam, cross and resize bars the other way round. */
+    bars = !(id == 32512 || id == 32649 || id == 32650 || id == 32651);
+    white = WHITE;
+    black = BLACK;
+    if (t.cursor_style == SHZ_CURSOR_DARK && !bars) { white = BLACK; black = WHITE; }
+    else if (t.cursor_style == SHZ_CURSOR_ACCENT) {
+        const uint32_t accent = 0xff000000u | t.light.accent;
+        white = bars ? WHITE : accent;
+        black = bars ? accent : WHITE;
+    }
+    for (x = 0; x < ow * oh; ++x) base[x] = base[x] == WHITE ? white : base[x] == BLACK ? black : base[x];
+    *w = ow * (int)t.cursor_size / 100;
+    *hh = oh * (int)t.cursor_size / 100;
+    if (*w > SHZ_CURSOR_PIXELS) *w = SHZ_CURSOR_PIXELS;
+    if (*hh > SHZ_CURSOR_PIXELS) *hh = SHZ_CURSOR_PIXELS;
+    for (y = 0; y < *hh; ++y)
+        for (x = 0; x < *w; ++x)
+            out[y * *w + x] = base[(y * oh / *hh) * ow + x * ow / *w];
+    *hx = *hx * *w / ow;
+    *hy = *hy * *hh / oh;
+    return 1;
+}
+
 DLLAPI HCURSOR WINAPI SetCursor(HCURSOR h)
 {
     u32_thread_t *t = u32_ts();

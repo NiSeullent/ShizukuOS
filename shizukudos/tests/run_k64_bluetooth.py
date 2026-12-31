@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Bluetooth in the standalone Kernel64 under QEMU: an emulated USB adapter (usb-redir) whose controller and remote
+device are the simulator of tests/bt. Two boots:
+
+  keyboard    btctl pairs it and waits for a key from it: xHCI class driver, syscall, shzlaunchd, BTHSVC,
+              bluetoothapis, HID input.
+  headphones  btctl pairs them and plays a tone with waveOut: the audio mixer, BTHSVC's SBC encoder and AVDTP. What
+              the headphones received is decoded with the host's ffmpeg (if there is one) and must be that tone.
+
+The controller and the devices are a model written from the specifications. No radio and no real adapter is used.
+
+Needs a built kernel and build/shizukudos/win64/WIN64.IMG.
+"""
+import argparse
+import array
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / 'tools'))
+import qemu                    # noqa: E402
+import shzlib                  # noqa: E402
+import run_k64_gamepad as redir  # noqa: E402  (the usb-redir device side)
+
+BULK_STATUS_CANCELLED = 1
+CANCEL = 21
+EVENT_MPS, BULK_MPS = 16, 64
+KEYBOARD = '66:55:44:33:22:11'     # SIM_KB of tests/bt/sim.c
+HEADPHONES = '76:65:54:43:32:21'   # SIM_HEADSET
+
+
+class Dongle(redir.Pad):
+    def __init__(self, sim):
+        super().__init__('bt', 0x0a12, 0x0001, (0xe0, 0x01, 0x01), [], device_class=0xe0)
+        self.endpoints = [(0x81, EVENT_MPS, 1), (0x82, BULK_MPS, 0), (0x02, BULK_MPS, 0)]
+        self.sim = sim
+        self.sim_lock = threading.Lock()
+        self.flow = threading.Lock()
+        self.bulk_wanted, self.bulk_ready = deque(), deque()
+        self.events_early = deque()
+        self.commands = self.acl_out = 0
+        threading.Thread(target=self.from_sim, daemon=True).start()
+
+    def device_descriptor(self):
+        return struct.pack('<BBHBBBBHHHBBBB', 18, 1, 0x200, 0xe0, 0x01, 0x01, 64, self.vendor, self.product, 0x100,
+                           0, 0, 0, 1)
+
+    def configuration(self):
+        body = struct.pack('<BBBBBBBBB', 9, 4, 0, 0, 3, 0xe0, 0x01, 0x01, 0)
+        for address, size, interval in self.endpoints:
+            body += struct.pack('<BBBBHB', 7, 5, address, 3 if interval else 2, size, interval)
+        return struct.pack('<BBHBBBBB', 9, 2, 9 + len(body), 1, 1, 0, 0x80, 50) + body
+
+    def announce(self):
+        types, intervals, interfaces, sizes = [255] * 32, [0] * 32, [0] * 32, [0] * 32
+        types[0] = types[16] = 0
+        sizes[0] = sizes[16] = 64
+        for address, size, interval in self.endpoints:
+            i = (address & 15) | (16 if address & 0x80 else 0)
+            types[i], intervals[i], sizes[i] = 3 if interval else 2, interval, size
+        self.send(redir.EP_INFO, bytes(types) + bytes(intervals) + bytes(interfaces) + struct.pack('<32H', *sizes))
+        self.send(redir.IFACE_INFO, struct.pack('<I', 1) + bytes(32) + bytes([0xe0]).ljust(32, b'\0') +
+                  bytes([0x01]).ljust(32, b'\0') + bytes([0x01]).ljust(32, b'\0'))
+        self.send(redir.CONNECT, struct.pack('<BBBBHHH', 1, 0xe0, 0x01, 0x01, self.vendor, self.product, 0x100))
+
+    def to_sim(self, kind, data):
+        with self.sim_lock:
+            self.sim.stdin.write(struct.pack('<BH', kind, len(data)) + data)
+            self.sim.stdin.flush()
+
+    def event(self, data):
+        for at in range(0, len(data), EVENT_MPS):          # one interrupt transfer per USB packet
+            chunk = data[at:at + EVENT_MPS]
+            self.ids += 1
+            self.send(redir.INTERRUPT, struct.pack('<BBH', 0x81, redir.OK, len(chunk)) + chunk, self.ids)
+
+    def bulk_reply(self, ident, endpoint, status, data, length=None):
+        length = len(data) if length is None else length   # an OUT reply reports the length and carries no bytes
+        self.send(redir.BULK, struct.pack('<BBHIH', endpoint, status, length, 0, 0) + data, ident)
+
+    def pump_bulk(self):
+        with self.flow:
+            while self.bulk_wanted and self.bulk_ready:
+                self.bulk_reply(self.bulk_wanted.popleft(), 0x82, redir.OK, self.bulk_ready.popleft())
+
+    def from_sim(self):
+        out = self.sim.stdout
+        while True:
+            head = out.read(3)
+            if len(head) < 3:
+                return
+            kind, length = struct.unpack('<BH', head)
+            data = out.read(length)
+            if kind == 4:
+                if self.listening.is_set():
+                    self.event(data)
+                else:
+                    self.events_early.append(data)
+            else:
+                with self.flow:
+                    self.bulk_ready.extend(data[at:at + BULK_MPS] for at in range(0, len(data), BULK_MPS))
+                self.pump_bulk()
+
+    def handle(self, kind, payload, ident):
+        if kind == redir.BULK:
+            endpoint, _, length = struct.unpack_from('<BBH', payload)
+            if endpoint & 0x80:
+                with self.flow:
+                    self.bulk_wanted.append(ident)
+                self.pump_bulk()
+            else:
+                data = payload[10:]
+                self.acl_out += 1
+                self.bulk_reply(ident, endpoint, redir.OK, b'', len(data))
+                self.to_sim(2, data)
+        elif kind == CANCEL:
+            with self.flow:
+                if ident in self.bulk_wanted:
+                    self.bulk_wanted.remove(ident)
+                    self.bulk_reply(ident, 0x82, BULK_STATUS_CANCELLED, b'')
+        else:
+            super().handle(kind, payload, ident)
+            if kind == redir.START_INT:
+                while self.events_early:
+                    self.event(self.events_early.popleft())
+
+    def control(self, payload, ident):
+        endpoint, request, kind, _, value, index, length = struct.unpack_from('<BBBBHHH', payload)
+        if kind == 0x20 and request == 0:                  # an HCI command
+            self.commands += 1
+            self.send(redir.CONTROL, struct.pack('<BBBBHHH', endpoint, request, kind, redir.OK, value, index,
+                                                 len(payload) - 10), ident)
+            self.to_sim(1, payload[10:])
+        else:
+            super().control(payload, ident)
+
+
+def build_sim(out):
+    exe = out / 'simd'
+    bt = HERE / 'bt'
+    stack = sorted((HERE.parent / 'win64/apps/bthsvc').glob('bt_*.c'))
+    subprocess.run(['gcc', '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', bt / 'simd.c', bt / 'sim.c', *stack,
+                    '-o', exe], check=True)
+    return exe
+
+
+def archive(out, address, what):
+    raw = (shzlib.BUILD / 'win64/WIN64.IMG').read_bytes()
+    entries = {}
+    for i in range(struct.unpack_from('<I', raw, 8)[0]):
+        name, off, size = struct.unpack_from('<120sQQ', raw, 16 + i * 136)
+        entries[name.split(b'\0', 1)[0].decode('ascii')] = raw[off:off + size]
+    entries['\\SHZ\\BT.TXT'] = (f'image=C:\\SHZ\\SYS64\\BTCTL.EXE\r\ncmdline=btctl pair {address} {what}\r\n'
+                                f'cwd=C:\\SHZ\r\ntimeout=150\r\n').encode('ascii')
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('builder', HERE.parent / 'win64/build.py')
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    path = out / 'BT.IMG'
+    path.write_bytes(builder.pack_archive(sorted(entries.items())))
+    return path
+
+
+def tone_in(sbc):
+    """Seconds of the loud part of the received stream and its frequency, or None without an ffmpeg to decode it."""
+    ffmpeg = shutil.which('ffmpeg', path='/usr/bin')
+    if not ffmpeg or not sbc.exists():
+        return None
+    pcm = subprocess.run([ffmpeg, '-v', 'error', '-f', 'sbc', '-i', sbc, '-f', 's16le', '-'], capture_output=True)
+    left = array.array('h', pcm.stdout[:len(pcm.stdout) // 4 * 4])[0::2]
+    seconds = crossings = 0
+    for at in range(0, len(left) - 4800, 4800):              # tenths of a second that are loud throughout
+        block = left[at:at + 4800]
+        if all(max(block[i:i + 480]) > 5000 for i in range(0, 4800, 480)):
+            seconds += 0.1
+            crossings += sum((a < 0) != (b < 0) for a, b in zip(block, block[1:]))
+    return seconds, crossings / 2 / seconds if seconds else 0.0
+
+
+def boot(args, simulator, what):
+    out = args.out / what
+    out.mkdir(parents=True, exist_ok=True)
+    media = out / 'received.sbc'
+    media.unlink(missing_ok=True)
+    keyboard = what == 'keys'
+    sim = subprocess.Popen([simulator] if keyboard else [simulator, media], stdin=subprocess.PIPE,
+                           stdout=subprocess.PIPE, bufsize=0)
+    image = archive(out, KEYBOARD if keyboard else HEADPHONES, what)
+    serial = out / 'serial.log'
+    serial.unlink(missing_ok=True)
+    sockets = Path(tempfile.mkdtemp(prefix='shzbt-'))
+    dongle = Dongle(sim)
+    dongle.serve(sockets / 'bt.sock')
+    kernel = shzlib.BUILD / 'kernel64s'
+    cmd = [args.qemu, '-machine', 'pc', '-accel', args.accel, '-cpu', 'max', '-m', '512', '-nodefaults',
+           '-display', 'none', '-vga', 'std', '-device', 'qemu-xhci,id=xhci',
+           '-chardev', f'socket,id=bt,path={sockets}/bt.sock', '-device', 'usb-redir,chardev=bt,bus=xhci.0',
+           '-kernel', str(kernel / 'boot.elf'), '-initrd', f"{kernel / 'KERNEL64S.BIN'},{image}",
+           '-append', 'shz.noapps shz.autorun=C:\\SHZ\\BT.TXT', '-serial', f'file:{serial}',
+           '-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04', '-no-reboot']
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def text():
+        return serial.read_text(errors='replace') if serial.exists() else ''
+
+    try:
+        end = time.monotonic() + args.timeout
+        while time.monotonic() < end and proc.poll() is None:
+            log = text()
+            if re.search(r'K64 autorun: result \S+ exit=', log):
+                break
+            if keyboard and 'Press A on the keyboard.' in log:
+                dongle.to_sim(0xf0, b'\x04')             # press A ...
+                time.sleep(0.2)
+                dongle.to_sim(0xf0, b'\x00')             # ... and release it
+            time.sleep(0.3)
+        time.sleep(1.0)
+    finally:
+        proc.kill()
+        output = proc.communicate()[0]
+        sim.kill()
+        sim.wait()
+        for f in sockets.iterdir():
+            f.unlink()
+        sockets.rmdir()
+
+    log = text()
+    checks = [
+        ('the adapter was recognised', 'K64 bluetooth: adapter 0a12:0001' in log),
+        ('shzlaunchd started the service', re.search(r'shzlaunchd: started shz\.bluetooth', log) is not None),
+        ('HCI commands reached the adapter', dongle.commands > 5),
+        ('ACL data went out over the bulk pipe', dongle.acl_out > 3),
+        ('the device was paired', 'Paired.' in log),
+    ]
+    if keyboard:
+        checks.append(('a key from the Bluetooth keyboard arrived', 'Key A seen.' in log))
+    else:
+        checks.append(('the tone played to its end', 'Tone played.' in log))
+        tone = tone_in(media)
+        if tone is None:
+            print('SKIP: no host ffmpeg to decode what the headphones received')
+        else:
+            seconds, hertz = tone
+            print(f'received {media.stat().st_size} bytes of SBC: {seconds:.1f} s of tone at {hertz:.0f} Hz')
+            checks.append(('the headphones received the 440 Hz tone', 1.5 <= seconds <= 2.2 and 430 <= hertz <= 450))
+    checks += [
+        ('btctl exited cleanly', re.search(r'K64 autorun: result \S+ exit=0+ faulted=0', log) is not None),
+        ('no kernel panic or exception', not re.search(r'PANIC|K64 EXCEPTION', log)),
+    ]
+    failed = 0
+    for name, good in checks:
+        failed += not good
+        print(f"{'PASS' if good else 'FAIL'}: {name}")
+    if failed and output:
+        print(output.decode(errors='replace')[-600:])
+    print(f'bluetooth {what}: {len(checks) - failed}/{len(checks)} checks, {dongle.commands} commands, '
+          f'{dongle.acl_out} ACL packets out, serial log {serial}')
+    return failed
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--qemu', default=qemu.DEFAULT_QEMU)
+    ap.add_argument('--accel', choices=('kvm', 'tcg'), default='tcg')
+    ap.add_argument('--timeout', type=int, default=240)
+    ap.add_argument('--device', choices=('keyboard', 'headphones', 'both'), default='both')
+    ap.add_argument('--out', type=Path, default=shzlib.BUILD / 'kernel64s' / 'bluetooth')
+    args = ap.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    simulator = build_sim(args.out)
+    failed = 0
+    if args.device != 'headphones':
+        failed += boot(args, simulator, 'keys')
+    if args.device != 'keyboard':
+        failed += boot(args, simulator, 'tone')
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

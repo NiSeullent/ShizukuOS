@@ -2,8 +2,8 @@
  * Kernel64 memory management.
  *
  * Address space (kernel half is shared by every process):
- *   0xFFFFFFFF80000000  kernel image alias (physical 0 .. 4 MiB, 4 KiB pages, W^X)
- *   0xFFFF800000000000  direct map of all guest-physical memory this kernel owns or may touch
+ *   k64_image_base      kernel image alias (physical 0 .. 4 MiB, 4 KiB pages, W^X), random in the top 1 GiB (kaslr.c)
+ *   DIRECT_MAP          direct map, a random PML4 slot from 0xFFFF800000000000 up, of of all guest-physical memory this kernel owns or may touch
  *   0x0000000000010000..0x00007FFFFFFEEFFF  user space (per process)
  * Guest-physical layout (standalone/memholes.h SHZ_K64_*, the one contract every loader checks): 0..1 MiB boot
  * structures, 1..4 MiB kernel image + bss (every loader zeroes exactly this window; link.ld refuses an image that
@@ -30,10 +30,20 @@ static uint64_t hole_gpa[SHZ_MEMHOLES_MAX], hole_end[SHZ_MEMHOLES_MAX];
 static unsigned hole_count;
 #endif
 
-static uint8_t page_map[MAX_PAGES / 8];
-/* Unavailable bits include firmware/initrd reservations. Only allocation APIs
- * set these live provenance bits; a reserved frame can never be freed. */
-static uint8_t page_allocated[MAX_PAGES / 8];
+/* One bit per allocatable frame. The two maps live in reserved frames of the page allocator's own range, sized for the RAM
+ * that is there: as static arrays for 4 GiB they took 256 KiB of the 4 MiB the image and its bss must fit in (link.ld).
+ * page_map: unavailable, which includes firmware/initrd reservations and the maps themselves. page_allocated: set only by
+ * the allocation APIs, so a reserved frame can never be freed. */
+static uint8_t *page_map, *page_allocated;
+static uint64_t map_bytes;                      /* of each map, a whole number of pages */
+/* Identical frames mapped by several processes (copy-on-write image pages). An indexed frame is only ever mapped read-only
+ * into user space: whoever wants to write it takes a private copy, or claims it when it is the last mapping.
+ * frames == 0 (table not allocated) switches sharing off. */
+struct share_frame { uint32_t next, hash; uint16_t extra; uint8_t indexed, unused; };   /* next: frame index + 1 */
+#define SHARE_BUCKETS 16384u
+static struct share_frame *frames;
+static uint32_t *share_bucket;
+static uint64_t shared_extra;                   /* mappings that would each have needed a frame of their own */
 static shz_mem_lock_t pmm_lock,heap_lock;
 static uint64_t pmm_pages, pmm_free_pages, pmm_hint;
 static uint64_t kpml4;
@@ -70,6 +80,17 @@ done:
     shz_mem_lock_leave(&pmm_lock,guard);return owned;
 }
 
+/* pmm_lock held. */
+static void share_unindex(uint64_t i)
+{
+    uint32_t *link = &share_bucket[frames[i].hash % SHARE_BUCKETS];
+    while (*link && *link != (uint32_t)i + 1)
+        link = &frames[*link - 1].next;
+    KASSERT(*link);
+    *link = frames[i].next;
+    __atomic_store_n(&frames[i].indexed, 0, __ATOMIC_RELEASE);
+}
+
 uint64_t pmm_alloc(void)
 {
     uint64_t n, i;const shz_mem_guard_t guard=shz_mem_lock_enter(&pmm_lock);
@@ -97,10 +118,96 @@ void pmm_free(uint64_t pa)
     KASSERT(pa >= PMM_BASE && !(pa & 0xfff));
     i = (pa - PMM_BASE) / PAGE_SIZE;
     KASSERT(i < pmm_pages && bit_get(i) && allocation_get(i)); /* live allocation only */
+    if (frames && frames[i].extra) {                           /* other mappings remain */
+        --frames[i].extra;
+        --shared_extra;
+        shz_mem_lock_leave(&pmm_lock,guard);
+        return;
+    }
+    if (frames && frames[i].indexed)
+        share_unindex(i);
     bit_clr(i);
     allocation_clear(i);
     ++pmm_free_pages;
     shz_mem_lock_leave(&pmm_lock,guard);
+}
+
+/* ---------------------------------------------------------------- shared frames */
+static int share_index_of(uint64_t pa, uint64_t *i)
+{
+    if (!frames || pa < PMM_BASE || (pa & 0xfff) || (pa - PMM_BASE) / PAGE_SIZE >= pmm_pages)
+        return 0;
+    *i = (pa - PMM_BASE) / PAGE_SIZE;
+    return 1;
+}
+
+int pmm_frame_cow(uint64_t pa)
+{
+    uint64_t i;
+    return share_index_of(pa, &i) && __atomic_load_n(&frames[i].indexed, __ATOMIC_ACQUIRE);
+}
+
+unsigned pmm_frame_sharers(uint64_t pa)
+{
+    uint64_t i;
+    return share_index_of(pa, &i) ? 1u + __atomic_load_n(&frames[i].extra, __ATOMIC_RELAXED) : 1u;
+}
+
+uint64_t pmm_shared_saved(void) { return __atomic_load_n(&shared_extra, __ATOMIC_RELAXED); }
+
+/* `pa` holds content its one mapping no longer writes. Returns an indexed frame with the same bytes, with one more mapping
+ * counted (the caller maps it instead and frees `pa`), or `pa` itself, now indexed. */
+uint64_t pmm_share_frame(uint64_t pa)
+{
+    uint64_t i, k, h = 0xcbf29ce484222325ull;
+    const uint64_t *w;
+    uint32_t j, hash, b;
+    if (!share_index_of(pa, &i))
+        return pa;
+    w = (const uint64_t *)p2v(pa);
+    for (j = 0; j < PAGE_SIZE / 8; ++j)
+        h = (h ^ w[j]) * 0x100000001b3ull;
+    hash = (uint32_t)(h ^ (h >> 32));
+    b = hash % SHARE_BUCKETS;
+    const shz_mem_guard_t guard = shz_mem_lock_enter(&pmm_lock);
+    KASSERT(guard.valid);
+    KASSERT(bit_get(i) && allocation_get(i));
+    if (!frames[i].indexed) {
+        for (j = share_bucket[b]; j; j = frames[j - 1].next) {
+            k = j - 1;
+            if (frames[k].hash == hash && frames[k].extra < 0xffff &&
+                !memcmp((const void *)p2v(PMM_BASE + k * PAGE_SIZE), w, PAGE_SIZE)) {
+                ++frames[k].extra;
+                ++shared_extra;
+                shz_mem_lock_leave(&pmm_lock, guard);
+                return PMM_BASE + k * PAGE_SIZE;
+            }
+        }
+        frames[i].hash = hash;
+        frames[i].next = share_bucket[b];
+        share_bucket[b] = (uint32_t)i + 1;
+        __atomic_store_n(&frames[i].indexed, 1, __ATOMIC_RELEASE);
+    }
+    shz_mem_lock_leave(&pmm_lock, guard);
+    return pa;
+}
+
+/* The caller, holding a mapping of `pa`, wants to write. 1: the frame is (now) its own, map it writable. 0: others map it
+ * too; copy it and pmm_free() this mapping's reference. */
+int pmm_claim_frame(uint64_t pa)
+{
+    uint64_t i;
+    int mine = 1;
+    if (!share_index_of(pa, &i))
+        return 1;
+    const shz_mem_guard_t guard = shz_mem_lock_enter(&pmm_lock);
+    KASSERT(guard.valid);
+    if (frames[i].extra)
+        mine = 0;
+    else if (frames[i].indexed)
+        share_unindex(i);
+    shz_mem_lock_leave(&pmm_lock, guard);
+    return mine;
 }
 
 /* A run of n physically contiguous zeroed pages (kernel stacks, the scheduler's thread table), searched top-down so the runs stay
@@ -194,6 +301,8 @@ int vm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
     uint64_t *pte = walk(pml4, va, 1, flags & PT_U);
     if (!pte)
         return -1;
+    if ((flags & PT_U) && pmm_frame_cow(pa & 0x000ffffffffff000ull))
+        flags &= ~PT_W;                         /* a shared frame is written only after it has been copied or claimed */
     *pte = (pa & 0x000ffffffffff000ull) | (flags & (PT_W | PT_U | PT_NX | PT_PWT | PT_PCD)) | PT_P;
     invlpg(va);
     return 0;
@@ -216,6 +325,8 @@ int vm_protect(uint64_t pml4, uint64_t va, uint64_t flags)
     uint64_t *pte = walk(pml4, va, 0, 0);
     if (!pte || !(*pte & PT_P))
         return -1;
+    if ((flags & PT_U) && pmm_frame_cow(*pte & 0x000ffffffffff000ull))
+        flags &= ~PT_W;
     *pte = (*pte & 0x000ffffffffff000ull) | (flags & (PT_W | PT_U | PT_NX)) | PT_P;
     invlpg(va);
     return 0;
@@ -460,9 +571,27 @@ static void map_kernel_image(uint64_t pml4)
         const int code = pa >= text && pa < text_end, constant = pa >= text_end && pa < ro_end;
         const uint64_t alias = code ? 0 : constant ? PT_NX : PT_W | PT_NX;
         const uint64_t direct = code || constant ? PT_NX : PT_W | PT_NX;
-        KASSERT(vm_map(pml4, K64_VIRT_BASE + pa, pa, alias) == 0);
+        KASSERT(vm_map(pml4, k64_image_base + pa, pa, alias) == 0);
         KASSERT(vm_map(pml4, DIRECT_MAP + pa, pa, direct) == 0);
     }
+}
+
+/* The first run of `n` frames of the allocator's range, from its bottom, that the boot mapping reaches and that holds
+ * neither the initial RAM image nor a firmware hole. */
+static uint64_t map_place(const shz_bootinfo_t *bi, uint64_t n)
+{
+    uint64_t first = 0, i;
+    for (i = 0; i < pmm_pages && PMM_BASE + (i + 1) * PAGE_SIZE <= (1ull << 30); ++i) {
+        const uint64_t pa = PMM_BASE + i * PAGE_SIZE;
+        int taken = bi->initrd_size && pa < bi->initrd_gpa + bi->initrd_size && bi->initrd_gpa < pa + PAGE_SIZE;
+#ifdef SHZ_STANDALONE
+        for (unsigned h = 0; h < hole_count; ++h)
+            taken |= pa < hole_end[h] && hole_gpa[h] < pa + PAGE_SIZE;
+#endif
+        if (taken) first = i + 1;
+        else if (i + 1 - first == n) return first;
+    }
+    kpanic("no room for the page allocator's maps");
 }
 
 void mem_init(const shz_bootinfo_t *bi)
@@ -474,8 +603,37 @@ void mem_init(const shz_bootinfo_t *bi)
     KASSERT(ram_top > (16ull << 20) && ram_top <= MAX_PAGES * PAGE_SIZE && !(ram_top & 0x1fffff));
     pmm_pages = (ram_top - PMM_BASE) / PAGE_SIZE;
     pmm_free_pages = pmm_pages;
-    memset(page_map, 0, sizeof page_map);
-    memset(page_allocated,0,sizeof page_allocated);
+#ifdef SHZ_STANDALONE
+    {   /* Firmware ranges that are not RAM (standalone/memholes.h: e.g. OVMF's S3 ACPI NVS at 8 MiB), written by the
+         * Multiboot stub or by the UEFI boot manager's direct boot; both refuse holes below the heap window or over
+         * the initrd. Read through the boot mapping (physical memory below 1 GiB at K64_VIRT_BASE). */
+        const shz_memholes_t *h = (const shz_memholes_t *)(K64_VIRT_BASE + SHZ_MEMHOLES_GPA);
+        if (h->magic == SHZ_MEMHOLES_MAGIC && h->count <= SHZ_MEMHOLES_MAX && h->check == shz_memholes_sum(h)) {
+            uint64_t heap_fenced = 0;
+            for (c = 0; c < h->count; ++c) {
+                const uint64_t a = h->hole[c].gpa, z = h->hole[c].gpa + h->hole[c].size;
+                KASSERT(a >= HEAP_PA && z > a && !(a & 0xfff) && !(z & 0xfff));
+                hole_gpa[hole_count] = a;
+                hole_end[hole_count++] = z;
+                if (a < PMM_BASE)
+                    heap_fenced += (z < PMM_BASE ? z : PMM_BASE) - a;
+            }
+            if (h->count)
+                kprintf("K64: %u firmware memory hole(s), kept out of the page allocator; %u KiB of the heap fenced off\n",
+                        h->count, (uint32_t)(heap_fenced >> 10));
+        }
+    }
+#endif
+    map_bytes = ((pmm_pages + 7) / 8 + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+    const uint64_t map_pages = 2 * map_bytes / PAGE_SIZE;
+    const uint64_t map_first = map_place(bi, map_pages), map_pa = PMM_BASE + map_first * PAGE_SIZE;
+    page_map = (uint8_t *)p2v(map_pa);                              /* through the boot mapping, for now */
+    page_allocated = page_map + map_bytes;
+    memset(page_map, 0, 2 * map_bytes);
+    for (i = map_first; i < map_first + map_pages; ++i) {
+        bit_set(i);
+        --pmm_free_pages;
+    }
     if (bi->initrd_size) {                      /* keep the initial RAM image out of the allocator */
         first_initrd_page = (bi->initrd_gpa - PMM_BASE) / PAGE_SIZE;
         last_initrd_page = (bi->initrd_gpa + bi->initrd_size - 1 - PMM_BASE) / PAGE_SIZE;
@@ -485,34 +643,14 @@ void mem_init(const shz_bootinfo_t *bi)
         }
     }
 #ifdef SHZ_STANDALONE
-    {   /* Firmware ranges that are not RAM (standalone/memholes.h: e.g. OVMF's S3 ACPI NVS at 8 MiB), written by the
-         * Multiboot stub or by the UEFI boot manager's direct boot; both refuse holes below the heap window or over
-         * the initrd. Read through the boot mapping (physical memory below 1 GiB at K64_VIRT_BASE). */
-        const shz_memholes_t *h = (const shz_memholes_t *)(K64_VIRT_BASE + SHZ_MEMHOLES_GPA);
-        if (h->magic == SHZ_MEMHOLES_MAGIC && h->count <= SHZ_MEMHOLES_MAX && h->check == shz_memholes_sum(h)) {
-            const uint64_t before = pmm_free_pages;
-            uint64_t heap_fenced = 0;
-            for (c = 0; c < h->count; ++c) {
-                const uint64_t a = h->hole[c].gpa, z = h->hole[c].gpa + h->hole[c].size;
-                KASSERT(a >= HEAP_PA && z > a && !(a & 0xfff) && !(z & 0xfff));
-                hole_gpa[hole_count] = a;
-                hole_end[hole_count++] = z;
-                if (a < PMM_BASE)
-                    heap_fenced += (z < PMM_BASE ? z : PMM_BASE) - a;
-                for (off = a > PMM_BASE ? a : PMM_BASE; off < z && off < ram_top; off += PAGE_SIZE) {
-                    i = (off - PMM_BASE) / PAGE_SIZE;
-                    if (!bit_get(i)) {
-                        bit_set(i);
-                        --pmm_free_pages;
-                    }
-                }
+    for (c = 0; c < hole_count; ++c)
+        for (off = hole_gpa[c] > PMM_BASE ? hole_gpa[c] : PMM_BASE; off < hole_end[c] && off < ram_top; off += PAGE_SIZE) {
+            i = (off - PMM_BASE) / PAGE_SIZE;
+            if (!bit_get(i)) {
+                bit_set(i);
+                --pmm_free_pages;
             }
-            if (h->count)
-                kprintf("K64: %u firmware memory hole(s): %u page(s) kept out of the page allocator, "
-                        "%u KiB of the heap fenced off\n", h->count, (uint32_t)(before - pmm_free_pages),
-                        (uint32_t)(heap_fenced >> 10));
         }
-    }
 #endif
     /* Build the final tables while still running on the Supervisor's boot mapping, through
      * which physical memory below 1 GiB is reachable at K64_VIRT_BASE (phys_base_va). */
@@ -533,7 +671,21 @@ void mem_init(const shz_bootinfo_t *bi)
     KASSERT(walk(kpml4, NTDRV_VA_BASE, 1, 0));
     write_cr3(kpml4);
     phys_base_va = DIRECT_MAP;
+    page_map = (uint8_t *)p2v(map_pa);          /* the boot mapping of low memory is gone */
+    page_allocated = page_map + map_bytes;
+    k64_kaslr_retire_loader_alias();
     heap_init();
+    {   /* Sharing bookkeeping, one entry per allocatable frame; without it (tiny machines) nothing is shared. */
+        const unsigned n = (unsigned)((pmm_pages * sizeof *frames + PAGE_SIZE - 1) / PAGE_SIZE);
+        const uint64_t table = pmm_alloc_contig(n), heads = pmm_alloc_contig(SHARE_BUCKETS * 4 / PAGE_SIZE);
+        if (table && heads) {
+            share_bucket = (uint32_t *)p2v(heads);
+            frames = (struct share_frame *)p2v(table);
+        } else {
+            if (table) pmm_free_contig(table, n);
+            if (heads) pmm_free_contig(heads, SHARE_BUCKETS * 4 / PAGE_SIZE);
+        }
+    }
     /* Probe the top of RAM through the direct map (exercises page directories beyond 1 GiB on big guests). */
     {
         volatile uint64_t *top = (volatile uint64_t *)p2v(ram_top - PAGE_SIZE);

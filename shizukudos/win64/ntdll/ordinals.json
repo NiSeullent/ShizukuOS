@@ -526,13 +526,15 @@
     "ZwShzPortReceive": 523,
     "NtShzPortReply": 524,
     "ZwShzPortReply": 525,
-    "RtlInitializeBitMap": 526,
-    "RtlSetBits": 527,
-    "RtlClearBits": 528,
-    "RtlAreBitsSet": 529,
-    "RtlAreBitsClear": 530,
-    "RtlTimeToSecondsSince1970": 531,
-    "RtlSecondsSince1970ToTime": 532,
-    "RtlCreateUnicodeStringFromAsciiz": 533
+    "NtShzBluetooth": 526,
+    "ZwShzBluetooth": 527,
+    "RtlInitializeBitMap": 528,
+    "RtlSetBits": 529,
+    "RtlClearBits": 530,
+    "RtlAreBitsSet": 531,
+    "RtlAreBitsClear": 532,
+    "RtlTimeToSecondsSince1970": 533,
+    "RtlSecondsSince1970ToTime": 534,
+    "RtlCreateUnicodeStringFromAsciiz": 535
   }
 }
