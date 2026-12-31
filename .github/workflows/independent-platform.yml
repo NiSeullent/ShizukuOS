@@ -192,8 +192,8 @@ jobs:
           SUMMARY
 
   vxd-bridge:
-    name: Original Win98 LE VxD bridge (derived-owner profile failing since e521bf5)
-    # Its own job so that this known failure cannot stop the other host checks from running.
+    name: Original Win98 LE VxD bridge
+    # Its own job so that a failure here cannot stop the other host checks from running.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -224,8 +224,8 @@ jobs:
           python3 ntwrapper/vxd/build.py
           python3 ntwrapper/vxd/test.py
 
-      # test.py stops at its dependency scan while one profile does not compile. Run every unit test as well, so
-      # that a new failure elsewhere in the bridge shows up by name in this job's log.
+      # test.py stops at its dependency scan if a profile does not compile. Run every unit test as well, so
+      # that each failure shows up by name in this job's log.
       - name: List every VxD unit test result when the gate fails
         if: failure()
         run: |
