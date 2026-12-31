@@ -16,6 +16,11 @@ int main(void)
     const char *names[2] = {"CreateDXGIFactory", "CreateDXGIFactory1"};
     struct { ULONG_PTR before; void *object; ULONG_PTR after; } guard;
     unsigned i;
+    /* A build with the 3D graphics libraries (gpu3d/build.py) replaces this failure-only DLL with DXVK's DXGI. */
+    if (GetModuleHandleW(L"vulkan-1.dll") || GetFileAttributesW(L"C:\\SHZ\\SYS64\\vulkan-1.dll") != INVALID_FILE_ATTRIBUTES) {
+        CHECK(module != NULL, "DXGI from the graphics libraries loads (the failure boundary does not apply)");
+        return k32t_finish("T_DXGI_UNAVAILABLE");
+    }
     CHECK(module != NULL, "actual unavailable-provider DXGI module loads");
     if (!module) return 1;
     factories[0] = (factory_fn)GetProcAddress(module, names[0]);
