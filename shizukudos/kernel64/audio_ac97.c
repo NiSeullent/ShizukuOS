@@ -11,6 +11,7 @@
  * kept for the kernel lifetime so a failed stop proof can never release memory a live engine might still read.
  */
 #include "audio.h"
+#include "usb_sound.h"
 #include "pci.h"
 #include "../abi/shz_audio.h"
 #ifdef SHZ_STANDALONE
@@ -275,10 +276,10 @@ const audio_backend *audio_backend_get(void)
 {
     static const audio_backend *chosen;
     audio_hw_info info;
-    if (chosen) return chosen;
+    if (chosen) return k64_usbsound_select(chosen);
     if (!ac97.probe(&info)) chosen = &ac97;
     else if (!audio_hda_backend()->probe(&info)) chosen = audio_hda_backend();
-    return chosen ? chosen : &ac97;
+    return k64_usbsound_select(chosen ? chosen : &ac97);      /* a USB headset takes over while plugged in */
 }
 #else
 const audio_backend *audio_backend_get(void) { return 0; }

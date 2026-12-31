@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * Kernel64 Intel High Definition Audio (PCI class 04/03) playback backend. SHZ_STANDALONE only, like audio_ac97.c.
+ * Kernel64 Intel High Definition Audio (PCI class 04/03, and Intel's 04/01 DSP controllers) playback backend. SHZ_STANDALONE only, like audio_ac97.c.
  *
  * Written from the Intel High Definition Audio Specification revision 1.0a (register map: chapter 3, controller reset
  * 4.3, CORB/RIRB 4.4, stream programming 4.5, immediate command interface 3.4). Codec graph handling is in
@@ -259,10 +259,22 @@ static unsigned find_controllers(pci_dev_t *out, unsigned max)
                 pci_dev_t d = { .bus = (uint8_t)bus, .dev = (uint8_t)dev, .fn = (uint8_t)fn };
                 const uint32_t id = pci_cfg_read32(&d, 0);
                 uint32_t cls, hdr;
+                int hda;
                 if ((id & 0xffffu) == 0xffffu) { if (!fn) break; continue; }
                 cls = pci_cfg_read32(&d, 8);
                 hdr = pci_cfg_read32(&d, 0x0c);
                 if ((cls >> 16) == 0x0403u && n < max) {
+                    hda = 1;
+                } else if ((cls >> 16) == 0x0401u && (id & 0xffffu) == 0x8086u && n < max) {
+                    /* Recent Intel laptops report the controller with an audio DSP as 04/01. Without DSP firmware it
+                     * still runs as HD Audio, which reaches a codec's speakers and jacks but not microphones wired to
+                     * the DSP, nor SoundWire codecs. Old ICH AC97 functions share the class but have I/O BARs; the DSP
+                     * controller has a 64-bit memory BAR. */
+                    hda = (pci_cfg_read32(&d, 0x10) & 7u) == 4u;
+                } else {
+                    hda = 0;
+                }
+                if (hda) {
                     d.vendor = (uint16_t)id;
                     d.device = (uint16_t)(id >> 16);
                     d.class_code = 4;
