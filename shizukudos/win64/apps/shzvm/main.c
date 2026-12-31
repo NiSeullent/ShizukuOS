@@ -825,7 +825,7 @@ int main(void)
     host_ok = NtShzVmQuery(&host) == 0;
     load_machines();
     if (vm_count) chosen = 0;
-    win = ak_window(L"ShzVm", L"가상 머신", proc, 1000, 660, WS_OVERLAPPEDWINDOW);
+    win = ak_window(L"ShzVm", L"가상 머신", proc, 1000, 636, WS_OVERLAPPEDWINDOW);   /* stays above the dock at 768 lines */
     if (!win) return 1;
     SetTimer(win, 1, 30, 0);
     return ak_run();
