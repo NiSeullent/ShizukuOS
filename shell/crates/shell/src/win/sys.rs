@@ -10,7 +10,9 @@ use windows::Win32::Security::{
 };
 use windows::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
-use windows::Win32::System::Shutdown::{EWX_POWEROFF, EWX_REBOOT, ExitWindowsEx, SHUTDOWN_REASON};
+use windows::Win32::System::Shutdown::{
+    EWX_POWEROFF, EWX_REBOOT, EXIT_WINDOWS_FLAGS, ExitWindowsEx, SHUTDOWN_REASON,
+};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CONVERTIBLESLATEMODE};
 use windows::Win32::System::Threading::{
@@ -38,6 +40,11 @@ unsafe extern "system" {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetTickCount() -> u32;
+}
+
+/// Ends the signed-in session; the sign-in screen comes back.
+pub fn log_off() -> bool {
+    unsafe { ExitWindowsEx(EXIT_WINDOWS_FLAGS(0), SHUTDOWN_REASON(0)).is_ok() }
 }
 
 pub fn lock_screen() -> bool {
