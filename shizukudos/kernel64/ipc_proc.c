@@ -832,6 +832,7 @@ static int32_t sys_suspend_resume(process_t *p, uint64_t h, uint64_t pprev, int 
     if (suspend) {
         if (prev >= MAX_SUSPEND) { irq_restore(f); ob_deref(o); return STATUS_SUSPEND_COUNT_EXCEEDED; }
         ++t->suspend_count;
+        sched_recall(t);                                           /* not running anywhere when this call returns */
     } else if (prev) {
         if (--t->suspend_count == 0) {
             if (t->state == TS_NEW) thread_resume(t);                   /* CREATE_SUSPENDED: its first run */
@@ -914,6 +915,11 @@ static int32_t sys_duplicate(process_t *p, struct regs *r, uint64_t hsp, uint64_
         st = src->teardown ? STATUS_INVALID_HANDLE : handle_ref(src, hsrc & ~3ull, 0, &o, &access);
         if (st) { ob_deref(spo); return st; }
         flags = handle_flags_of(src, hsrc & ~3ull);
+        if (o->type == OB_PORTRECV && src != p) {        /* a receive right moves only in a message (ipc_port.c) */
+            ob_deref(o);
+            ob_deref(spo);
+            return STATUS_ACCESS_DENIED;
+        }
     }
     if (htp || !(options & DUPLICATE_CLOSE_SOURCE)) {
         st = ipc_ref_process(p, htp, PROCESS_DUP_HANDLE, &dst, &dpo);

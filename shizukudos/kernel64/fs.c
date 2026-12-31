@@ -34,6 +34,12 @@ int fs_mount(char letter, fsnode_t *r)
     return 0;
 }
 
+void fs_unmount(char letter)
+{
+    const char l = fold(letter);
+    if (l >= 'A' && l <= 'Z' && l != 'C') mounts[l - 'A'] = 0;
+}
+
 fsnode_t *fs_root_of(char letter)
 {
     const char l = fold(letter);

@@ -171,7 +171,8 @@ static void test_time(void)
           back.dwHighDateTime == utc.dwHighDateTime, "FileTimeToLocalFileTime and back is the identity");
     CHECK((LONGLONG)((((ULONGLONG)utc.dwHighDateTime << 32) | utc.dwLowDateTime) - (((ULONGLONG)loc.dwHighDateTime << 32) | loc.dwLowDateTime)) ==
           (LONGLONG)tz.Bias * 600000000, "local = UTC - Bias of the current zone");
-    CHECK(GetDynamicTimeZoneInformation(&dz) != TIME_ZONE_ID_INVALID && dz.Bias == tz.Bias && weq(dz.TimeZoneKeyName, "UTC"), "GetDynamicTimeZoneInformation: the UTC zone");
+    CHECK(GetDynamicTimeZoneInformation(&dz) != TIME_ZONE_ID_INVALID && dz.Bias == tz.Bias && weq(dz.TimeZoneKeyName, "Korea Standard Time") && dz.Bias == -540,
+          "GetDynamicTimeZoneInformation: Korea until the user picks another zone");
     memset(&pac, 0, sizeof pac);
     pac.Bias = 480; pac.DaylightBias = -60;
     pac.StandardDate.wMonth = 11; pac.StandardDate.wDay = 1; pac.StandardDate.wHour = 2;           /* first Sunday of November */
@@ -186,10 +187,31 @@ static void test_time(void)
     CHECK(SystemTimeToTzSpecificLocalTime(&pac, &st, &out) && out.wHour == 1, "PST again at 09:00 UTC on 2024-11-03 (01:00 local)");
     st.wMonth = 12; st.wDay = 25; st.wHour = 20;
     CHECK(TzSpecificLocalTimeToSystemTime(&pac, &st, &out) && out.wDay == 26 && out.wHour == 4, "20:00 PST on Dec 25 is 04:00 UTC on Dec 26");
-    CHECK(SystemTimeToTzSpecificLocalTime(0, &st, &out) && out.wHour == 20 - tz.Bias / 60, "a NULL zone means the current zone");
+    CHECK(SystemTimeToTzSpecificLocalTime(0, &st, &out) && out.wHour == (20 - tz.Bias / 60) % 24, "a NULL zone means the current zone");
     pac.StandardDate.wMonth = 0;
     SetLastError(0);
     CHECK(!SystemTimeToTzSpecificLocalTime(&pac, &st, &out) && GetLastError() == ERROR_INVALID_PARAMETER, "a daylight rule without a standard rule is invalid");
+    {                                                       /* choosing a zone: kept in the profile */
+        WCHAR dir[MAX_PATH];
+        DWORD n = GetTempPathW(MAX_PATH, dir);
+        SYSTEMTIME u, l;
+        if (n && dir[n - 1] == '\\') dir[n - 1] = 0;
+        CHECK(SetEnvironmentVariableW(L"USERPROFILE", dir), "a profile for the zone");
+        memset(&dz, 0, sizeof dz);
+        lstrcpyW(dz.TimeZoneKeyName, L"India Standard Time");
+        CHECK(SetDynamicTimeZoneInformation(&dz), "SetDynamicTimeZoneInformation");
+        CHECK(GetTimeZoneInformation(&tz) != TIME_ZONE_ID_INVALID && tz.Bias == -330, "the chosen zone is current");
+        GetSystemTime(&u);
+        GetLocalTime(&l);
+        CHECK((l.wHour * 60 + l.wMinute - (u.wHour * 60 + u.wMinute) + 1440) % 1440 >= 329 &&
+              (l.wHour * 60 + l.wMinute - (u.wHour * 60 + u.wMinute) + 1440) % 1440 <= 331, "GetLocalTime follows it");
+        lstrcpyW(dz.TimeZoneKeyName, L"Nowhere Standard Time");
+        SetLastError(0);
+        CHECK(!SetDynamicTimeZoneInformation(&dz) && GetLastError() == ERROR_INVALID_PARAMETER, "an unknown zone is refused");
+        lstrcpyW(dz.TimeZoneKeyName, L"Korea Standard Time");
+        CHECK(SetDynamicTimeZoneInformation(&dz), "back to Korea");
+        SetEnvironmentVariableW(L"USERPROFILE", 0);
+    }
 }
 
 static void write_file(const char *path, const void *data, DWORD n)

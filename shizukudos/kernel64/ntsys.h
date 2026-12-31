@@ -95,7 +95,10 @@
     X(NtQueryIoCompletion, 0xcb) X(NtOpenEvent, 0xcc) X(NtOpenMutant, 0xcd) X(NtOpenSemaphore, 0xce) \
     X(NtOpenTimer, 0xcf) X(NtOpenIoCompletion, 0x100) /* 0x101: NtDeviceIoControlFile is the NT driver host's 0xe1 */ \
     X(NtNotifyChangeDirectoryFile, 0x102) X(NtQueryTimer, 0x103) X(NtCreateSection, 0x104) \
-    X(NtShzSaw, 0x105) /* native identity-bound process cleanup; abi/shz_saw.h */
+    X(NtShzSaw, 0x105) /* native identity-bound process cleanup; abi/shz_saw.h */ \
+    /* ports (ipc_port.c, abi/shz_port.h) */ \
+    X(NtShzPortCreate, 0x140) X(NtShzPortOpen, 0x141) X(NtShzPortSend, 0x142) X(NtShzPortCall, 0x143) \
+    X(NtShzPortReceive, 0x144) X(NtShzPortReply, 0x145)
 
 /* Display/GPU (kernel64/gpu_sys.c; structures in win64/include/shzgpu.h) */
 #define SYSCALL_LIST_GPU(X) \
@@ -162,7 +165,7 @@ enum {
     SYSCALL_LIST_IPC(X)
     SYSCALL_LIST_VM(X)
 #undef X
-    SYS_MAX = 0x140                 /* every number below goes to sys_extended(); sysext.c rejects unrouted ranges */
+    SYS_MAX = 0x150                 /* every number below goes to sys_extended(); sysext.c rejects unrouted ranges */
 };
 
 /* NTSTATUS values used by the kernel (subset of ntstatus.h; same numeric values). */

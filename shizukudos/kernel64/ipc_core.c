@@ -83,7 +83,7 @@ void ipc_handle_opened(kobject_t *o)
         if (io) __atomic_add_fetch(&io->handles, 1, __ATOMIC_ACQ_REL);
         break;
     }
-    case OB_NPIPE: case OB_IOCP: case OB_JOB: {
+    case OB_NPIPE: case OB_IOCP: case OB_JOB: case OB_PORT: case OB_PORTRECV: case OB_REPLY: {
         uint32_t *count = o->u.file.file;               /* each private struct starts with its handle count */
         if (count) __atomic_add_fetch(count, 1, __ATOMIC_ACQ_REL);
         break;
@@ -188,14 +188,15 @@ void ipc_handle_closed(process_t *p, kobject_t *o)
         }
         return;
     }
-    if (o->type != OB_NPIPE && o->type != OB_IOCP && o->type != OB_JOB) return;
+    if (o->type != OB_NPIPE && o->type != OB_IOCP && o->type != OB_JOB && !(o->type >= OB_PORT && o->type <= OB_REPLY)) return;
     count = o->u.file.file;
     if (!count) return;
     last = handle_count_drop(count);
     if (!last) return;
     if (o->type == OB_NPIPE) npfs_handle_closed(o);
     else if (o->type == OB_IOCP) iocp_handle_closed(o);
-    else job_handle_closed(o);
+    else if (o->type == OB_JOB) job_handle_closed(o);
+    else port_handle_closed(o);
 }
 
 void __attribute__((weak)) shvm_object_free(kobject_t *o) { (void)o; }  /* shvm.c */
@@ -207,6 +208,7 @@ void ipc_object_free(kobject_t *o)
     case OB_NPIPE: npfs_free(o); ioctx_free(o); break;
     case OB_IOCP: iocp_free(o); break;
     case OB_JOB: job_free(o); break;
+    case OB_PORT: case OB_PORTRECV: case OB_REPLY: port_object_free(o); break;
     case OB_TIMER: timer_free(o); break;
     case OB_VM: shvm_object_free(o); break;
     case OB_FILE: case OB_SOCKET: ioctx_free(o); break;
@@ -238,9 +240,12 @@ void ipc_thread_exit(thread_t *t)
 /* Wakes `t` (interrupts off) if it is parked in an interruptible wait - object waits, delays, alert-by-thread-id, IPC and
  * port waits, a suspension - or never ran yet, so it reaches check_kill() and dies. Kernel-internal waits (kmutex/ksem
  * waiter lists) are left alone: waking them would leave them linked on those lists; they die when that wait ends. */
+void __attribute__((weak)) sched_recall(thread_t *t) { (void)t; }        /* sched.c */
+
 void ipc_wake_to_die(thread_t *t)
 {
     ipc_thread_t *it = t->ipc;
+    sched_recall(t);                                                /* running on another CPU: stop it there */
     if (t->state == TS_NEW) {                                         /* created suspended: exits at its first instruction */
         if (t->suspend_count > 0) thread_resume(t);                   /* (one still being built is resumed by its creator) */
         return;
@@ -601,6 +606,8 @@ static int32_t route(process_t *p, struct regs *r, uint32_t num, uint64_t a1, ui
     st = ipc_timer_syscall(p, r, num, a1, a2, a3, a4, handled);
     if (*handled) return st;
     st = ipc_notify_syscall(p, r, num, a1, a2, a3, a4, handled);
+    if (*handled) return st;
+    st = ipc_port_syscall(p, r, num, a1, a2, a3, a4, handled);
     if (*handled) return st;
     return ipc_section_syscall(p, r, num, a1, a2, a3, a4, handled);
 }

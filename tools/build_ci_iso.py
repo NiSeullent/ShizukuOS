@@ -44,10 +44,10 @@ NOT_SHIPPED = {"csmwrap", "syslinux", "freedos-kernel", "freedos-freecom"}   # s
 SOURCE_UPSTREAMS = ("wine", "freetype")                                     # LGPL/GPL code inside WIN64.IMG
 OVMF = (("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_VARS_4M.fd"),
         ("/usr/share/OVMF/OVMF_CODE.fd", "/usr/share/OVMF/OVMF_VARS.fd"))
-# The live desktop is SHZDESK (integration/shizuku-shell, menu bar and dock). Kernel64 alone would start the older
-# SHIZUKU_SHELL, so both boot paths name the shell and the boot test accepts only that shell's ready line.
-DESKTOP_CMDLINE = "shz.desktop shz.shell=shzdesk"
-READY = re.compile(r"SHZDESK\.EXE pid \d+\] SHZ-SHELL READY registered=1 desktop_painted=1 tray_painted=1")
+# The live desktop is SHZSHELL (shell/, built by win64/build.py with cargo). Both boot paths name it, so an image
+# without it fails visibly instead of falling back, and the boot test accepts only that shell's ready line.
+DESKTOP_CMDLINE = "shz.desktop shz.shell=shzshell"
+READY = re.compile(r"SHZSHELL\.EXE pid \d+\] SHZ-SHELL READY registered=1 desktop_painted=1 tray_painted=1")
 
 
 def build_components() -> None:

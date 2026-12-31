@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * kernel32.dll: local time conversions. The machine's time zone is UTC (the platform clock is UTC and there is no time-zone
- * database; GetTimeZoneInformation reports it), so the local-time functions of the current zone are identities; conversions
- * with an explicit TIME_ZONE_INFORMATION apply that zone's rules for real (tz_core.c, host-tested in tests/host/tz_host_test.c).
+ * kernel32.dll: local time conversions for the current zone (k32_zone.c) or a given TIME_ZONE_INFORMATION, applying the
+ * zone's rules (tz_core.c, host-tested in tests/host/tz_host_test.c).
  */
 #include "k32.h"
 #include "tz_core.h"
@@ -45,26 +44,6 @@ K32API BOOL WINAPI LocalFileTimeToFileTime(const FILETIME *local, LPFILETIME utc
     if (!utc || !local) { shz_set_last_error(ERROR_INVALID_PARAMETER); return FALSE; }
     put_ft(ft64(local) + current_bias_100ns(), utc);
     return TRUE;
-}
-
-K32API DWORD WINAPI GetDynamicTimeZoneInformation(PDYNAMIC_TIME_ZONE_INFORMATION d)
-{
-    TIME_ZONE_INFORMATION tz;
-    DWORD id;
-    static const WCHAR key[] = { 'U', 'T', 'C', 0 };
-    if (!d) { shz_set_last_error(ERROR_INVALID_PARAMETER); return TIME_ZONE_ID_INVALID; }
-    id = GetTimeZoneInformation(&tz);
-    memset(d, 0, sizeof *d);
-    d->Bias = tz.Bias;
-    memcpy(d->StandardName, tz.StandardName, sizeof d->StandardName);
-    d->StandardDate = tz.StandardDate;
-    d->StandardBias = tz.StandardBias;
-    memcpy(d->DaylightName, tz.DaylightName, sizeof d->DaylightName);
-    d->DaylightDate = tz.DaylightDate;
-    d->DaylightBias = tz.DaylightBias;
-    memcpy(d->TimeZoneKeyName, key, sizeof key);          /* the registry key name of the UTC zone on Windows */
-    d->DynamicDaylightTimeDisabled = FALSE;
-    return id;
 }
 
 static BOOL convert(const TIME_ZONE_INFORMATION *tz, const SYSTEMTIME *in, LPSYSTEMTIME out, int to_local)

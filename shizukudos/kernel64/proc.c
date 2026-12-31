@@ -23,8 +23,10 @@ static uint64_t next_saw_generation = 1;
 /* IPC hooks (kernel64/ipc_core.c; no-ops when it is not linked). */
 void __attribute__((weak)) ipc_thread_exit(thread_t *t) { (void)t; }               /* cancel its I/O, drop its APCs */
 void __attribute__((weak)) ipc_process_terminating(process_t *p) { (void)p; }      /* wake its blocked threads */
+void __attribute__((weak)) sched_user_report(void) {}                              /* sched.c */
 void __attribute__((weak)) ipc_process_teardown(process_t *p) { (void)p; }         /* IRPs, views, job accounting */
 void __attribute__((weak)) audio_process_teardown(process_t *p) { (void)p; }        /* stops an owned audio stream (audio.c) */
+void __attribute__((weak)) pad_process_teardown(process_t *p) { (void)p; }          /* stops its rumble (pad.c) */
 void __attribute__((weak)) setup_native_process_teardown(process_t *p) { (void)p; } /* no native service when not linked */
 void __attribute__((weak)) shvm_process_teardown(process_t *p) { (void)p; }         /* guest memory views (shvm.c) */
 static uint64_t next_cid = 4;       /* process and thread ids share one namespace (NT's client-id table): unique ids */
@@ -292,6 +294,7 @@ void process_teardown(process_t *p)
     irq_restore(f);
     ipc_process_teardown(p);
     audio_process_teardown(p);                  /* DMA stopped before the owner slot or address space is reused */
+    pad_process_teardown(p);
     setup_native_process_teardown(p);
     shvm_process_teardown(p);                   /* guest pages belong to the machine, not to this address space */
     handles_close_all(p);
@@ -308,6 +311,7 @@ void process_teardown(process_t *p)
     vm_free_space(old);
     ldr_release_modules(p);                     /* loader records (and lazily mapped image statistics) */
     p->teardown = 2;
+    sched_user_report();
     if (p->parent_pid)
         ob_deref(p->object);                    /* created by a user process: drop the creation reference (proc_wait does it
                                                    for processes the kernel itself started) */
