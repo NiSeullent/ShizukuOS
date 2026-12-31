@@ -1,0 +1,5 @@
+{
+  "libs": ["ucrtbase"],
+  "thirdparty": "shzsynth",
+  "description": "ShizukuOS General MIDI SoundFont synthesizer"
+}

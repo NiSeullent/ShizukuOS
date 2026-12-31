@@ -13,7 +13,7 @@
 #define MAX_DEVICES 32
 #define MAX_WORDS 24
 
-static const mci_driver *const drivers[] = { &shz_mci_waveaudio, &shz_mci_mpegvideo };
+static const mci_driver *const drivers[] = { &shz_mci_waveaudio, &shz_mci_mpegvideo, &shz_mci_sequencer };
 
 typedef struct device {
     const mci_driver *driver;           /* NULL = free */
