@@ -99,9 +99,9 @@ pub fn set_volume(percent: u32, muted: bool) -> bool {
     sound(SND_OUTPUT_SET, Some(&input)).is_some()
 }
 
-/// Opens the account window: `--accounts` or `--password`.
-pub fn account_window(argument: &str) -> bool {
-    super::shell::run(r"C:\SHZ\SYS64\LOCK.EXE", argument)
+/// Starts another program of the image.
+pub fn run(program: &str, arguments: &str) -> bool {
+    super::shell::run(program, arguments)
 }
 
 /// `shz_auth_reply` of abi/shz_auth.h.

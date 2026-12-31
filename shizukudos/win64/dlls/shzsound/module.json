@@ -1,0 +1,8 @@
+{
+  "libs": ["ucrtbase"],
+  "description": "ShizukuOS sound settings",
+  "extra_sources": [
+    "shizukudos/win64/audio/shza_client.c",
+    "shizukudos/win64/audio/shza_presets.c"
+  ]
+}

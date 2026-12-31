@@ -17,7 +17,7 @@ impl PageSource for Sound {
             order: 2,
             color: 0xFF2D55,
             icon: Icon::Sound,
-            keywords: "소리 음량 볼륨 음소거 스피커 sound volume mute audio",
+            keywords: "소리 음량 볼륨 음소거 스피커 이퀄라이저 믹서 sound volume mute audio equalizer mixer",
         }
     }
 
@@ -29,13 +29,30 @@ impl PageSource for Sound {
         if self.device.is_none() {
             return vec![Group::titled("출력", vec![Row::info("출력 장치", "사용할 수 있는 오디오 장치가 없습니다")])];
         }
-        vec![Group::titled(
-            "출력",
-            vec![
-                Row::slider("volume", "출력 음량", 0.0, 100.0, "%").enabled(!v.on("muted")),
-                Row::switch("muted", "음소거"),
-            ],
-        )]
+        vec![
+            Group::titled(
+                "출력",
+                vec![
+                    Row::slider("volume", "출력 음량", 0.0, 100.0, "%").enabled(!v.on("muted")),
+                    Row::switch("muted", "음소거"),
+                ],
+            ),
+            Group::titled(
+                "사운드 매니저",
+                vec![Row::button("sound.manager", "자세한 음향 설정", "열기")
+                    .note("프로그램별 음량, 이퀄라이저, 가상 서라운드, MIDI 신디사이저")],
+            ),
+        ]
+    }
+
+    fn action(&mut self, id: &str, _: &str, _: &mut Values) -> Result<Option<String>, String> {
+        if id != "sound.manager" {
+            return Err("알 수 없는 동작입니다.".to_string());
+        }
+        if !machine::run(r"C:\SHZ\SYS64\SHZSNDMGR.EXE", "") {
+            return Err("사운드 매니저를 열지 못했습니다.".to_string());
+        }
+        Ok(None)
     }
 
     fn apply(&mut self, _: &str, v: &Values) -> Result<(), String> {

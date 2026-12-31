@@ -49,7 +49,7 @@ impl PageSource for Users {
             "users.accounts" => "--accounts",
             _ => return Err("알 수 없는 동작입니다.".to_string()),
         };
-        if !machine::account_window(argument) {
+        if !machine::run(r"C:\SHZ\SYS64\LOCK.EXE", argument) {
             return Err("계정 창을 열 수 없습니다.".to_string());
         }
         Ok(None)

@@ -72,7 +72,7 @@ impl Volume {
 }
 
 #[cfg(windows)]
-pub use crate::win::sys::{about, account, account_window, adapters, renew, screen, set_volume, volume, volumes};
+pub use crate::win::sys::{about, account, adapters, run, renew, screen, set_volume, volume, volumes};
 
 #[cfg(not(windows))]
 mod none {
@@ -84,7 +84,7 @@ mod none {
     pub fn account() -> Option<Account> {
         None
     }
-    pub fn account_window(_argument: &str) -> bool {
+    pub fn run(_program: &str, _arguments: &str) -> bool {
         false
     }
     pub fn adapters() -> Vec<Adapter> {
