@@ -206,6 +206,7 @@ static void secured(struct bt_stack *s, struct bt_link *l)
     else if (s->port.keys_changed) s->port.keys_changed(s->port.context);
     bt_l2cap_security_changed(s, l);
     bt_sdp_start(s, l);
+    if (d->flags & BT_DEV_AUDIO) bt_a2dp_link_ready(s, l);
     if (!d->name[0]) { d->flags |= BT_DEV_SEEN; ask_name(s); }
     bt_changed(s);
 }

@@ -84,6 +84,7 @@ int32_t k64_lock_engage(const shz_subject *who, const char *name)
 
 void k64_lock_release(void)
 {
+    if (!g_locked) return;
     g_locked = 0;
     wm_lockscreen(0, 0);
     kprintf("K64 lock: unlocked\n");
