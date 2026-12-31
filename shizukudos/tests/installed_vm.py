@@ -8,7 +8,7 @@ gives first boot, and the same image boots to the sign-in screen afterwards. Nee
   installed_vm.py mkdisk DISK
   installed_vm.py run DISK OUTDIR SCRIPT
 
-SCRIPT lines: wait SECS | waitlog REGEX [SECS] | type TEXT | key K[+K] | shot NAME | move X Y | rel DX DY | click [right] |
+SCRIPT lines: wait SECS | waitlog REGEX [SECS] | type TEXT | key K[+K] | hold K MS | shot NAME | move X Y | rel DX DY | click [right] |
 down | up (left button, for drags) | quit
 First boot: waitlog SHZ-FIRSTBOOT operation=1, type USER, key tab, type PASSWORD, key tab, type PASSWORD, key ret,
 waitlog SHZ-FIRSTBOOT operation=3, wait, key ret, waitlog SHZ-SHELL READY. Later boots: key tab, type PASSWORD, key ret.
@@ -89,6 +89,10 @@ try:
             if rc: break
         elif op == "type": typ(arg)
         elif op == "key": key(arg)
+        elif op == "hold":
+            k, ms = arg.split()
+            call("send-key", {"keys": [{"type": "qcode", "data": x} for x in k.split("+")], "hold-time": int(ms)})
+            time.sleep(int(ms) / 1000 + 0.3)
         elif op == "shot":
             call("screendump", {"filename": f"{out}/{arg}.png", "format": "png"}); time.sleep(0.5)
         elif op == "move":
