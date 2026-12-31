@@ -192,6 +192,8 @@ def meson_exe():
 
 def meson(source, build, options):
     env = tc_env()
+    # Mesa's meson.build looks up "python3" on PATH for its code generators: it must find the one with mako.
+    env["PATH"] = f"{Path(meson_exe()).parent}:{env['PATH']}"
     if build.exists() and not (build / "build.ninja").exists():
         shutil.rmtree(build)
     if not build.exists():
