@@ -232,3 +232,50 @@ pub fn set_shell_window(hwnd: windows::Win32::Foundation::HWND) -> bool {
         f(hwnd) != 0
     }
 }
+
+/// The window manager's part of the theme (`shz_theme_t`); only the shell's process may set it.
+pub fn set_theme(theme: &[u8; macrust_ui::theme::THEME_BYTES]) {
+    let Some(f) = proc("user32.dll", b"ShzSetDesktopTheme\0") else { return };
+    // SAFETY: it reads `sizeof(shz_theme_t)` bytes, which the array holds, and returns a BOOL.
+    let ok = unsafe {
+        let f: unsafe extern "system" fn(*const u8) -> i32 = std::mem::transmute(f);
+        f(theme.as_ptr())
+    };
+    if ok == 0 {
+        log("the theme was refused".to_string());
+    }
+}
+
+/// The events of the sound scheme (winmm's sndscheme.c).
+const SOUND_EVENTS: [&str; 14] = [
+    "SystemStart", "WindowsLogon", "WindowsLogoff", "SystemExit", "SystemAsterisk", "Notification.Default", "MailBeep",
+    "SystemExclamation", "SystemHand", ".Default", "DeviceConnect", "DeviceDisconnect", "MenuCommand", "Navigating",
+];
+
+/// Mutes every system sound, or gives them back, in `%WINDIR%\SHZSOUND.INI`: "-" mutes an event, no entry is the default.
+pub fn set_system_sounds(on: bool) {
+    use windows::Win32::System::WindowsProgramming::WritePrivateProfileStringW;
+    let windir = std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into());
+    let ini = windir.to_string_lossy().into_owned() + r"\SHZSOUND.INI";
+    if on && !std::path::Path::new(&ini).exists() {
+        return;
+    }
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (ini, section, mute) = (wide(&ini), wide("Events"), wide("-"));
+    for event in SOUND_EVENTS {
+        let key = wide(event);
+        // SAFETY: NUL-terminated strings that live through the call; a null value removes the key.
+        let written = unsafe {
+            WritePrivateProfileStringW(
+                PCWSTR(section.as_ptr()),
+                PCWSTR(key.as_ptr()),
+                if on { PCWSTR::null() } else { PCWSTR(mute.as_ptr()) },
+                PCWSTR(ini.as_ptr()),
+            )
+        };
+        if let Err(e) = written {
+            log(format!("the sound scheme was not changed: {e}"));
+            return;
+        }
+    }
+}
