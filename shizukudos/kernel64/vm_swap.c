@@ -15,7 +15,8 @@
 #define PT_ACCESSED (1ull << 5)
 #define ADDR_MASK 0x000ffffffffff000ull
 #define CLASSES 4u
-#define SCAN_BATCH 64u                          /* pages looked at per lock hold */
+#define SCAN_BATCH 8u                           /* pages looked at per lock hold: compressing them keeps
+                                                 * interrupts off, and more than a timer tick loses time */
 
 /* A pool page is cut into equal chunks of one class; a chunk holds a 2-byte length and the stream. */
 static const uint16_t chunk_size[CLASSES] = { 256, 512, 1024, 2048 };
@@ -255,9 +256,22 @@ uint64_t vm_reclaim(uint64_t pages)
     return freed;
 }
 
+/* The pageout thread starts below this many free pages and works up to twice as many. */
+static uint64_t low_water(void) { return pmm_total_count() / 32 > 1024 ? pmm_total_count() / 32 : 1024; }
+
+/* The kernel's own allocations (loading a program, a thread's stack, page tables) cannot make room themselves: they are
+ * made with address space locks held. So a thread about to take more memory, with half the low water left, compresses
+ * some first instead of leaving it all to the pageout thread, which a busy machine does not run often enough. */
+void vm_keep_reserve(void)
+{
+    static uint64_t not_before;                 /* nothing could be compressed: do not scan again on every fault */
+    if (!zpages || pmm_free_count() >= low_water() / 2 || ticks_now() < not_before) return;
+    if (!vm_reclaim(64)) not_before = ticks_now() + 50;
+}
+
 static void pageout_thread(void *arg)
 {
-    const uint64_t low = pmm_total_count() / 32 > 1024 ? pmm_total_count() / 32 : 1024;
+    const uint64_t low = low_water();
     int announced = 0;
     (void)arg;
     for (;;) {

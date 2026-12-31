@@ -40,6 +40,9 @@
   프로세스의 `vad_lock` 아래에서 고르므로, `vm_lookup`으로 얻은 사용자 페이지 포인터는 lock을 놓는 순간 무효다. TEB, PEB, 이미지,
   view, `VirtualLock`한 페이지는 압축하지 않는다. 지금은 pageout 스레드를 BSP만 쓰는 구성(`shz.smp` 없음, `shz.smp=user`)에서만
   띄운다. 시험: `win64/tests/t_swap.c`, `tests/test_k64_vm_lz.py`.
+- 커널 자신의 할당(프로그램 적재, 스레드 스택, 페이지 테이블)은 주소 공간 lock을 잡고 하므로 스스로 압축할 수 없다. 그래서 ring 3의
+  page fault는 여유 페이지가 pageout 기준의 절반보다 적으면 먼저 `vm_keep_reserve`로 조금 압축한다. 이 함수와 `vm_reclaim`은 주소 공간
+  lock 없이 부른다. 한 번 lock을 잡는 동안 보는 페이지(`SCAN_BATCH`)는 적게 둔다. 압축은 인터럽트를 끈 채 하므로 길면 시계가 늦어진다.
 
 ## 객체 잠금 (`ob_lock`)
 

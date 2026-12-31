@@ -12,5 +12,6 @@ int vm_swapped(uint64_t pml4, uint64_t va);                     /* 1: the page a
 int vm_swap_in(uint64_t pml4, uint64_t va, uint64_t flags);    /* 0 ok, -1 no memory or not swapped */
 void zswap_free(uint64_t handle);                               /* drops one compressed page */
 uint64_t vm_reclaim(uint64_t pages);                            /* compresses idle pages; returns how many frames */
+void vm_keep_reserve(void);                                        /* call without address space locks, before allocating */
 void k64_pageout_start(void);                                   /* allocates the pool tables and starts the thread */
 #endif

@@ -198,8 +198,10 @@ int main(int argc, char **argv)
         ULONG *w = (ULONG *)(ballast + p * 4096);
         w[0] = (ULONG)p; w[1] = 0; w[700] = (ULONG)p;
     }
-    for (i = 0; i < threads; ++i) h[i] = CreateThread(0, 0, worker, (LPVOID)(INT_PTR)i, 0, 0);
-    h[threads] = CreateThread(0, 0, ballast_worker, 0, 0, 0);
+    for (i = 0; i <= threads; ++i) {               /* the workers, then the ballast reader */
+        h[i] = i < threads ? CreateThread(0, 0, worker, (LPVOID)(INT_PTR)i, 0, 0) : CreateThread(0, 0, ballast_worker, 0, 0, 0);
+        if (!h[i]) BAD("CreateThread %u error %u", i, (unsigned)GetLastError());
+    }
 
     snprintf(cmd, sizeof cmd, "\"%s\" child", self);
     start = beat = GetTickCount();
