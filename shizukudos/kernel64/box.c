@@ -169,7 +169,7 @@ int shz_box_syscall(process_t *p, uint32_t n)
     if (n >= SYS_NtOpenSection && n <= SYS_NtFlushVirtualMemory) return 1;
     if (n >= SYS_NtCreateIoCompletion && n <= SYS_NtShzCreateUserProcess) return 1;
     switch (n) {
-    case SYS_NtShzIpcCall:
+    case SYS_NtShzIpcCall: case SYS_NtSetSystemTime:                 /* the clock is the host's */
         return 0;
     case SYS_NtQueryVolumeInformationFile: case SYS_NtLockFile: case SYS_NtUnlockFile: case SYS_NtShzQueryK32:
     case SYS_NtShzSetK32: case SYS_NtShzToken: case SYS_NtShzSecurityObject: case SYS_NtShzRandom:

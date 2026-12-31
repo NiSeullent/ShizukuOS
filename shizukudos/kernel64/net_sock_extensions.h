@@ -65,7 +65,7 @@ static void sock_extension_release(sock_t *s, int32_t status)
         if (s->tcb) { tcp_abort(s->tcb, 1); tcp_sock_closed(s); }
         s->connected = s->connecting = 0;
         s->extension_context_pending = 0;
-        s->rip = 0; s->rport = 0;
+        memset(&s->rip, 0, sizeof s->rip); s->rport = 0;
     } else {
         s->connected = 1;
         s->connecting = 0;
@@ -161,8 +161,8 @@ static int32_t sock_extension_ioctl(process_t *p, uint64_t h, uint32_t command, 
     kobject_t *object;
     sock_t *s;
     irp_t *irp = 0;
-    ip4_t ip = 0;
-    uint16_t port = 0;
+    ip6_t ip;
+    uint16_t port = 0, family = 0;
     int32_t status;
     uint64_t flags;
     if (input_size != sizeof value || copy_from_user(p, &value, input, sizeof value)) return NET_ERR(WSAEFAULT);
@@ -171,9 +171,10 @@ static int32_t sock_extension_ioctl(process_t *p, uint64_t h, uint32_t command, 
     if (command == SHZ_SOCK_CONNECT_EX) {
         if (!value.overlapped) return NET_ERR(WSAEINVAL);
         if (value.length && !value.buffer) return NET_ERR(WSAEFAULT);
-        status = read_sa(p, value.address, value.address_length, &ip, &port);
+        status = read_sa(p, value.address, value.address_length, &family, &ip, &port);
         if (status) return status;
-        if (!ip || !port || ip_is_broadcast(ip)) return NET_ERR(WSAEADDRNOTAVAIL);
+        if (ip6_is_null(&ip) || !port || ip6_is_multicast(&ip) || (ip6_is_v4(&ip) && ip_is_broadcast(ip6_to4(&ip))))
+            return NET_ERR(WSAEADDRNOTAVAIL);
     }
     status = ipc_ref_handle(p, h, OB_SOCKET, &object, 0);
     if (status) return status;
@@ -188,12 +189,14 @@ static int32_t sock_extension_ioctl(process_t *p, uint64_t h, uint32_t command, 
         if (!object->u.file.io || ((ioctx_t *)object->u.file.io)->sync) { status = NET_ERR(WSAEINVAL); goto release; }
         if (!s->bound || s->extension_no_reuse) { status = NET_ERR(WSAEINVAL); goto release; }
         if (s->tcb) { status = NET_ERR(WSAEISCONN); goto release; }
+        status = sa_family_check(s, family);
+        if (status) goto release;
         request = kzalloc(sizeof *request);
         if (!request) { status = STATUS_NO_MEMORY; goto release; }
         status = sock_extension_prepare(p, object, value.overlapped, &irp);
         if (status) { kfree(request); goto release; }
         s->extension_context_pending = 1;
-        if (!tcp_connect(s, ip, port, &status)) {
+        if (!tcp_connect(s, &ip, port, &status)) {
             s->extension_context_pending = 0;
             kfree(request);
             irp_complete(irp, status, 0);
@@ -229,7 +232,7 @@ static int32_t sock_extension_ioctl(process_t *p, uint64_t h, uint32_t command, 
     s->connected = s->connecting = s->shut_rd = 0;
     s->extension_context_pending = 0;
     s->extension_no_reuse = !(value.flags & 2);
-    s->rip = 0; s->rport = 0;
+    memset(&s->rip, 0, sizeof s->rip); s->rport = 0;
     status = STATUS_SUCCESS;
     if (irp) {
         irp_complete(irp, status, 0);
@@ -343,7 +346,8 @@ static void sock_acceptex_finish(struct sock_acceptex *request, int32_t status, 
         if (as->tcb) { tcp_abort(as->tcb, 1); tcp_sock_closed(as); }
         as->connected = 0;
         as->bound = 0;
-        as->lip = 0; as->lport = 0; as->rip = 0; as->rport = 0;
+        memset(&as->lip, 0, sizeof as->lip); as->lport = 0;
+        memset(&as->rip, 0, sizeof as->rip); as->rport = 0;
         received = 0;
     } else if (ntw_acceptex_complete(&g_acceptex_table, request->token, received) != NTW_ACCEPTEX_OK) {
         /* Registry refused the actual count (cannot exceed the reservation here). */
@@ -370,6 +374,7 @@ static int32_t sock_acceptex_attach(sock_t *ls, sock_t *as)
     if (!t) return NET_ERR(WSAECONNRESET);
     as->tcb = t;
     t->sock = as;
+    as->v6only = ls->v6only;
     as->lip = t->lip; as->lport = t->lport; as->rip = t->rip; as->rport = t->rport;
     as->bound = 1;
     as->reuse = ls->reuse; as->keepalive = ls->keepalive; as->nodelay = ls->nodelay; as->linger_on = ls->linger_on;
@@ -381,14 +386,20 @@ static int32_t sock_acceptex_attach(sock_t *ls, sock_t *as)
     return 0;
 }
 
-static void sock_acceptex_encode_ip4(uint8_t out[16], ip4_t ip, uint16_t port)
+/* sockaddr_in (16 bytes) or sockaddr_in6 (28 bytes) as AcceptEx hands them out; returns the size. */
+static uint32_t sock_acceptex_encode(uint8_t out[28], int family, const ip6_t *ip, uint16_t port)
 {
     uint32_t i;
-    for (i = 0; i < 16; ++i) out[i] = 0;
-    out[0] = 2;                           /* AF_INET, little endian */
+    for (i = 0; i < 28; ++i) out[i] = 0;
+    out[0] = (uint8_t)family;             /* AF_INET / AF_INET6, little endian */
     out[2] = (uint8_t)(port >> 8); out[3] = (uint8_t)port;   /* network order */
-    out[4] = (uint8_t)(ip >> 24); out[5] = (uint8_t)(ip >> 16);
-    out[6] = (uint8_t)(ip >> 8); out[7] = (uint8_t)ip;
+    if (family == SHZ_AF_INET6) {
+        for (i = 0; i < 16; ++i) out[8 + i] = ip->b[i];
+        out[24] = ip6_is_linklocal(ip) ? SHZ_IFINDEX_ETH : 0;
+        return 28;
+    }
+    for (i = 0; i < 4; ++i) out[4 + i] = ip6_is_v4(ip) ? ip->b[12 + i] : 0;
+    return 16;
 }
 
 /* Returns 1 when the request finished (and was freed). */
@@ -398,7 +409,8 @@ static int sock_acceptex_step(struct sock_acceptex *request, int *listener_serve
     irp_t *irp = request->irp;
     tcb_t *t;
     uint32_t received = 0;
-    uint8_t local[16], remote[16];
+    uint8_t local[28], remote[28];
+    uint32_t local_len, remote_len;
     int32_t status;
     if (request->cancelled || !irp || ls->dead || as->dead) {
         sock_acceptex_finish(request, STATUS_CANCELLED, 0);
@@ -424,9 +436,9 @@ static int sock_acceptex_step(struct sock_acceptex *request, int *listener_serve
             tcp_after_read(t);
         }
     }
-    sock_acceptex_encode_ip4(local, as->lip, as->lport);
-    sock_acceptex_encode_ip4(remote, as->rip, as->rport);
-    if (ntw_acceptex_encode_blocks(&request->plan, local, 16, remote, 16, request->staging,
+    local_len = sock_acceptex_encode(local, ls->family, &as->lip, as->lport);
+    remote_len = sock_acceptex_encode(remote, ls->family, &as->rip, as->rport);
+    if (ntw_acceptex_encode_blocks(&request->plan, local, local_len, remote, remote_len, request->staging,
                                    (size_t)request->plan.local_reserved + request->plan.remote_reserved) != NTW_ACCEPTEX_OK) {
         sock_acceptex_finish(request, NET_ERR(WSAEINVAL), 0);
         return 1;
@@ -515,13 +527,18 @@ static int32_t sock_acceptex_ioctl(process_t *p, uint64_t h, uint64_t input, uin
     if (value.reserved || value.flags || value.length > 0xffffffffull) return NET_ERR(WSAEINVAL);
     if (!value.overlapped) return NET_ERR(WSAEINVAL);          /* synchronous AcceptEx is not implemented */
     if (!value.buffer) return NET_ERR(WSAEFAULT);
-    ast = ntw_acceptex_plan_make(2, (uint32_t)value.length, (uint32_t)value.address_length,
-                                 (uint32_t)(value.address_length >> 32), &plan);
-    if (ast) return sock_acceptex_error(ast);
-    if ((uint64_t)plan.local_reserved + plan.remote_reserved > SHZ_ACCEPTEX_ADDRESS_LIMIT) return NET_ERR(WSAENOBUFS);
-    if (value.buffer > ~0ull - plan.total) return NET_ERR(WSAEFAULT);
     status = ipc_ref_handle(p, h, OB_SOCKET, &lobject, 0);
     if (status) return status;
+    net_lock();                          /* the address reservations depend on the listener's family */
+    ls = lobject->u.net.sock;
+    ast = ntw_acceptex_plan_make(ls && !ls->dead ? ls->family : SHZ_AF_INET, (uint32_t)value.length,
+                                 (uint32_t)value.address_length, (uint32_t)(value.address_length >> 32), &plan);
+    net_unlock();
+    status = 0;
+    if (ast) status = sock_acceptex_error(ast);
+    else if ((uint64_t)plan.local_reserved + plan.remote_reserved > SHZ_ACCEPTEX_ADDRESS_LIMIT) status = NET_ERR(WSAENOBUFS);
+    else if (value.buffer > ~0ull - plan.total) status = NET_ERR(WSAEFAULT);
+    if (status) { ob_deref(lobject); return status; }
     status = ipc_ref_handle(p, value.address, OB_SOCKET, &aobject, 0);
     if (status) { ob_deref(lobject); return status == STATUS_INVALID_HANDLE ? NET_ERR(WSAENOTSOCK) : status; }
     net_lock();
@@ -532,6 +549,7 @@ static int32_t sock_acceptex_ioctl(process_t *p, uint64_t h, uint64_t input, uin
     if (ls == as) { status = NET_ERR(WSAEINVAL); goto unlock; }
     ++ls->refs; ++as->refs;              /* issuing operation's references */
     if (ls->type != SK_STREAM || !ls->listening || as->type != SK_STREAM) { status = NET_ERR(WSAEOPNOTSUPP); goto release; }
+    if (as->family != ls->family) { status = NET_ERR(WSAEINVAL); goto release; }
     if (!lobject->u.file.io || ((ioctx_t *)lobject->u.file.io)->sync) { status = NET_ERR(WSAEINVAL); goto release; }
     if (as->bound || as->listening || as->tcb || as->extension || as->connected) { status = NET_ERR(WSAEINVAL); goto release; }
     owner = sock_acceptex_owner(p);

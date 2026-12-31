@@ -36,7 +36,7 @@ host tested), network and clipboard switches turned on, and import or export of 
 
 ## How it is built
 
-* `abi/shz_box.h`, `kernel64/box.c`: the box table and `NtShzBox` (0x95). Box files live in RAM under
+* `abi/shz_box.h`, `kernel64/box.c`: the box table and `NtShzBox` (0x96). Box files live in RAM under
   `C:\SHZ\BOXES\B<key>`, so nothing a box writes reaches a disk unless SANDBOX.EXE encrypts it.
 * `win64/apps/sandbox/`: `vault.c` (portable encryption and storage), `store.c` (Win32 files, box to vault copy
   every few seconds), `main.c` (window), `platform.c` (Mbed TLS hooks).

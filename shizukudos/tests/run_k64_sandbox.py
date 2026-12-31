@@ -148,7 +148,7 @@ def main():
     for l in results:
         print(l)
     done = "SBX inside done failures=0" in text and "SBX host done failures=0" in text
-    ok = done and len(results) >= 38 and not any(l.startswith("SBX FAIL") for l in results) and "SBX FAIL" not in text
+    ok = done and len(results) >= 40 and not any(l.startswith("SBX FAIL") for l in results) and "SBX FAIL" not in text
     print(f"{len(results)} checks; {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 

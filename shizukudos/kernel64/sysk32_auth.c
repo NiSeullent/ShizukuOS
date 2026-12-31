@@ -411,6 +411,14 @@ int shz_auth_desktop_data_allowed(process_t *p) {
     if(!realm_active()&&!s.flags&&!is_logon_broker(p))return 1;
     return !s.flags&&s.uid>=1000&&s.session&&s.integrity>=0x2000&&!is_logon_broker(p);
 }
+/* The time service Kernel64 starts itself (autorun.c) may set the clock without an elevated token. */
+static int time_service_pid;
+static uint64_t time_service_generation;
+int32_t shz_auth_time_service_prepare(process_t *p,void *unused) {
+    (void)unused;
+    const uint64_t f=irq_save();time_service_pid=p->pid;time_service_generation=p->saw_generation;irq_restore(f);
+    return 0;
+}
 int shz_auth_syscall_allowed(process_t *p,uint32_t n) {
     shz_subject s=subject(p);
     if(p&&p->box) {
@@ -433,6 +441,8 @@ int shz_auth_syscall_allowed(process_t *p,uint32_t n) {
      * account that put them there (gfx_clip.c). */
     case SYS_NtUserClipboard:return shz_auth_desktop_data_allowed(p);
     case SYS_NtShutdownSystem:return !s.flags&&s.integrity>=0x2000;
+    case SYS_NtSetSystemTime:
+        return (p->pid==time_service_pid&&p->saw_generation==time_service_generation)||(!s.flags&&s.integrity>=0x3000);
     default:return 1;
     }
 }

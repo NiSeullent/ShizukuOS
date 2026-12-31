@@ -528,7 +528,11 @@
     "ZwShzPortReply": 525,
     "NtShzBluetooth": 526,
     "ZwShzBluetooth": 527,
-    "NtShzBox": 528,
-    "ZwShzBox": 529
+    "NtShzWlan": 528,
+    "ZwShzWlan": 529,
+    "NtSetSystemTime": 530,
+    "ZwSetSystemTime": 531,
+    "NtShzBox": 532,
+    "ZwShzBox": 533
   }
 }

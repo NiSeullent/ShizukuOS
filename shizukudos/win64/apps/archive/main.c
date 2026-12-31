@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * ShizukuOS 압축: open and extract ZIP archives and create new ones (minizip + zlib). Entry names are untrusted: an entry
+ * ShizukuOS 압축: open and extract ZIP archives and create new ones (minizip + zlib); open and extract ISO 9660 disc
+ * images (iso9660.h). Entry names are untrusted: an entry
  * that would land outside the destination folder is refused, existing files are not overwritten, and a CRC mismatch
  * removes the partial file. */
 #include "appkit.h"
 #include <zip.h>
 #include <unzip.h>
 #include <iowin32.h>
+#include "shzcrt.h"
+#include "iso9660.h"
 
 #define MAX_ENTRIES 2000
 #define ROW 34
@@ -14,8 +17,9 @@
 
 static struct entry {
     WCHAR name[MAX_PATH];
-    unsigned long long size, packed;
+    unsigned long long size, packed, offset;             /* offset: where an ISO image holds the file */
 } entries[MAX_ENTRIES];
+static int disc;                                        /* the open archive is a disc image */
 static WCHAR inputs[MAX_ENTRIES][MAX_PATH];             /* files chosen for a new archive */
 static int entry_n, input_n, scroll, creating, truncated;
 static WCHAR archive_path[MAX_PATH], status[200];
@@ -44,15 +48,66 @@ static unzFile open_zip(const WCHAR *path)
     return unzOpen2_64(path, &fn);
 }
 
+static int iso_read(void *ctx, uint64_t off, void *buf, uint32_t len)
+{
+    LARGE_INTEGER at;
+    DWORD got = 0;
+    at.QuadPart = (LONGLONG)off;
+    return SetFilePointerEx((HANDLE)ctx, at, NULL, FILE_BEGIN) && ReadFile((HANDLE)ctx, buf, len, &got, NULL) && got == len;
+}
+
+static int iso_add(void *ctx, const iso_entry *x)
+{
+    struct entry *e;
+    (void)ctx;
+    if (entry_n == MAX_ENTRIES) { truncated = 1; return 0; }
+    e = &entries[entry_n++];
+    ak_copy(e->name, MAX_PATH, (const WCHAR *)x->path);
+    e->size = e->packed = x->size;
+    e->offset = x->offset;
+    return 1;
+}
+
+static void load_iso(HWND w, const WCHAR *path)
+{
+    static iso_walk walk;
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    LARGE_INTEGER size;
+    int ok = 0;
+    if (f != INVALID_HANDLE_VALUE && GetFileSizeEx(f, &size)) {
+        ZeroMemory(&walk, sizeof walk);
+        walk.read = iso_read;
+        walk.entry = iso_add;
+        walk.ctx = f;
+        walk.size = (uint64_t)size.QuadPart;
+        creating = entry_n = scroll = truncated = 0;
+        ok = iso_list(&walk);
+        if (walk.skipped) truncated = 1;
+    }
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    if (!ok) {
+        MessageBoxW(w, L"디스크 이미지(ISO 9660)로 열 수 없습니다.", L"압축", MB_OK | MB_ICONERROR);
+        return;
+    }
+    disc = 1;
+    ak_copy(archive_path, MAX_PATH, path);
+    set_status(truncated ? L"일부 항목은 표시할 수 없습니다. 항목 " : L"디스크 이미지 · 항목 ", (unsigned)entry_n, L"개");
+    printf("ARCHIVE ISO entries=%d skipped=%d joliet=%d\n", entry_n, walk.skipped, walk.joliet);
+    InvalidateRect(w, NULL, FALSE);
+}
+
 static void load(HWND w, const WCHAR *path)
 {
-    unzFile z = open_zip(path);
+    unzFile z;
     int rc;
+    if (ak_ext_match(path, L";.iso;")) { load_iso(w, path); return; }
+    z = open_zip(path);
     if (!z) {
         MessageBoxW(w, L"ZIP 파일로 열 수 없습니다.", L"압축", MB_OK | MB_ICONERROR);
         return;
     }
     creating = 0;
+    disc = 0;
     entry_n = 0;
     scroll = 0;
     truncated = 0;
@@ -132,6 +187,31 @@ static void extract_all(HWND w)
         MessageBoxW(w, L"남은 공간이 부족합니다.", L"압축", MB_OK | MB_ICONERROR);
         return;
     }
+    if (disc) {
+        HANDLE in = CreateFileW(archive_path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        if (in == INVALID_HANDLE_VALUE) return;
+        for (n = 0; n < entry_n; ++n) {
+            struct entry *e = &entries[n];
+            unsigned long long done = 0;
+            HANDLE f;
+            int good = 1;
+            if (!safe_target(dest, e->name, target, MAX_PATH)) { ++skipped; continue; }
+            make_parents(target);
+            if (target[ak_len(target) - 1] == L'\\') continue;
+            f = CreateFileW(target, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (f == INVALID_HANDLE_VALUE) { ++skipped; continue; }
+            while (good && done < e->size) {
+                DWORD want = e->size - done > CHUNK ? CHUNK : (DWORD)(e->size - done), put = 0;
+                good = iso_read(in, e->offset + done, chunk, want) && WriteFile(f, chunk, want, &put, NULL) && put == want;
+                done += want;
+            }
+            if (!CloseHandle(f)) good = 0;
+            if (good) ++ok;
+            else { DeleteFileW(target); ++skipped; }
+        }
+        CloseHandle(in);
+        goto report;
+    }
     z = open_zip(archive_path);
     if (!z) return;
     for (rc = unzGoToFirstFile(z); rc == UNZ_OK; rc = unzGoToNextFile(z)) {
@@ -166,6 +246,8 @@ static void extract_all(HWND w)
         else { DeleteFileW(target); ++skipped; }
     }
     unzClose(z);
+report:
+    printf("ARCHIVE EXTRACT ok=%d skipped=%d\n", ok, skipped);
     set_status(L"파일 ", (unsigned)ok, L"개를 풀었습니다");
     if (skipped) {
         ak_cat(status, 200, L" · 건너뜀 ");
@@ -301,7 +383,7 @@ static void paint(void)
     if (!rows_total()) {
         ak_app_icon(&cv, "archive", w / 2 - 56, cv.h / 2 - 104, 112);
         ak_text(&cv, 0, cv.h / 2 + 22, w, 30, L"압축 파일을 열거나 새로 만드세요", 17, AK_SEMIBOLD, AK_TEXT, DT_CENTER);
-        ak_text(&cv, 0, cv.h / 2 + 52, w, 24, L"ZIP 파일을 풀고, 파일과 폴더를 하나로 묶을 수 있습니다", 13, 0, AK_MUTED, DT_CENTER);
+        ak_text(&cv, 0, cv.h / 2 + 52, w, 24, L"ZIP·ISO 파일을 풀고, 파일과 폴더를 ZIP으로 묶을 수 있습니다", 13, 0, AK_MUTED, DT_CENTER);
     } else {
         ak_text(&cv, 20, 62, w - 40, 24, creating ? L"새 압축 파일에 넣을 항목" : archive_path, 13, AK_SEMIBOLD, AK_TEXT,
                 DT_LEFT | DT_PATH_ELLIPSIS);
@@ -334,7 +416,7 @@ static void command(HWND w, int id)
 {
     WCHAR path[MAX_PATH];
     int n;
-    if (id == 1 && ak_pick_file(w, L"압축 파일 열기", L";.zip;", 0, NULL, path, MAX_PATH)) load(w, path);
+    if (id == 1 && ak_pick_file(w, L"압축 파일·디스크 이미지 열기", L";.zip;.iso;", 0, NULL, path, MAX_PATH)) load(w, path);
     else if (id == 2) extract_all(w);
     else if ((id == 3 || id == 4) &&
              ak_pick_file(w, id == 3 ? L"추가할 파일" : L"추가할 폴더 안의 파일 하나를 고르세요", NULL, 0, NULL, path, MAX_PATH)) {

@@ -333,15 +333,15 @@ def build_sys_apps(module_libs=(), crt_obj=None):
         exe = OUT / f"{d.name}.exe"
         crt = W64 / "crt"
         subsystem = "windows" if d.name in GUI_APPS else "console"
-        # the Sandbox vault uses the pinned Mbed TLS build that secur32 also uses
-        third = (__import__("runpy").run_path(str(W64 / "tools" / "mbedtls.py"))["build"](OUT, CC)
-                 if d.name == "sandbox" else {"cflags": [], "libs": []})
-        cmd = [CC, *COMMON, *third["cflags"], "-I", W64 / "dlls" / "secur32", "-nostdlib", "-Wl,--entry,ShzStart", f"-Wl,--subsystem,{subsystem}", "-Wl,--kill-at",
+        deps = {}
+        if (d / "build_deps.py").is_file():         # pinned third-party objects of one program (shzwlan: Mbed TLS)
+            deps = __import__("runpy").run_path(str(d / "build_deps.py"))["build"](OUT, CC)
+        cmd = [CC, *COMMON, "-nostdlib", "-Wl,--entry,ShzStart", f"-Wl,--subsystem,{subsystem}", "-Wl,--kill-at",
                "-Wl,--image-base,0x140000000", "-I", W64 / "include", "-I", crt, "-I", d, "-isystem", OUT / "sdk" / "include", "-D_UCRT", "-D__USE_MINGW_ANSI_STDIO=0",
-               "-I", W64 / "appkit", *src,
+               "-I", W64 / "appkit", *deps.get("cflags", []), *src, *deps.get("libs", []),
                crt_obj if crt_obj is not None else crt / "shzcrt.c",
                version_obj(f"{d.name}.exe", f"ShizukuOS development {d.name}", verres.VFT_APP),
-               *third["libs"], "-L", OUT, "-lkernel32", "-lntdll", *[f"-l{l}" for l in module_libs], "-lgcc", "-o", exe]
+               "-L", OUT, "-lkernel32", "-lntdll", *[f"-l{l}" for l in module_libs], "-lgcc", "-o", exe]
         run(cmd)
         apps[d.name] = (exe, cmd)
     return apps

@@ -47,6 +47,21 @@ static int recolour_desktop(uint32_t flip)
 static BYTE *shared_code(void) { return (BYTE *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "MulDiv"); }
 static BYTE code_before[16];
 
+/* Sets the clock to what it already is, or an hour later. 1 = the kernel accepted it. */
+static int set_clock(int64_t ahead)
+{
+    LONG (NTAPI *set)(const LARGE_INTEGER *, LARGE_INTEGER *) =
+        (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSetSystemTime");
+    FILETIME now;
+    LARGE_INTEGER t;
+    if (!set) return -1;
+    GetSystemTimeAsFileTime(&now);
+    t.LowPart = now.dwLowDateTime;
+    t.HighPart = (LONG)now.dwHighDateTime;
+    t.QuadPart += ahead;
+    return set(&t, NULL) >= 0;
+}
+
 static int opens(const WCHAR *path, DWORD access, DWORD disposition)
 {
     HANDLE h = CreateFileW(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, disposition, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -213,6 +228,7 @@ static void inside(void)
     check("object: outside shared memory cannot be opened", !h);
     check("network: off by default, no socket", !socket_opens());
     check("theme: the desktop's theme cannot be changed", recolour_desktop(0x10) == 0);
+    check("clock: the time cannot be set", set_clock(36000000000ll) == 0);
     {   /* patch my copy of the shared code, directly and through a kernel write; the host compares its own */
         BYTE *code = shared_code();
         DWORD old, n = 0;
@@ -308,6 +324,7 @@ static void host(void)
     check("host: setup", w && mutex && shared && clipboard_is(L"OUTSIDE-CLIP") &&
                          reg_has(HKEY_CURRENT_USER, L"Software\\ShzOutside", L"Secret"));
     check("host: a socket opens outside", socket_opens());
+    check("host: the clock can be set outside", set_clock(0) == 1);
     check("host: shared code is there to compare", shared_code() != NULL);
     if (shared_code()) CopyMemory(code_before, shared_code(), sizeof code_before);
     check("host: the theme can be changed outside", recolour_desktop(0x10) == 1 && recolour_desktop(0x10) == 1);

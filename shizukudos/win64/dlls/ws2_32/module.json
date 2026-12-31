@@ -80,6 +80,7 @@
   "getprotobyname": 53,
   "getprotobynumber": 54,
   "getservbyport": 56,
-  "WSAEnumProtocolsA": 545
+  "WSAEnumProtocolsA": 545,
+  "getnameinfo": 546
  }
 }
