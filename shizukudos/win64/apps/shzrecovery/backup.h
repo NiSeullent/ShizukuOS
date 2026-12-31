@@ -198,7 +198,7 @@ static int bk_verify(const WCHAR *zip, bk_state *st)
         while ((got = unzReadCurrentFile(z, bk_chunk, BK_CHUNK)) > 0) {
             if (!kind && len + got < (int)sizeof manifest) { CopyMemory(manifest + len, bk_chunk, got); len += got; }
             n += (unsigned)got;
-            InterlockedExchangeAdd64(&st->bytes, got);
+            if (kind) InterlockedExchangeAdd64(&st->bytes, got);      /* the backup compares this with its files */
         }
         if (unzCloseCurrentFile(z) != UNZ_OK || got < 0 || n != info.uncompressed_size) break;
         if (!kind) {
