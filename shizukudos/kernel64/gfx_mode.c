@@ -4,7 +4,8 @@
  *
  * The persistent mode (SHZ_MODE_PERSIST) is the one a restore returns to; it starts as the boot mode and is kept in
  * memory only. A temporary mode (SHZ_MODE_TEMPORARY, a full-screen game) is undone when the process that set it ends.
- * Who may switch: what may read the shared desktop (never a sandboxed process) and may access whatever is in front.
+ * Who may switch: what may read the shared desktop and may access whatever is in front; never a sandboxed process,
+ * which may only list the modes (the screen is the whole machine's).
  */
 #include "gfx.h"
 #include "gfx_auth.h"
@@ -108,7 +109,7 @@ int32_t gfx_mode_syscall(process_t *cur, uint64_t uarg, uint64_t op)
     if ((a.flags & ~(SHZ_MODE_TEST | SHZ_MODE_PERSIST | SHZ_MODE_TEMPORARY | SHZ_MODE_RESTORE)) ||
         ((a.flags & SHZ_MODE_PERSIST) && (a.flags & SHZ_MODE_TEMPORARY))) {
         st = STATUS_INVALID_PARAMETER;
-    } else if (!shz_auth_desktop_data_allowed(cur) || !gfx_auth_desktop(cur, 0)) {
+    } else if (cur->box || !shz_auth_desktop_data_allowed(cur) || !gfx_auth_desktop(cur, 0)) {
         st = STATUS_ACCESS_DENIED;
     } else {
         if (!g_registry.w) g_registry = current();
