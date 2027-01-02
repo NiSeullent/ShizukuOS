@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * netsh.exe, the wlan context only, on wlanapi.dll:
+ * netsh.exe: the wlan context on wlanapi.dll, and the advfirewall context (advfirewall.c):
  *   netsh wlan show interfaces | networks | profiles | profile name=N
  *   netsh wlan add profile filename=F        netsh wlan delete profile name=N
  *   netsh wlan connect name=N                netsh wlan disconnect
@@ -17,7 +17,9 @@
 #define CONNECT_WAIT_MS 45000u
 #define SCAN_WAIT_MS 12000u
 #define ADDRESS_WAIT_MS 15000u
-#define MAX_WORDS 8
+#define MAX_WORDS 16
+
+int advfirewall(int argc, char **argv);
 
 static HANDLE client;
 static GUID ifc;
@@ -299,15 +301,41 @@ static int usage(void)
            "       netsh wlan delete profile name=NAME\n"
            "       netsh wlan connect name=NAME\n"
            "       netsh wlan disconnect\n"
+           "       netsh advfirewall ...\n"
            "       netsh -f SCRIPT\n");
     return 1;
+}
+
+/* The WLAN service is only asked for when a wlan command runs: advfirewall works without a radio. */
+static int open_wlan(void)
+{
+    DWORD version = 0, r;
+    WLAN_INTERFACE_INFO_LIST *l = 0;
+    if (client) return 0;
+    r = WlanOpenHandle(2, 0, &version, &client);
+    if (r) {
+        client = 0;
+        printf("The Wireless AutoConfig Service is not running, or there is no wireless interface (error %u).\n", (unsigned)r);
+        return 1;
+    }
+    r = WlanEnumInterfaces(client, 0, &l);
+    if (r || !l->dwNumberOfItems) return fail("WlanEnumInterfaces", r);
+    ifc = l->InterfaceInfo[0].InterfaceGuid;
+    WlanFreeMemory(l);
+    scan_done = CreateEventW(0, TRUE, FALSE, 0);
+    connect_done = CreateEventW(0, TRUE, FALSE, 0);
+    r = WlanRegisterNotification(client, WLAN_NOTIFICATION_SOURCE_ACM, TRUE, on_notify, 0, 0, 0);
+    if (r) return fail("WlanRegisterNotification", r);
+    return 0;
 }
 
 static int command(int argc, char **argv)
 {
     WCHAR value[MAX_PATH];
     DWORD r;
+    if (argc >= 1 && !lstrcmpiA(argv[0], "advfirewall")) return advfirewall(argc - 1, argv + 1);
     if (argc < 2 || lstrcmpiA(argv[0], "wlan")) return usage();
+    if (open_wlan()) return 1;
     if (!lstrcmpiA(argv[1], "show") && argc >= 3) {
         if (!lstrcmpiA(argv[2], "interfaces")) return show_interfaces();
         if (!lstrcmpiA(argv[2], "networks")) return show_networks();
@@ -381,24 +409,9 @@ int main(void)
 {
     int argc = 0, rc;
     char **argv = shz_args(&argc);
-    DWORD version = 0, r;
-    WLAN_INTERFACE_INFO_LIST *l = 0;
     if (!argv || argc < 2) return usage();
-    r = WlanOpenHandle(2, 0, &version, &client);
-    if (r) {
-        printf("The Wireless AutoConfig Service is not running, or there is no wireless interface (error %u).\n", (unsigned)r);
-        return 1;
-    }
-    r = WlanEnumInterfaces(client, 0, &l);
-    if (r || !l->dwNumberOfItems) return fail("WlanEnumInterfaces", r);
-    ifc = l->InterfaceInfo[0].InterfaceGuid;
-    WlanFreeMemory(l);
-    scan_done = CreateEventW(0, TRUE, FALSE, 0);
-    connect_done = CreateEventW(0, TRUE, FALSE, 0);
-    r = WlanRegisterNotification(client, WLAN_NOTIFICATION_SOURCE_ACM, TRUE, on_notify, 0, 0, 0);
-    if (r) return fail("WlanRegisterNotification", r);
     if (!strcmp(argv[1], "-f") && argc == 3) rc = script(argv[2]);
     else rc = command(argc - 1, argv + 1);
-    WlanCloseHandle(client, 0);
+    if (client) WlanCloseHandle(client, 0);
     return rc;
 }
