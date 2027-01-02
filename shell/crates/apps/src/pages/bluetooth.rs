@@ -2,12 +2,16 @@
 //! keeps all of it; the page asks on a thread of its own, since a call may wait
 //! five seconds, and shows what came back.
 
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use macrust_ui::settings::{Group, Icon, PageInfo, PageSource, Row, Section, Values};
 
 use crate::bluetooth::*;
+use crate::bluetooth_files::{self as files, FileReply, FileRequest, Progress};
 use crate::machine;
 
 /// How long a click waits for the answer before the page moves on without it.
@@ -38,8 +42,83 @@ impl Link {
     }
 }
 
+/// The service, reached through bluetoothapis.dll.
+struct Service;
+
+impl files::Service for Service {
+    fn call(&mut self, request: &mut FileRequest) -> Option<Box<FileReply>> {
+        machine::bluetooth_file(request)
+    }
+}
+
+/// A file being sent or received on a thread of its own, or how it ended.
+struct Transfer {
+    progress: Receiver<Progress>,
+    cancel: Arc<AtomicBool>,
+    shown: Progress,
+}
+
+/// What a transfer thread does; it stops when the page is gone.
+fn transfer(first: Progress, work: impl FnOnce(&AtomicBool, &mut dyn FnMut(Progress)) -> Progress + Send + 'static) -> Transfer {
+    let (tell, progress) = channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stop = cancel.clone();
+    std::thread::spawn(move || {
+        let end = work(&stop, &mut |p| {
+            if tell.send(p).is_err() {
+                stop.store(true, Ordering::Relaxed);
+            }
+        });
+        let _ = tell.send(end);
+    });
+    Transfer { progress, cancel, shown: first }
+}
+
+impl Drop for Transfer {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The newest files in the person's folders.
+fn recent(folders: &[PathBuf]) -> Vec<PathBuf> {
+    let mut found: Vec<_> = folders
+        .iter()
+        .filter_map(|f| std::fs::read_dir(f).ok())
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let data = e.metadata().ok()?;
+            let shown = data.is_file() && !name.starts_with('.') && !name.eq_ignore_ascii_case("desktop.ini");
+            shown.then(|| (data.modified().ok(), e.path()))
+        })
+        .collect();
+    found.sort_by(|a, b| b.cmp(a));
+    found.into_iter().take(12).map(|(_, path)| path).collect()
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn percent(done: u64, total: u64) -> String {
+    match total {
+        0 => format!("{} KB", done / 1024),
+        _ => format!("{}%", done.min(total) * 100 / total),
+    }
+}
+
+/// Phones and computers take files.
+fn takes_files(d: &Device) -> bool {
+    d.address_type == 0 && matches!((d.class_of_device >> 8) & 0x1F, 1 | 2)
+}
+
 #[derive(Default)]
 pub struct Bluetooth {
+    transfer: Option<Transfer>,
+    /// The device a file is being picked for, and the files to pick from.
+    picking: Option<([u8; 6], Vec<PathBuf>)>,
     link: Option<Link>,
     /// Requests sent and not yet answered.
     open: u32,
@@ -105,6 +184,8 @@ impl Bluetooth {
                 return Ok(Command { op: OP_SCAN, arg: (state.scanning == 0) as u32, ..Command::default() });
             }
             "bluetooth.accept" => return Ok(prompt(true, 0)),
+            // Handled by `files`, which asks nothing of the radio's switchboard.
+            "bluetooth.receive" | "bluetooth.stop" | "bluetooth.nofile" => return Err(unknown()),
             "bluetooth.reject" => return Ok(prompt(false, 0)),
             "bluetooth.passkey" => {
                 let digits = input.trim();
@@ -128,6 +209,104 @@ impl Bluetooth {
             .ok_or("기기가 목록에서 사라졌습니다. 다시 검색하세요.")?;
         let op = if op == OP_CONNECT && device.flags & CONNECTED != 0 { OP_DISCONNECT } else { op };
         Ok(Command { op, address: device.address, address_type: device.address_type, ..Command::default() })
+    }
+
+    fn busy(&self) -> bool {
+        self.transfer.as_ref().is_some_and(|t| !t.shown.finished())
+    }
+
+    /// The buttons that move files; `None` when `id` is another one.
+    fn file_action(&mut self, id: &str) -> Option<Result<(), String>> {
+        const BUSY_NOW: &str = "다른 파일을 주고받는 중입니다.";
+        Some(match id {
+            "bluetooth.receive" if self.busy() => Err(BUSY_NOW.to_string()),
+            "bluetooth.receive" => match machine::downloads() {
+                Some(folder) => {
+                    self.transfer = Some(transfer(Progress::Waiting, move |cancel, report| {
+                        files::receive(&mut Service, &folder, cancel, report)
+                    }));
+                    Ok(())
+                }
+                None => Err("다운로드 폴더가 없습니다.".to_string()),
+            },
+            "bluetooth.stop" => {
+                if let Some(t) = &self.transfer {
+                    t.cancel.store(true, Ordering::Relaxed);
+                }
+                Ok(())
+            }
+            "bluetooth.nofile" => {
+                self.picking = None;
+                Ok(())
+            }
+            _ => {
+                if let Some(address) = id.strip_prefix("bluetooth.send/") {
+                    let device = self.state.as_ref()?.devices().iter().find(|d| address_text(d.address) == address)?;
+                    self.picking = Some((device.address, recent(&machine::user_folders())));
+                    Ok(())
+                } else {
+                    let index: usize = id.strip_prefix("bluetooth.file/")?.parse().ok()?;
+                    let (address, list) = self.picking.as_ref()?;
+                    let (address, path) = (*address, list.get(index)?.clone());
+                    if self.busy() {
+                        return Some(Err(BUSY_NOW.to_string()));
+                    }
+                    self.picking = None;
+                    self.transfer = Some(transfer(Progress::Connecting(file_name(&path)), move |cancel, report| {
+                        files::send(&mut Service, address, 0, &path, cancel, report)
+                    }));
+                    Ok(())
+                }
+            }
+        })
+    }
+
+    fn transfers(&self) -> Group {
+        let receive = || {
+            Row::button("bluetooth.receive", "파일 받기", "받기")
+                .note("휴대전화나 컴퓨터에서 보내는 파일을 다운로드 폴더에 저장합니다.")
+        };
+        let stop = |label: String| Row::button("bluetooth.stop", label, "중지");
+        let rows = match self.transfer.as_ref().map(|t| &t.shown) {
+            None => vec![receive()],
+            Some(Progress::Connecting(name)) => {
+                vec![stop(format!("{name} 연결 중…")).note("상대 기기에서 파일 받기를 허용하세요.")]
+            }
+            Some(Progress::Waiting) => {
+                vec![stop("파일을 기다리는 중…".to_string()).note("상대 기기에서 이 컴퓨터로 파일을 보내세요.")]
+            }
+            Some(Progress::Sending { name, done, total }) => {
+                vec![stop(format!("{name} 보내는 중 · {}", percent(*done, *total)))]
+            }
+            Some(Progress::Receiving { name, done, total }) => {
+                vec![stop(format!("{name} 받는 중 · {}", percent(*done, *total)))]
+            }
+            Some(Progress::Sent(name)) => vec![Row::info("보냈습니다", name.clone()), receive()],
+            Some(Progress::Received(path)) => {
+                vec![Row::info("받았습니다", file_name(path)).note("다운로드 폴더에 저장했습니다."), receive()]
+            }
+            Some(Progress::Stopped) => vec![Row::info("파일 전송", "중지했습니다"), receive()],
+            Some(Progress::Failed(why)) => vec![Row::info("파일 전송 실패", why.clone()), receive()],
+        };
+        Group::titled("파일", rows)
+    }
+
+    fn picker(&self, s: &Snapshot) -> Option<Group> {
+        let (address, list) = self.picking.as_ref()?;
+        let who = s.find(*address).map_or_else(|| address_text(*address), title);
+        let mut rows: Vec<Row> = list
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                let folder = path.parent().map(file_name).unwrap_or_default();
+                Row::button(format!("bluetooth.file/{i}"), file_name(path), "보내기").note(folder)
+            })
+            .collect();
+        if rows.is_empty() {
+            rows.push(Row::info("파일", "다운로드, 문서, 사진 폴더에 파일이 없습니다"));
+        }
+        rows.push(Row::button("bluetooth.nofile", "보내지 않으려면", "취소"));
+        Some(Group::titled(format!("{who}에 보낼 파일"), rows))
     }
 
     /// The pairing question that is waiting for the person.
@@ -174,14 +353,15 @@ impl Bluetooth {
             note = join(&note, stack_failure(d.last_error));
         }
         let button = if connected { "연결 해제" } else { "연결" };
-        Group::titled(
-            title(d),
-            vec![
-                Row::button(format!("bluetooth.link/{address}"), status, button).note(note).enabled(!busy),
-                Row::button(format!("bluetooth.forget/{address}"), "등록된 기기", "지우기")
-                    .destructive(format!("{}의 페어링을 지울까요?", title(d))),
-            ],
-        )
+        let mut rows = vec![Row::button(format!("bluetooth.link/{address}"), status, button).note(note).enabled(!busy)];
+        if takes_files(d) {
+            rows.push(Row::button(format!("bluetooth.send/{address}"), "파일 보내기", "파일 고르기"));
+        }
+        rows.push(
+            Row::button(format!("bluetooth.forget/{address}"), "등록된 기기", "지우기")
+                .destructive(format!("{}의 페어링을 지울까요?", title(d))),
+        );
+        Group::titled(title(d), rows)
     }
 
     fn nearby(s: &Snapshot) -> Group {
@@ -324,7 +504,11 @@ impl PageSource for Bluetooth {
             return groups;
         }
         groups.extend(Self::question(s));
+        groups.extend(self.picker(s));
         groups.extend(s.devices().iter().filter(|d| d.flags & PAIRED != 0).map(Self::mine));
+        if s.devices().iter().any(|d| d.flags & PAIRED != 0) {
+            groups.push(self.transfers());
+        }
         groups.push(Self::nearby(s));
         groups
     }
@@ -343,6 +527,10 @@ impl PageSource for Bluetooth {
     }
 
     fn action(&mut self, id: &str, input: &str, _: &mut Values) -> Result<Option<String>, String> {
+        if let Some(done) = self.file_action(id) {
+            done?;
+            return Ok(None);
+        }
         let command = self.command(id, input)?;
         self.perform(command)?;
         Ok(None)
@@ -364,6 +552,12 @@ impl PageSource for Bluetooth {
             if command.is_some() && error != 0 {
                 self.problem = Some(failure(error));
                 changed = true;
+            }
+        }
+        if let Some(t) = &mut self.transfer {
+            while let Ok(p) = t.progress.try_recv() {
+                changed |= p != t.shown;
+                t.shown = p;
             }
         }
         if self.open == 0 {
@@ -469,6 +663,45 @@ mod tests {
         assert_eq!(keys(&page), [""]);
         // Nothing to switch: no error, and nothing is asked of the service.
         assert!(page.apply("bluetooth.on", &v).is_ok() && page.link.is_none());
+    }
+
+    #[test]
+    fn a_paired_phone_gets_files_sent_and_received() {
+        let mut page = page();
+        let s = page.state.as_mut().unwrap();
+        s.device[0].class_of_device = 0x5A020C;
+        s.device[0].flags = PAIRED;
+        let all = keys(&page);
+        assert!(all.contains(&"bluetooth.send/C0:00:00:00:00:01".to_string()), "{all:?}");
+        assert!(all.contains(&"bluetooth.receive".to_string()));
+
+        assert!(page.action("bluetooth.send/C0:00:00:00:00:01", "", &mut Values::default()).is_ok());
+        assert!(keys(&page).contains(&"bluetooth.nofile".to_string()));
+        page.picking.as_mut().unwrap().1 = vec![PathBuf::from("Documents").join("a.txt")];
+        assert!(keys(&page).contains(&"bluetooth.file/0".to_string()));
+        assert!(page.action("bluetooth.file/9", "", &mut Values::default()).is_err());
+        assert!(page.action("bluetooth.file/0", "", &mut Values::default()).is_ok());
+        assert!(page.picking.is_none() && keys(&page).contains(&"bluetooth.stop".to_string()));
+        // No service here: the transfer ends by itself and says why.
+        let t = page.transfer.as_mut().unwrap();
+        while !t.shown.finished() {
+            t.shown = t.progress.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        assert!(matches!(t.shown, Progress::Failed(_)), "{:?}", t.shown);
+        assert!(!page.busy() && keys(&page).contains(&"bluetooth.receive".to_string()));
+    }
+
+    #[test]
+    fn the_newest_files_are_offered_first() {
+        let dir = std::env::temp_dir().join(format!("shz-bt-recent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for (i, name) in ["old", "new", ".hidden", "desktop.ini"].iter().enumerate() {
+            let file = std::fs::File::create(dir.join(name)).unwrap();
+            let at = std::time::UNIX_EPOCH + Duration::from_secs(1000 + i as u64);
+            file.set_modified(at).unwrap();
+        }
+        assert_eq!(recent(std::slice::from_ref(&dir)), [dir.join("new"), dir.join("old")]);
     }
 
     #[test]

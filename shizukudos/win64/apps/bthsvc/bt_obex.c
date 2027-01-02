@@ -159,6 +159,21 @@ static void reply_when_ready(struct bt_stack *s)
     if (code == RSP_SUCCESS) finished(s, 0);
 }
 
+/* Windows takes these names, with any extension, for devices. */
+static int device_name(const char *name)
+{
+    static const char names[][5] = { "con", "prn", "aux", "nul", "com#", "lpt#" };
+    unsigned i, k;
+    for (i = 0; i < sizeof names / sizeof names[0]; ++i) {
+        for (k = 0; names[i][k]; ++k) {
+            const char c = name[k] >= 'A' && name[k] <= 'Z' ? (char)(name[k] + 32) : name[k];
+            if (names[i][k] == '#' ? c < '0' || c > '9' : c != names[i][k]) break;
+        }
+        if (!names[i][k] && (!name[k] || name[k] == '.')) return 1;
+    }
+    return 0;
+}
+
 /* Only the last path component, without control characters or characters Windows file names may not have. */
 static void take_name(struct bt_opp *o, const uint8_t *p, uint32_t n)
 {
@@ -193,6 +208,10 @@ static void take_name(struct bt_opp *o, const uint8_t *p, uint32_t n)
     }
     while (at && (o->name[at - 1] == '.' || o->name[at - 1] == ' ')) --at;
     o->name[at] = 0;
+    if (device_name(o->name) && at + 2 <= sizeof o->name) {
+        memmove(o->name + 1, o->name, at + 1);
+        o->name[0] = '_';
+    }
 }
 
 static void put(struct bt_stack *s, const uint8_t *p, uint16_t n, int final)

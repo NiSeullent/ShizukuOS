@@ -511,6 +511,14 @@ static void files(void)
     CHECK(file_now().state == BT_FILE_RECEIVING);
     CHECK(bt_file_cancel(stack) == BT_OK && file_now().state == BT_FILE_FAILED && !file_now().buffered);
     sim_run(&sim, 5);
+    {
+        static const uint8_t device[] = { 0,'C', 0,'O', 0,'M', 0,'1', 0,'.', 0,'t', 0,0 };
+        CHECK(bt_file_receive(stack) == BT_OK);
+        sim_phone_sends(&sim, device, sizeof device, 10);
+        sim_run(&sim, 20);
+        CHECK(!strcmp(file_now().name, "_COM1.t") && drain(10, 100) == 10 && file_now().state == BT_FILE_DONE);
+        sim_run(&sim, 5);
+    }
     CHECK(bt_file_send(stack, &d.addr, "x", 30000) == BT_OK);
     sim_run(&sim, 10);
     CHECK(bt_power(stack, 0) == BT_OK && file_now().state == BT_FILE_FAILED);

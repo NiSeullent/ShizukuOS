@@ -6,7 +6,8 @@
  *   btctl scan [seconds]       search (default 10 s), then list
  *   btctl pair ADDRESS [keys]  pair and wait; asks the questions the pairing needs. "keys" then waits for the
  *                              letter A from the new keyboard, to show that it types. "tone" instead plays a test
- *                              tone through the new headphones and then waits for their play button.
+ *                              tone through the new headphones and then waits for their play button; "files" waits
+ *                              for a file from the new phone and sends it back.
  *   btctl send ADDRESS FILE    send a file to a paired phone or computer
  *   btctl receive [FOLDER]     wait for one to send a file, and save it (default: Downloads)
  *   btctl connect | disconnect | forget ADDRESS
@@ -193,15 +194,15 @@ static int transfer_failed(void)
     return 1;
 }
 
-static int send_file(const char *path)
+static WCHAR received_path[MAX_PATH + SHZBT_FILE_NAME + 16];
+
+static int send_file(const WCHAR *wide)
 {
     static uint8_t chunk[SHZBT_FILE_CHUNK];
-    WCHAR wide[MAX_PATH];
     const WCHAR *name;
     LARGE_INTEGER size;
     HANDLE file;
     DWORD have = 0, used = 0;
-    if (!MultiByteToWideChar(CP_ACP, 0, path, -1, wide, MAX_PATH)) { shz_puts("Bad file name.\n"); return 1; }
     file = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
     if (file == INVALID_HANDLE_VALUE || !GetFileSizeEx(file, &size)) { shz_puts("The file cannot be opened.\n"); return 1; }
     for (name = wide + lstrlenW(wide); name > wide && name[-1] != L'\\' && name[-1] != L'/'; --name) {}
@@ -267,17 +268,24 @@ static HANDLE create_new(const WCHAR *folder, const char *name, WCHAR *path)
     return INVALID_HANDLE_VALUE;
 }
 
+static const GUID downloads_id = { 0x374de290, 0x123f, 0x4565, { 0x91, 0x64, 0x39, 0xc4, 0x92, 0x5e, 0x46, 0x7b } };
+
 static int receive_file(const char *into)
 {
-    static WCHAR folder[MAX_PATH], path[MAX_PATH + SHZBT_FILE_NAME + 16];
+    static WCHAR folder[MAX_PATH];
+    WCHAR *const path = received_path;
     HANDLE file = INVALID_HANDLE_VALUE;
     DWORD written;
     if (into) {
         if (!MultiByteToWideChar(CP_ACP, 0, into, -1, folder, MAX_PATH)) return 1;
     } else {
         PWSTR p = 0;
-        if (SHGetKnownFolderPath(&FOLDERID_Downloads, 0, 0, &p) || !p) { shz_puts("No Downloads folder.\n"); return 1; }
-        lstrcpynW(folder, p, MAX_PATH);
+        if (!SHGetKnownFolderPath(&downloads_id, 0x8000 /* KF_FLAG_CREATE */, 0, &p) && p) {
+            lstrcpynW(folder, p, MAX_PATH);
+        } else {                                             /* a live boot has no account */
+            lstrcpynW(folder, L"C:\\SHZ\\Downloads", MAX_PATH);
+            CreateDirectoryW(folder, 0);
+        }
         CoTaskMemFree(p);
     }
     if (!file_call(SHZBT_FILE_RECEIVE)) return 1;
@@ -381,12 +389,18 @@ int main(int argc, char **argv)
     } else if (!strcmp(cmd, "receive")) {
         return receive_file(argc > 2 ? argv[2] : 0);
     } else if (!strcmp(cmd, "send") && argc > 3 && address_parse(argv[2], request.address)) {
-        return send_file(argv[3]);
+        static WCHAR wide[MAX_PATH];
+        if (!MultiByteToWideChar(CP_ACP, 0, argv[3], -1, wide, MAX_PATH)) { shz_puts("Bad file name.\n"); return 1; }
+        return send_file(wide);
     } else if (argc > 2 && address_parse(argv[2], a)) {
         if (!strcmp(cmd, "pair")) {
             const int rc = pair(a);
             if (rc || argc <= 3) return rc;
             if (!strcmp(argv[3], "keys")) return watch_keys();
+            if (!strcmp(argv[3], "files")) {
+                memcpy(request.address, a, 6);
+                return receive_file("C:\\SHZ") ? 1 : send_file(received_path);
+            }
             if (strcmp(argv[3], "tone")) return rc;
             return play_tone() ? 1 : watch_play();
         }
