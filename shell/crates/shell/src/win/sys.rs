@@ -88,6 +88,15 @@ pub fn events() -> Option<(u64, Vec<(u64, u32, String)>)> {
     Some((log.last_seq, list))
 }
 
+/// The alert sound.
+pub fn beep() {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBeep(kind: u32) -> i32;
+    }
+    unsafe { MessageBeep(0x40) };
+}
+
 /// Milliseconds since the last key or mouse input.
 pub fn idle_ms() -> Option<u32> {
     let mut info = [8u32, 0]; // LASTINPUTINFO { cbSize, dwTime }

@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * ShizukuOS 시계: analogue and digital local time, a month calendar, a stopwatch, a countdown timer and the time zone. */
+ * ShizukuOS 시계: analogue and digital local time, a month calendar, a stopwatch, a countdown timer, daily alarms and the
+ * time zone. The alarms and a running timer are kept in %APPDATA%\ShizukuOS\alarms.cfg; the shell rings them when this
+ * program is closed (shell/crates/apps/src/alarms.rs reads the same lines). */
 #include "appkit.h"
 
 double sin(double);
@@ -8,7 +10,10 @@ double cos(double);
 #define TWO_PI 6.28318530717958647692
 
 enum { TAB_CLOCK = 1, TAB_CALENDAR, TAB_STOPWATCH, TAB_TIMER, SW_START, SW_LAP, SW_RESET, TM_START, TM_RESET,
-       TM_ADD1, TM_ADD5, TM_ADD10, TM_SUB1, TM_SEC, CAL_PREV, CAL_NEXT, CAL_TODAY, TAB_ZONE, ZONE_FIRST = 100 };
+       TM_ADD1, TM_ADD5, TM_ADD10, TM_SUB1, TM_SEC, CAL_PREV, CAL_NEXT, CAL_TODAY, TAB_ZONE, TAB_ALARM,
+       AL_HOUR_DOWN, AL_HOUR_UP, AL_MINUTE_DOWN, AL_MINUTE_UP, AL_ADD, ZONE_FIRST = 100, AL_TOGGLE = 200,
+       AL_DELETE = 220 };
+#define ALARMS 6
 
 /* Windows time zone key names (kernel32/k32_zone.c keeps the list and the rules) and what the user reads. */
 static const struct { const WCHAR *key, *label; } ZONES[] = {
@@ -44,6 +49,84 @@ static ULONGLONG sw_base, sw_accum, laps[64];
 static int sw_running, lap_n;
 static ULONGLONG tm_total = 5 * 60 * 1000, tm_left = 5 * 60 * 1000, tm_base;
 static int tm_running, tm_rang;
+static struct { int hour, minute, on; } alarms[ALARMS];
+static int alarm_n, al_hour = 7, al_minute, alarm_failed;
+static unsigned long long tm_end;          /* the running timer's end, seconds after 1970; 0 = none */
+
+static unsigned long long unix_now(void)
+{
+    FILETIME f;
+    GetSystemTimeAsFileTime(&f);
+    return (((unsigned long long)f.dwHighDateTime << 32 | f.dwLowDateTime) - 116444736000000000ULL) / 10000000ULL;
+}
+
+static int alarm_path(WCHAR *path, int make)
+{
+    const DWORD n = GetEnvironmentVariableW(L"APPDATA", path, MAX_PATH - 32);
+    if (!n || n >= MAX_PATH - 32) return 0;
+    lstrcatW(path, L"\\ShizukuOS");
+    if (make) CreateDirectoryW(path, NULL);
+    lstrcatW(path, L"\\alarms.cfg");
+    return 1;
+}
+
+static void alarms_save(void)
+{
+    WCHAR path[MAX_PATH];
+    char text[512];
+    int i, n = 0;
+    DWORD put = 0;
+    HANDLE f;
+    alarm_failed = 1;
+    if (!alarm_path(path, 1)) return;
+    for (i = 0; i < alarm_n; ++i) n += wsprintfA(text + n, "a %d %d %d\n", alarms[i].hour, alarms[i].minute, alarms[i].on);
+    if (tm_end) n += wsprintfA(text + n, "t %I64u\n", tm_end);
+    f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    alarm_failed = !WriteFile(f, text, (DWORD)n, &put, NULL) || put != (DWORD)n;
+    CloseHandle(f);
+}
+
+static unsigned long long number(const char **s)
+{
+    unsigned long long v = 0;
+    while (**s == ' ') ++*s;
+    while (**s >= '0' && **s <= '9') v = v * 10 + (unsigned)(*(*s)++ - '0');
+    return v;
+}
+
+static void alarms_load(void)
+{
+    WCHAR path[MAX_PATH];
+    char text[512];
+    const char *s = text;
+    DWORD got = 0;
+    HANDLE f;
+    if (!alarm_path(path, 0)) return;
+    f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    if (!ReadFile(f, text, sizeof text - 1, &got, NULL)) got = 0;
+    CloseHandle(f);
+    text[got] = 0;
+    while (*s) {
+        const char kind = *s++;
+        if (kind == 'a' && alarm_n < ALARMS) {
+            alarms[alarm_n].hour = (int)(number(&s) % 24);
+            alarms[alarm_n].minute = (int)(number(&s) % 60);
+            alarms[alarm_n].on = number(&s) != 0;
+            ++alarm_n;
+        } else if (kind == 't') {
+            const unsigned long long end = number(&s), now = unix_now();
+            if (end > now) {                                /* still running: show it again */
+                tm_end = end;
+                tm_total = tm_left = (end - now) * 1000;
+                tm_base = GetTickCount64();
+                tm_running = 1;
+            }
+        }
+        while (*s && *s++ != '\n') {}
+    }
+}
 
 static ULONGLONG sw_now(void) { return sw_accum + (sw_running ? GetTickCount64() - sw_base : 0); }
 
@@ -238,19 +321,53 @@ static void paint_timer(void)
     ak_button_add(&cv, &bs, cv.w / 2 + 4, y + 46, 122, 42, TM_RESET, L"다시 설정", AK_NORMAL, 15);
 }
 
+static void hm(WCHAR *t, int cap, int hour, int minute)
+{
+    t[0] = 0;
+    ak_cat_u(t, cap, (unsigned)hour, 2);
+    ak_cat(t, cap, L":");
+    ak_cat_u(t, cap, (unsigned)minute, 2);
+}
+
+static void paint_alarm(void)
+{
+    WCHAR t[16];
+    int i, y;
+    const int mid = cv.w / 2;
+    hm(t, 16, al_hour, al_minute);
+    ak_text(&cv, 0, BAR + 14, cv.w, 64, t, 52, AK_SEMIBOLD, AK_TEXT, DT_CENTER);
+    ak_button_add(&cv, &bs, mid - 178, BAR + 86, 84, 32, AL_HOUR_DOWN, L"−1시간", AK_NORMAL, 13);
+    ak_button_add(&cv, &bs, mid - 88, BAR + 86, 84, 32, AL_HOUR_UP, L"+1시간", AK_NORMAL, 13);
+    ak_button_add(&cv, &bs, mid + 4, BAR + 86, 84, 32, AL_MINUTE_DOWN, L"−5분", AK_NORMAL, 13);
+    ak_button_add(&cv, &bs, mid + 94, BAR + 86, 84, 32, AL_MINUTE_UP, L"+5분", AK_NORMAL, 13);
+    ak_button_add(&cv, &bs, mid - 70, BAR + 130, 140, 40, AL_ADD, L"알람 추가", AK_PRIMARY, 15);
+    ak_text(&cv, 22, BAR + 180, cv.w - 44, 22,
+            alarm_failed ? L"알람을 저장할 수 없습니다" : alarm_n ? L"매일 울립니다. 시계를 닫아도 울립니다." : L"알람이 없습니다",
+            12, 0, alarm_failed ? AK_DANGER : AK_MUTED, DT_CENTER);
+    for (i = 0, y = BAR + 210; i < alarm_n; ++i, y += 46) {
+        ak_card(&cv, 22, y, cv.w - 44, 40, 8);
+        hm(t, 16, alarms[i].hour, alarms[i].minute);
+        ak_text(&cv, 40, y, 120, 40, t, 20, AK_SEMIBOLD, alarms[i].on ? AK_TEXT : AK_MUTED, DT_LEFT);
+        ak_button_add(&cv, &bs, cv.w - 178, y + 5, 70, 30, AL_TOGGLE + i, alarms[i].on ? L"켜짐" : L"꺼짐",
+                      alarms[i].on ? AK_PRIMARY : AK_NORMAL, 13);
+        ak_button_add(&cv, &bs, cv.w - 100, y + 5, 66, 30, AL_DELETE + i, L"삭제", AK_NORMAL, 13);
+    }
+}
+
 static void paint(void)
 {
-    static const WCHAR *const names[5] = {L"시계", L"달력", L"스톱워치", L"타이머", L"시간대"};
-    static const int ids[5] = {TAB_CLOCK, TAB_CALENDAR, TAB_STOPWATCH, TAB_TIMER, TAB_ZONE};
+    static const WCHAR *const names[6] = {L"시계", L"달력", L"스톱워치", L"타이머", L"알람", L"시간대"};
+    static const int ids[6] = {TAB_CLOCK, TAB_CALENDAR, TAB_STOPWATCH, TAB_TIMER, TAB_ALARM, TAB_ZONE};
     int tw = cv.w - 40 > 420 ? 420 : cv.w - 40;
     ak_clear(&cv, AK_BG);
     ak_buttons_reset(&bs);
     ak_toolbar(&cv, BAR);
-    ak_segmented(&cv, &bs, (cv.w - tw) / 2, 11, tw, 36, 5, ids, names, tab);
+    ak_segmented(&cv, &bs, (cv.w - tw) / 2, 11, tw, 36, 6, ids, names, tab);
     if (tab == TAB_CLOCK) paint_clock();
     else if (tab == TAB_CALENDAR) paint_calendar();
     else if (tab == TAB_STOPWATCH) paint_stopwatch();
     else if (tab == TAB_ZONE) paint_zone();
+    else if (tab == TAB_ALARM) paint_alarm();
     else paint_timer();
 }
 
@@ -268,7 +385,27 @@ static void tm_adjust(long long delta_ms)
 static void press(int id)
 {
     SYSTEMTIME now;
-    if ((id >= TAB_CLOCK && id <= TAB_TIMER) || id == TAB_ZONE) tab = id;
+    if ((id >= TAB_CLOCK && id <= TAB_TIMER) || id == TAB_ZONE || id == TAB_ALARM) tab = id;
+    else if (id == AL_HOUR_DOWN) al_hour = (al_hour + 23) % 24;
+    else if (id == AL_HOUR_UP) al_hour = (al_hour + 1) % 24;
+    else if (id == AL_MINUTE_DOWN) al_minute = (al_minute + 55) % 60;
+    else if (id == AL_MINUTE_UP) al_minute = (al_minute + 5) % 60;
+    else if (id == AL_ADD) {
+        if (alarm_n < ALARMS) {
+            alarms[alarm_n].hour = al_hour;
+            alarms[alarm_n].minute = al_minute;
+            alarms[alarm_n++].on = 1;
+            alarms_save();
+        }
+    } else if (id >= AL_TOGGLE && id < AL_TOGGLE + alarm_n) {
+        alarms[id - AL_TOGGLE].on ^= 1;
+        alarms_save();
+    } else if (id >= AL_DELETE && id < AL_DELETE + alarm_n) {
+        int i;
+        for (i = id - AL_DELETE; i + 1 < alarm_n; ++i) alarms[i] = alarms[i + 1];
+        --alarm_n;
+        alarms_save();
+    }
     else if (id >= ZONE_FIRST && id < ZONE_FIRST + NZONES) {
         DYNAMIC_TIME_ZONE_INFORMATION d;
         memset(&d, 0, sizeof d);
@@ -283,9 +420,13 @@ static void press(int id)
     } else if (id == SW_LAP) { if (sw_running && lap_n < 64) laps[lap_n++] = sw_now(); }
     else if (id == SW_RESET) { sw_running = 0; sw_accum = 0; lap_n = 0; }
     else if (id == TM_START) {
-        if (tm_running) { tm_left = tm_now(); tm_running = 0; }
-        else if (tm_left) { tm_base = GetTickCount64(); tm_running = 1; tm_rang = 0; }
-    } else if (id == TM_RESET) { tm_running = 0; tm_left = tm_total; tm_rang = 0; }
+        if (tm_running) { tm_left = tm_now(); tm_running = 0; tm_end = 0; alarms_save(); }
+        else if (tm_left) {
+            tm_base = GetTickCount64(); tm_running = 1; tm_rang = 0;
+            tm_end = unix_now() + (tm_left + 999) / 1000;
+            alarms_save();
+        }
+    } else if (id == TM_RESET) { tm_running = 0; tm_left = tm_total; tm_rang = 0; tm_end = 0; alarms_save(); }
     else if (id == TM_ADD1) tm_adjust(60000);
     else if (id == TM_ADD5) tm_adjust(300000);
     else if (id == TM_ADD10) tm_adjust(600000);
@@ -351,6 +492,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 int main(void)
 {
     press(CAL_TODAY);
+    alarms_load();
     if (!ak_window(L"ShzClock", L"시계", proc, 460, 560, WS_OVERLAPPEDWINDOW)) return 1;
     return ak_run();
 }
