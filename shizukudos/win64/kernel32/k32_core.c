@@ -55,7 +55,7 @@ K32API BOOL WINAPI TerminateProcess(HANDLE h, UINT code)
 
 K32API BOOL WINAPI GetExitCodeProcess(HANDLE h, LPDWORD code)
 {
-    struct { LONG64 exit_status; ULONG64 peb, aff; LONG64 prio; ULONG64 pid, ppid; } b;
+    struct { LONG_PTR exit_status; ULONG_PTR peb, aff; LONG_PTR prio; ULONG_PTR pid, ppid; } b;
     NTSTATUS st = NtQueryInformationProcess(h, 0, &b, sizeof b, 0);
     if (st) { k32_nt_error(st); return FALSE; }
     *code = (DWORD)b.exit_status == 0x103 ? STILL_ACTIVE : (DWORD)b.exit_status;
@@ -64,7 +64,7 @@ K32API BOOL WINAPI GetExitCodeProcess(HANDLE h, LPDWORD code)
 
 K32API BOOL WINAPI GetExitCodeThread(HANDLE h, LPDWORD code)
 {
-    struct { LONG64 exit_status; ULONG64 teb, pid, tid, aff; LONG prio, base; } b;
+    struct { LONG_PTR exit_status; ULONG_PTR teb, pid, tid, aff; LONG prio, base; } b;
     NTSTATUS st = NtQueryInformationThread(h, 0, &b, sizeof b, 0);
     if (st) { k32_nt_error(st); return FALSE; }
     *code = (DWORD)b.exit_status == 0x103 ? STILL_ACTIVE : (DWORD)b.exit_status;
@@ -74,7 +74,7 @@ K32API BOOL WINAPI GetExitCodeThread(HANDLE h, LPDWORD code)
 K32API BOOL WINAPI SwitchToThread(void) { return NtYieldExecution() != STATUS_NO_YIELD_PERFORMED; }
 K32API int WINAPI GetThreadPriority(HANDLE h)
 {
-    struct { LONG64 exit_status; ULONG64 teb, pid, tid, aff; LONG prio, base; } b;
+    struct { LONG_PTR exit_status; ULONG_PTR teb, pid, tid, aff; LONG prio, base; } b;
     NTSTATUS st = NtQueryInformationThread(h, 0, &b, sizeof b, 0);
     if (st) { k32_nt_error(st); return THREAD_PRIORITY_ERROR_RETURN; }
     if (b.base == -16) return THREAD_PRIORITY_IDLE;
@@ -320,21 +320,21 @@ K32API VOID WINAPI WakeByAddressAll(PVOID a) { RtlWakeAddressAll(a); }
 typedef struct { PVOID Ptr; } K32_INIT_ONCE;
 K32API BOOL WINAPI InitOnceExecuteOnce(PINIT_ONCE once, PINIT_ONCE_FN fn, PVOID param, LPVOID *ctx)
 {
-    volatile LONG64 *state = (volatile LONG64 *)&once->Ptr;
+    volatile LONG_PTR *state = (volatile LONG_PTR *)&once->Ptr;
     for (;;) {
-        LONG64 s = *state;
-        if ((s & 3) == 2) { if (ctx) *ctx = (LPVOID)(s & ~3ll); return TRUE; }
+        LONG_PTR s = *state;
+        if ((s & 3) == 2) { if (ctx) *ctx = (LPVOID)(s & ~(LONG_PTR)3); return TRUE; }
         if (s == 0 && __sync_bool_compare_and_swap(state, 0, 1)) {
             LPVOID c = 0;
             if (!fn(once, param, &c)) { *state = 0; RtlWakeAddressAll((PVOID)state); shz_set_last_error(ERROR_GEN_FAILURE); return FALSE; }
-            *state = ((LONG64)(uintptr_t)c & ~3ll) | 2;
+            *state = ((LONG_PTR)(uintptr_t)c & ~(LONG_PTR)3) | 2;
             RtlWakeAddressAll((PVOID)state);
             if (ctx) *ctx = c;
             return TRUE;
         }
         {
-            LONG64 seen = s;
-            RtlWaitOnAddress(state, &seen, 8, 0);
+            LONG_PTR seen = s;
+            RtlWaitOnAddress(state, &seen, sizeof seen, 0);
         }
     }
 }
@@ -344,28 +344,28 @@ K32API VOID WINAPI InitOnceInitialize(PINIT_ONCE once) { once->Ptr = 0; }
  * context), 3 asynchronous initialisation running (any number of threads may race; the first InitOnceComplete wins). */
 K32API BOOL WINAPI InitOnceBeginInitialize(LPINIT_ONCE once, DWORD flags, PBOOL pending, LPVOID *ctx)
 {
-    volatile LONG64 *state = (volatile LONG64 *)&once->Ptr;
+    volatile LONG_PTR *state = (volatile LONG_PTR *)&once->Ptr;
     if (!pending || (flags & ~(DWORD)(INIT_ONCE_CHECK_ONLY | INIT_ONCE_ASYNC))) { shz_set_last_error(ERROR_INVALID_PARAMETER); return FALSE; }
     if (flags & INIT_ONCE_CHECK_ONLY) {
-        LONG64 s = *state;
+        LONG_PTR s = *state;
         if (flags & INIT_ONCE_ASYNC) { shz_set_last_error(ERROR_INVALID_PARAMETER); return FALSE; }
         if ((s & 3) != 2) { shz_set_last_error(ERROR_GEN_FAILURE); return FALSE; }
-        if (ctx) *ctx = (LPVOID)(s & ~3ll);
+        if (ctx) *ctx = (LPVOID)(s & ~(LONG_PTR)3);
         *pending = FALSE;
         return TRUE;
     }
     for (;;) {
-        LONG64 s = *state;
+        LONG_PTR s = *state;
         switch (s & 3) {
         case 0:
             if (__sync_bool_compare_and_swap(state, 0, (flags & INIT_ONCE_ASYNC) ? 3 : 1)) { *pending = TRUE; return TRUE; }
             break;
         case 1:                                                /* someone else initialises synchronously: wait for it */
             if (flags & INIT_ONCE_ASYNC) { shz_set_last_error(ERROR_INVALID_PARAMETER); return FALSE; }
-            { LONG64 seen = s; RtlWaitOnAddress(state, &seen, 8, 0); }
+            { LONG_PTR seen = s; RtlWaitOnAddress(state, &seen, sizeof seen, 0); }
             break;
         case 2:
-            if (ctx) *ctx = (LPVOID)(s & ~3ll);
+            if (ctx) *ctx = (LPVOID)(s & ~(LONG_PTR)3);
             *pending = FALSE;
             return TRUE;
         default:                                               /* 3: asynchronous initialisation in progress */
@@ -378,17 +378,17 @@ K32API BOOL WINAPI InitOnceBeginInitialize(LPINIT_ONCE once, DWORD flags, PBOOL 
 
 K32API BOOL WINAPI InitOnceComplete(LPINIT_ONCE once, DWORD flags, LPVOID ctx)
 {
-    volatile LONG64 *state = (volatile LONG64 *)&once->Ptr;
-    LONG64 v;
+    volatile LONG_PTR *state = (volatile LONG_PTR *)&once->Ptr;
+    LONG_PTR v;
     if (((ULONG_PTR)ctx & 3) || (flags & ~(DWORD)(INIT_ONCE_ASYNC | INIT_ONCE_INIT_FAILED))) { shz_set_last_error(ERROR_INVALID_PARAMETER); return FALSE; }
     if (flags & INIT_ONCE_INIT_FAILED) {
         if (ctx || (flags & INIT_ONCE_ASYNC)) { shz_set_last_error(ERROR_INVALID_PARAMETER); return FALSE; }
         v = 0;                                                 /* back to "new": the next caller initialises again */
     } else {
-        v = (LONG64)(ULONG_PTR)ctx | 2;
+        v = (LONG_PTR)(ULONG_PTR)ctx | 2;
     }
     for (;;) {
-        LONG64 s = *state;
+        LONG_PTR s = *state;
         if ((s & 3) == 1) {
             if (__sync_bool_compare_and_swap(state, s, v)) { RtlWakeAddressAll((PVOID)state); return TRUE; }
         } else if ((s & 3) == 3) {

@@ -181,6 +181,7 @@ int32_t __stdcall NtQuerySystemInformation(uintptr_t cls, uintptr_t buf, uintptr
         return put(buf, len, retlen, out, sizeof out);
     }
     if (cls == 5) return ST_INVALID_CLASS;           /* SystemProcessInformation: its records are not converted */
+    if (cls == 0x1005) return CALL(NtQuerySystemInformation, 5, buf, len, retlen);  /* kernel32: the x64 records, raw */
     return CALL(NtQuerySystemInformation, cls, buf, len, retlen);
 }
 

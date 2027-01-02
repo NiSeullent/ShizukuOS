@@ -209,9 +209,10 @@ K32API PVOID WINAPI ResolveDelayLoadedAPI(PVOID base, const SHZ_DELAYLOAD_DESCRI
 /* ---------------------------------------------------------------- WOW64: this system runs 64-bit processes only */
 K32API BOOL WINAPI IsWow64Process2(HANDLE process, USHORT *machine, USHORT *native)
 {
-    (void)process;
+    BOOL wow = FALSE;
     if (!machine) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    *machine = IMAGE_FILE_MACHINE_UNKNOWN;
+    if (!IsWow64Process(process, &wow)) return FALSE;
+    *machine = wow ? IMAGE_FILE_MACHINE_I386 : IMAGE_FILE_MACHINE_UNKNOWN;
     if (native) *native = IMAGE_FILE_MACHINE_AMD64;
     return TRUE;
 }

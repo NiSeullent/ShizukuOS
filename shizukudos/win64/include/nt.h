@@ -204,15 +204,15 @@ typedef struct _SHZ_PEB_LDR_DATA {
 } SHZ_PEB_LDR_DATA;
 
 /* PEB fields we use (documented offsets). */
-#define PEB_IMAGE_BASE(peb) (*(PVOID *)((peb) + SHZ_ARCH(0x10, 0x08)))
-#define PEB_LDR(peb) (*(SHZ_PEB_LDR_DATA **)((peb) + SHZ_ARCH(0x18, 0x0c)))
-#define PEB_PARAMS(peb) (*(PUCHAR *)((peb) + SHZ_ARCH(0x20, 0x10)))
-#define PEB_PROCESS_HEAP(peb) (*(PVOID *)((peb) + SHZ_ARCH(0x30, 0x18)))
-#define PEB_LOADER_LOCK(peb) (*(PVOID *)((peb) + SHZ_ARCH(0x110, 0xa0)))
-#define PEB_OS_MAJOR(peb) (*(ULONG *)((peb) + SHZ_ARCH(0x118, 0xa4)))
-#define PEB_OS_MINOR(peb) (*(ULONG *)((peb) + SHZ_ARCH(0x11c, 0xa8)))
-#define PEB_OS_BUILD(peb) (*(USHORT *)((peb) + SHZ_ARCH(0x120, 0xac)))
-#define PEB_OS_CSD(peb) (*(const WORD *)((peb) + SHZ_ARCH(0x122, 0xae)))
+#define PEB_IMAGE_BASE(peb) (*(PVOID *)((uintptr_t)(peb) + SHZ_ARCH(0x10, 0x08)))
+#define PEB_LDR(peb) (*(SHZ_PEB_LDR_DATA **)((uintptr_t)(peb) + SHZ_ARCH(0x18, 0x0c)))
+#define PEB_PARAMS(peb) (*(PUCHAR *)((uintptr_t)(peb) + SHZ_ARCH(0x20, 0x10)))
+#define PEB_PROCESS_HEAP(peb) (*(PVOID *)((uintptr_t)(peb) + SHZ_ARCH(0x30, 0x18)))
+#define PEB_LOADER_LOCK(peb) (*(PVOID *)((uintptr_t)(peb) + SHZ_ARCH(0x110, 0xa0)))
+#define PEB_OS_MAJOR(peb) (*(ULONG *)((uintptr_t)(peb) + SHZ_ARCH(0x118, 0xa4)))
+#define PEB_OS_MINOR(peb) (*(ULONG *)((uintptr_t)(peb) + SHZ_ARCH(0x11c, 0xa8)))
+#define PEB_OS_BUILD(peb) (*(USHORT *)((uintptr_t)(peb) + SHZ_ARCH(0x120, 0xac)))
+#define PEB_OS_CSD(peb) (*(const WORD *)((uintptr_t)(peb) + SHZ_ARCH(0x122, 0xae)))
 
 /* RTL_USER_PROCESS_PARAMETERS fields. */
 #define PP_CWD_LENGTH SHZ_ARCH(0x38, 0x24)
@@ -222,7 +222,7 @@ typedef struct _SHZ_PEB_LDR_DATA {
 #define PP_STDERR SHZ_ARCH(0x30, 0x20)
 #define PP_COMMAND_LINE_BUFFER SHZ_ARCH(0x78, 0x44)
 #define PP_ENVIRONMENT SHZ_ARCH(0x80, 0x48)
-#define PEB_OS_PLATFORM(peb) (*(ULONG *)((peb) + SHZ_ARCH(0x124, 0xb0)))
+#define PEB_OS_PLATFORM(peb) (*(ULONG *)((uintptr_t)(peb) + SHZ_ARCH(0x124, 0xb0)))
 
 /* ntdll internals shared between its translation units. */
 void ShzInitHeap(void);

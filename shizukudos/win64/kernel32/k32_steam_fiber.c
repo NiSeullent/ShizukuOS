@@ -27,10 +27,18 @@
 #define HAS_FIBER_DATA 4
 #define FIBER_MAGIC 0x53485a4649424552ull
 
+#ifdef __i386__
+typedef struct __attribute__((aligned(16))) {
+    uint32_t rsp, ebx, ebp, esi, edi, chain;      /* rsp holds ESP; chain is the SEH list head, FS:[0] */
+    uint32_t padding[14];
+    unsigned char fp[512];
+} fiber_context;
+#else
 typedef struct __attribute__((aligned(16))) {
     uint64_t rsp, rbx, rbp, rsi, rdi, r12, r13, r14, r15, padding;
     unsigned char fp[512];
 } fiber_context;
+#endif
 
 typedef struct __attribute__((aligned(16))) {
     PVOID parameter;                         /* GetFiberData dereferences this first word */
@@ -50,6 +58,32 @@ _Static_assert(sizeof(fiber_context) == 592, "fiber assembly context size");
 _Static_assert(offsetof(shz_fiber, parameter) == 0, "GetFiberData ABI");
 _Static_assert(offsetof(shz_fiber, context) % 16 == 0, "FXSAVE requires 16-byte alignment");
 
+#ifdef __i386__
+/* stdcall(old, target). As below, with the exception handler list of the running stack switched along. */
+static void __attribute__((naked, noinline)) WINAPI switch_context(fiber_context *old, fiber_context *next)
+{
+    __asm__ volatile(
+        "movl 4(%esp), %ecx\n\t"
+        "movl 8(%esp), %edx\n\t"
+        "movl %esp, 0(%ecx)\n\t"
+        "movl %ebx, 4(%ecx)\n\t"
+        "movl %ebp, 8(%ecx)\n\t"
+        "movl %esi, 12(%ecx)\n\t"
+        "movl %edi, 16(%ecx)\n\t"
+        "movl %fs:0, %eax\n\t"
+        "movl %eax, 20(%ecx)\n\t"
+        "fxsave 80(%ecx)\n\t"
+        "fxrstor 80(%edx)\n\t"
+        "movl 4(%edx), %ebx\n\t"
+        "movl 8(%edx), %ebp\n\t"
+        "movl 12(%edx), %esi\n\t"
+        "movl 16(%edx), %edi\n\t"
+        "movl 20(%edx), %eax\n\t"
+        "movl %eax, %fs:0\n\t"
+        "movl 0(%edx), %esp\n\t"
+        "ret $8\n\t");
+}
+#else
 /* Win64 ABI: RCX = old context, RDX = target context. Saving the actual RSP
  * retains the caller's return address. The target resumes via RET; a new fiber
  * gets the same normal-entry alignment and 32-byte caller home area. FXSAVE64
@@ -80,6 +114,7 @@ static void __attribute__((naked, noinline)) WINAPI switch_context(fiber_context
         "movq 0(%rdx), %rsp\n\t"
         "ret\n\t");
 }
+#endif
 
 static shz_fiber *current_fiber(void)
 {
@@ -89,7 +124,7 @@ static shz_fiber *current_fiber(void)
 
 static void save_teb(shz_fiber *fiber)
 {
-    const uint64_t teb = shz_teb();
+    const uintptr_t teb = shz_teb();
     fiber->stack_base = *(PVOID *)(teb + TEB_STACK_BASE);
     fiber->stack_limit = *(PVOID *)(teb + TEB_STACK_LIMIT);
     fiber->actctx = *(PVOID *)(teb + TEB_ACTCTX_STACK);
@@ -99,7 +134,7 @@ static void save_teb(shz_fiber *fiber)
 
 static void restore_teb(shz_fiber *fiber)
 {
-    const uint64_t teb = shz_teb();
+    const uintptr_t teb = shz_teb();
     *(PVOID *)(teb + TEB_STACK_BASE) = fiber->stack_base;
     *(PVOID *)(teb + TEB_STACK_LIMIT) = fiber->stack_limit;
     *(PVOID *)(teb + TEB_DEALLOCATION_STACK) = fiber->stack_allocation;
@@ -165,7 +200,7 @@ K32API LPVOID WINAPI CreateFiberEx(SIZE_T commit, SIZE_T reserve, DWORD flags,
     if ((flags & ~FIBER_FLAG_FLOAT_SWITCH) || !start) { shz_set_last_error(ERROR_INVALID_PARAMETER); return 0; }
     if (!reserve) {
         const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)GetModuleHandleW(0);
-        const IMAGE_NT_HEADERS64 *nt = (const IMAGE_NT_HEADERS64 *)((const char *)dos + dos->e_lfanew);
+        const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)((const char *)dos + dos->e_lfanew);
         reserve = nt->OptionalHeader.SizeOfStackReserve;
         if (!commit) commit = nt->OptionalHeader.SizeOfStackCommit;
     }
@@ -194,9 +229,19 @@ K32API LPVOID WINAPI CreateFiberEx(SIZE_T commit, SIZE_T reserve, DWORD flags,
     fiber->stack_allocation = memory;
     fiber->stack_base = (char *)memory + bytes;
     fiber->stack_limit = (char *)memory + 4096;
+#ifdef __i386__
+    {                                                      /* entry, then the two words `ret $8` drops, then no caller */
+        uint32_t *top = (uint32_t *)((char *)fiber->stack_base - 32);
+        top[0] = (uint32_t)(uintptr_t)fiber_entry;
+        top[1] = top[2] = top[3] = 0;
+        fiber->context.rsp = (uint32_t)(uintptr_t)top;
+        fiber->context.chain = 0xffffffffu;
+    }
+#else
     fiber->context.rsp = (uint64_t)fiber->stack_base - 48;
     *(uint64_t *)(ULONG_PTR)fiber->context.rsp = (uint64_t)(ULONG_PTR)fiber_entry;
     *(uint64_t *)(ULONG_PTR)(fiber->context.rsp + 8) = 0;  /* fiber_entry never returns */
+#endif
     *(USHORT *)(fiber->context.fp + 0) = 0x027f;          /* masked exceptions, Win64 default control */
     *(DWORD *)(fiber->context.fp + 24) = 0x1f80;          /* MXCSR, round to nearest */
     return fiber;

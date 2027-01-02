@@ -218,7 +218,7 @@ BOOL k32_rename_path(LPCWSTR from, LPCWSTR to, BOOL replace)
     HANDLE h;
     SHZ_IO_STATUS_BLOCK iosb;
     WCHAR nt[320];
-    struct { BYTE replace, pad[7]; HANDLE root; ULONG len; WCHAR name[300]; } ri;
+    struct { BYTE replace; HANDLE root; ULONG len; WCHAR name[300]; } ri;
     NTSTATUS st;
     size_t n;
     st = open_path(from, DELETE, FILE_OPEN_D, 0, &h, 0);
@@ -230,7 +230,7 @@ BOOL k32_rename_path(LPCWSTR from, LPCWSTR to, BOOL replace)
     ri.replace = replace != 0;
     ri.len = (ULONG)(n * 2);
     memcpy(ri.name, nt, n * sizeof(WCHAR));
-    st = NtSetInformationFile(h, &iosb, &ri, (ULONG)(20 + n * 2), 10);
+    st = NtSetInformationFile(h, &iosb, &ri, (ULONG)(offsetof(__typeof__(ri), name) + n * 2), 10);
     NtClose(h);
     if (st) { k32_nt_error(st); return FALSE; }
     return TRUE;

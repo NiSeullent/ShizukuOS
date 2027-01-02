@@ -88,7 +88,7 @@ K32API VOID WINAPI FreeLibraryAndExitThread(HMODULE m, DWORD code)
 /* ---------------------------------------------------------------- PSAPI (current process) */
 static int is_current_process(HANDLE h)
 {
-    struct { LONG64 es; ULONG64 peb, aff; LONG64 prio; ULONG64 pid, ppid; } b;
+    struct { LONG_PTR es; ULONG_PTR peb, aff; LONG_PTR prio; ULONG_PTR pid, ppid; } b;
     if (h == CURRENT_PROCESS) return 1;
     if (NtQueryInformationProcess(h, 0, &b, sizeof b, 0)) { shz_set_last_error(ERROR_INVALID_HANDLE); return 0; }
     if (b.pid != shz_pid()) { shz_set_last_error(ERROR_NOT_SUPPORTED); return 0; }
