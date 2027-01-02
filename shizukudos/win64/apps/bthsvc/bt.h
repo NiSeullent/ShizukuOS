@@ -70,6 +70,20 @@ enum {
     BT_E_AUTH = -6, BT_E_FAILED = -7, BT_E_FULL = -8, BT_E_REJECTED = -9, BT_E_UNSUPPORTED = -10
 };
 
+/* ---- one file at a time, either way (OBEX Object Push) ---- */
+#define BT_FILE_NAME 256                      /* UTF-8, zero terminated */
+enum { BT_FILE_IDLE = 0, BT_FILE_CONNECTING, BT_FILE_SENDING, BT_FILE_WAITING, BT_FILE_RECEIVING, BT_FILE_DONE,
+       BT_FILE_FAILED };
+struct bt_file_info {
+    uint32_t state, id;                       /* id changes with every transfer */
+    int error;                                /* BT_E_* when failed */
+    uint64_t size, done;                      /* size 0 while unknown; done: sent, or taken with bt_file_read */
+    uint32_t buffered;                        /* bytes held for bt_file_read, or not yet sent */
+    uint8_t sending;
+    struct bt_addr peer;
+    char name[BT_FILE_NAME];                  /* of a received file: one path component, safe for a file name */
+};
+
 struct bt_port {
     void *context;
     int  (*send)(void *context, uint8_t type, const uint8_t *packet, uint32_t length);   /* 0 = accepted */
@@ -113,6 +127,14 @@ int bt_hid_output(struct bt_stack *, uint32_t id, const uint8_t *report, uint32_
 /* 48 kHz stereo samples for the device named `id` by audio_start, at the rate they are to be heard. Returns the
  * frames taken (0: not playing). What the radio cannot carry in time is dropped. */
 uint32_t bt_audio_write(struct bt_stack *, uint32_t id, const int16_t *pcm, uint32_t frames);
+/* Sends `size` bytes under `name` to a paired device; feed them with bt_file_write as it takes them. */
+int bt_file_send(struct bt_stack *, const struct bt_addr *, const char *name, uint64_t size);
+uint32_t bt_file_write(struct bt_stack *, const uint8_t *data, uint32_t length);     /* bytes taken */
+/* Waits for a paired device to send one file; take its bytes with bt_file_read until the state is done. */
+int bt_file_receive(struct bt_stack *);
+uint32_t bt_file_read(struct bt_stack *, uint8_t *data, uint32_t capacity);
+int bt_file_cancel(struct bt_stack *);
+void bt_get_file(const struct bt_stack *, struct bt_file_info *);
 /* index 0.. until BT_E_NOT_FOUND */
 int  bt_get_device(const struct bt_stack *, uint32_t index, struct bt_device_info *);
 void bt_get_prompt(const struct bt_stack *, struct bt_prompt *);

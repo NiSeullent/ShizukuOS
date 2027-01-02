@@ -45,6 +45,7 @@
 #define SD_LPIB 0x04
 #define SD_CBL 0x08
 #define SD_LVI 0x0c
+#define SD_FIFOS 0x10
 #define SD_FMT 0x12
 #define SD_BDPL 0x18
 #define SD_BDPU 0x1c
@@ -522,6 +523,129 @@ static int hda_stop(void)
     mutex_unlock(&hda_lock);
     return rc;
 }
+
+/* ---------------------------------------------------------------- recording: one input stream, polled */
+#define CAP_PAGES 32u
+#define CAP_BYTES (CAP_PAGES * HDA_PAGE_BYTES)
+#define CAP_TAG 2u
+#define CAP_RING_MS (CAP_BYTES / 192u)                  /* 48 kHz stereo 16-bit: 192 bytes a millisecond */
+static struct {
+    uint64_t bdl_pa, page[CAP_PAGES];
+    hda_path path;
+    uint32_t rd;
+    uint64_t last_ms;
+    int probed, ok;
+} cap;
+
+static int cap_probe(void)
+{
+    audio_hw_info info;
+    if (hda_probe(&info)) return -1;
+    if (!cap.probed) {
+        cap.probed = 1;
+        cap.ok = ((rd16(R_GCAP) >> 8) & 0xfu) && hda_codec_select_input(&codec, &route, &cap.path);
+        if (cap.ok) kprintf("K64 audio: recording from pin %u (config %x) through ADC %u\n", cap.path.nid[cap.path.len - 1],
+                            codec.w[cap.path.nid[cap.path.len - 1]].config, cap.path.nid[0]);
+    }
+    return cap.ok ? 0 : -1;
+}
+
+static int cap_alloc(void)
+{
+    unsigned i;
+    volatile uint32_t *bdl;
+    if (cap.bdl_pa) return 0;
+    for (i = 0; i < CAP_PAGES; ++i) if (!(cap.page[i] = dma_page())) goto fail;
+    if (!(cap.bdl_pa = dma_page())) goto fail;
+    bdl = (volatile uint32_t *)p2v(cap.bdl_pa);
+    for (i = 0; i < CAP_PAGES; ++i) {
+        bdl[i * 4 + 0] = (uint32_t)cap.page[i];
+        bdl[i * 4 + 1] = (uint32_t)(cap.page[i] >> 32);
+        bdl[i * 4 + 2] = HDA_PAGE_BYTES;
+        bdl[i * 4 + 3] = 0;
+    }
+    fence();
+    return 0;
+fail:                                                   /* the engine never ran */
+    for (i = 0; i < CAP_PAGES; ++i) if (cap.page[i]) { pmm_free(cap.page[i]); cap.page[i] = 0; }
+    return -1;
+}
+
+static int cap_halt(void)                               /* the first input stream descriptor is at 0x80 */
+{
+    wr8(0x80 + SD_CTL, rd8(0x80 + SD_CTL) & (uint8_t)~SD_RUN);
+    return wait8(0x80 + SD_CTL, SD_RUN, 0, 10000) ? 0 : -1;
+}
+
+static int cap_start(void)
+{
+    const uint32_t sd = 0x80;
+    int rc = -1;
+    if (cap_probe()) return -1;
+    mutex_lock(&hda_lock);
+    if (cap_alloc() || cap_halt()) goto out;
+    if (hda_codec_program_input(&codec, &cap.path, CAP_TAG, HDA_FMT_48K_S16_STEREO, verb_io, 0)) goto out;
+    wr8(sd + SD_CTL, SD_SRST);
+    (void)wait8(sd + SD_CTL, SD_SRST, SD_SRST, 100);
+    wr8(sd + SD_CTL, 0);
+    if (!wait8(sd + SD_CTL, SD_SRST, 0, 10000)) goto out;
+    wr8(sd + SD_CTL_TAG, CAP_TAG << 4);
+    wr32(sd + SD_CBL, CAP_BYTES);
+    wr16(sd + SD_LVI, CAP_PAGES - 1u);
+    wr16(sd + SD_FMT, HDA_FMT_48K_S16_STEREO);
+    wr32(sd + SD_BDPL, (uint32_t)cap.bdl_pa);
+    wr32(sd + SD_BDPU, (uint32_t)(cap.bdl_pa >> 32));
+    wr8(sd + SD_STS, 0x1c);
+    fence();
+    wr8(sd + SD_CTL, SD_RUN);
+    cap.rd = 0;
+    cap.last_ms = stream_now(0);
+    rc = (rd8(sd + SD_CTL) & SD_RUN) ? 0 : -1;
+out:
+    mutex_unlock(&hda_lock);
+    return rc;
+}
+
+static uint32_t cap_read(int16_t *dst, uint32_t frames, uint32_t *lost)
+{
+    const uint32_t pos = (rd32(0x80 + SD_LPIB) % CAP_BYTES) & ~3u;
+    const uint32_t fifo = (rd16(0x80 + SD_FIFOS) + 4u) & ~3u;    /* bytes the position may be ahead of memory */
+    const uint64_t now = stream_now(0);
+    uint32_t avail, done = 0;
+    if (now - cap.last_ms + 20u >= CAP_RING_MS) {               /* the ring wrapped past us */
+        *lost = 1;
+        cap.rd = pos;
+        cap.last_ms = now;
+        return 0;
+    }
+    cap.last_ms = now;
+    avail = (pos + CAP_BYTES - cap.rd) % CAP_BYTES;
+    avail = avail > fifo ? (avail - fifo) / 4u : 0;
+    if (frames > avail) frames = avail;
+    __asm__ volatile("mfence" ::: "memory");
+    while (done < frames) {
+        const uint32_t at = cap.rd % HDA_PAGE_BYTES;
+        uint32_t n = (HDA_PAGE_BYTES - at) / 4u;
+        if (n > frames - done) n = frames - done;
+        memcpy(dst + done * 2u, (const uint8_t *)p2v(cap.page[cap.rd / HDA_PAGE_BYTES]) + at, n * 4u);
+        done += n;
+        cap.rd = (cap.rd + n * 4u) % CAP_BYTES;
+    }
+    return done;
+}
+
+static int cap_stop(void)
+{
+    int rc;
+    mutex_lock(&hda_lock);
+    rc = cap_halt();
+    (void)hda_codec_stop_input(&codec, &cap.path, verb_io, 0);
+    mutex_unlock(&hda_lock);
+    return rc;
+}
+
+static const audio_capture_backend hda_capture = { cap_probe, cap_start, cap_read, cap_stop };
+const audio_capture_backend *audio_hda_capture(void) { return &hda_capture; }
 
 static const audio_backend hda = { hda_probe, hda_slot_cpu, hda_slot_program, hda_irq_attach, hda_irq_detach,
                                    hda_start, hda_extend, hda_position, hda_pause, hda_stop, hda_irq_count };

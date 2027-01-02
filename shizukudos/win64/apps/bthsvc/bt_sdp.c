@@ -5,6 +5,8 @@
 
 #define UUID_HID 0x1124
 #define UUID_PNP 0x1200
+#define UUID_RFCOMM 0x0003
+#define UUID_OPP 0x1105
 
 enum { DE_UINT = 1, DE_UUID = 3, DE_TEXT = 4, DE_SEQ = 6, DE_ALT = 7 };
 
@@ -25,6 +27,15 @@ static int element(const uint8_t *p, uint32_t n, uint8_t *type, const uint8_t **
     *len = l;
     *total = hdr + l;
     return 1;
+}
+
+/* The 16-bit value of a UUID data element, or 0 for one outside the Bluetooth base UUID. */
+static uint16_t short_uuid(const uint8_t *d, uint32_t len)
+{
+    static const uint8_t base[12] = { 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB };
+    if (len == 2) return rd16be(d);
+    if ((len != 4 && len != 16) || rd16be(d) || (len == 16 && memcmp(d + 4, base, sizeof base))) return 0;
+    return rd16be(d + 2);
 }
 
 /* The value of attribute `id` in the first record that has it. `list` is the AttributeLists sequence. */
@@ -92,7 +103,7 @@ static void request(struct bt_stack *s, struct bt_chan *c)
     struct bt_sdp *q = &s->sdp;
     uint8_t p[5 + 3 + 3 + 2 + 5 + 17];
     uint16_t n = 5;
-    const uint16_t uuid = q->stage == 1 ? UUID_HID : UUID_PNP;
+    const uint16_t uuid = q->stage == 1 ? UUID_HID : q->stage == 2 ? UUID_PNP : UUID_OPP;
     p[0] = 0x06;                                                      /* ServiceSearchAttributeRequest */
     wr16be(p + 1, ++q->tid);
     p[n++] = 0x35; p[n++] = 3; p[n++] = 0x19; wr16be(p + n, uuid); n += 2;
@@ -120,13 +131,44 @@ void bt_sdp_open(struct bt_stack *s, struct bt_chan *c)
     request(s, c);
 }
 
+/* ProtocolDescriptorList: sequence of { protocol UUID, parameters }; RFCOMM's parameter is the server channel. */
+static uint8_t rfcomm_channel(const struct bt_sdp *q)
+{
+    uint8_t type;
+    const uint8_t *v, *body, *entry, *d;
+    uint32_t vlen, len, total, elen, etotal, dlen, dtotal;
+    v = attribute(q->data, q->length, 0x0004, &vlen);
+    if (!v || !element(v, vlen, &type, &body, &len, &total) || type != DE_SEQ) return 0;
+    while (len) {
+        if (!element(body, len, &type, &entry, &elen, &etotal) || type != DE_SEQ) return 0;
+        body += etotal; len -= etotal;
+        if (!element(entry, elen, &type, &d, &dlen, &dtotal) || type != DE_UUID) return 0;
+        if (short_uuid(d, dlen) != UUID_RFCOMM) continue;
+        entry += dtotal; elen -= dtotal;
+        if (!element(entry, elen, &type, &d, &dlen, &dtotal) || type != DE_UINT || dlen != 1) return 0;
+        return d[0];
+    }
+    return 0;
+}
+
+void bt_sdp_query_opp(struct bt_stack *s, struct bt_link *l)
+{
+    if (s->sdp.stage) return;
+    s->sdp.link = l;
+    s->sdp.stage = 3;
+    if (!bt_l2cap_connect(s, l, 0x0001, OWN_SDP_CLIENT)) { s->sdp.stage = 0; bt_obex_channel(s, l, 0); }
+}
+
 static void finish(struct bt_stack *s, struct bt_chan *c, int ok)
 {
     struct bt_link *l = s->sdp.link;
+    const uint8_t stage = s->sdp.stage;
+    const uint8_t channel = stage == 3 && ok ? rfcomm_channel(&s->sdp) : 0;
     s->sdp.stage = 0;
     s->sdp.link = 0;
     bt_l2cap_disconnect(s, c);
-    if (l) bt_classic_sdp_done(s, l, ok);
+    if (l && stage == 3) bt_obex_channel(s, l, channel);
+    else if (l) bt_classic_sdp_done(s, l, ok);
 }
 
 void bt_sdp_data(struct bt_stack *s, struct bt_chan *c, const uint8_t *p, uint16_t n)
@@ -150,6 +192,7 @@ void bt_sdp_data(struct bt_stack *s, struct bt_chan *c, const uint8_t *p, uint16
         request(s, c);
         return;
     }
+    if (q->stage == 3) { finish(s, c, 1); return; }
     if (q->stage == 1) {
         take_descriptor(q);
         q->stage = 2;
@@ -168,15 +211,18 @@ void bt_sdp_data(struct bt_stack *s, struct bt_chan *c, const uint8_t *p, uint16
 void bt_sdp_closed(struct bt_stack *s, struct bt_chan *c)
 {
     struct bt_link *l = s->sdp.link;
-    if (!s->sdp.stage || l != c->link) return;
+    const uint8_t stage = s->sdp.stage;
+    if (!stage || l != c->link) return;
     s->sdp.stage = 0;
     s->sdp.link = 0;
-    if (l && l->used) bt_classic_sdp_done(s, l, 0);
+    if (l && l->used && stage == 3) bt_obex_channel(s, l, 0);
+    else if (l && l->used) bt_classic_sdp_done(s, l, 0);
 }
 
 /* ---------------------------------------------------------------- the server
- * Two records: the audio source (headphones look for it) and the AVRCP target (where their buttons go). Only
- * ServiceSearchAttribute, which is what such devices ask with, returns them; the other requests find nothing. */
+ * Three records: the audio source (headphones look for it), the AVRCP target (where their buttons go) and the file
+ * transfer server (phones look for it before they send). Only ServiceSearchAttribute, which is what such devices ask
+ * with, returns them; the other requests find nothing. */
 #define U16(v) 0x09, (uint8_t)((v) >> 8), (uint8_t)(v)
 #define UUID16(v) 0x19, (uint8_t)((v) >> 8), (uint8_t)(v)
 #define RECORD(handle, class_id, psm, protocol, version, profile, profile_version) {                             \
@@ -187,26 +233,29 @@ void bt_sdp_closed(struct bt_stack *s, struct bt_chan *c)
     U16(0x0005), 0x35, 0x03, UUID16(0x1002),                                                                     \
     U16(0x0009), 0x35, 0x08, 0x35, 0x06, UUID16(profile), U16(profile_version),                                  \
     U16(0x0311), U16(0x0001) }
-#define RECORD_BYTES 66u
+#define RECORD_BYTES 68u                        /* the longest record */
 
 static const struct {
     uint16_t uuid[5];                          /* what a search pattern may name */
-    uint8_t record[RECORD_BYTES];
+    uint8_t length, record[RECORD_BYTES];
 } records[] = {
-    { { 0x110A, 0x110D, 0x0019, 0x0100, 0x1002 }, RECORD(0x01, 0x110A, 0x0019, 0x0019, 0x0103, 0x110D, 0x0103) },
+    { { 0x110A, 0x110D, 0x0019, 0x0100, 0x1002 }, 66,
+      RECORD(0x01, 0x110A, 0x0019, 0x0019, 0x0103, 0x110D, 0x0103) },
     /* Version 1.0: pass-through only, none of the later metadata commands. */
-    { { 0x110C, 0x110E, 0x0017, 0x0100, 0x1002 }, RECORD(0x02, 0x110C, PSM_AVCTP, 0x0017, 0x0100, 0x110E, 0x0100) },
+    { { 0x110C, 0x110E, 0x0017, 0x0100, 0x1002 }, 66,
+      RECORD(0x02, 0x110C, PSM_AVCTP, 0x0017, 0x0100, 0x110E, 0x0100) },
+    /* Object Push over RFCOMM, any kind of file. */
+    { { 0x1105, 0x0003, 0x0008, 0x0100, 0x1002 }, 68,
+      { 0x35, 0x42,
+        U16(0x0000), 0x0A, 0x00, 0x01, 0x00, 0x03,
+        U16(0x0001), 0x35, 0x03, UUID16(UUID_OPP),
+        U16(0x0004), 0x35, 0x11, 0x35, 0x03, UUID16(0x0100), 0x35, 0x05, UUID16(UUID_RFCOMM), 0x08, BT_OPP_CHANNEL,
+        0x35, 0x03, UUID16(0x0008),
+        U16(0x0005), 0x35, 0x03, UUID16(0x1002),
+        U16(0x0009), 0x35, 0x08, 0x35, 0x06, UUID16(UUID_OPP), U16(0x0100),
+        U16(0x0303), 0x35, 0x02, 0x08, 0xFF } },
 };
 #define RECORDS (sizeof records / sizeof records[0])
-
-/* The 16-bit value of a UUID data element, or 0 for one outside the Bluetooth base UUID. */
-static uint16_t short_uuid(const uint8_t *d, uint32_t len)
-{
-    static const uint8_t base[12] = { 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB };
-    if (len == 2) return rd16be(d);
-    if ((len != 4 && len != 16) || rd16be(d) || (len == 16 && memcmp(d + 4, base, sizeof base))) return 0;
-    return rd16be(d + 2);
-}
 
 /* Which records name every UUID of the pattern; a bit per record. */
 static uint32_t matching(const uint8_t *p, uint32_t n)
@@ -271,8 +320,8 @@ static void search_attribute(struct bt_stack *s, struct bt_chan *c, const uint8_
 
     for (i = 0; i < RECORDS; ++i)
         if (found & (1u << i)) {
-            memcpy(lists + size, records[i].record, RECORD_BYTES);
-            size += RECORD_BYTES;
+            memcpy(lists + size, records[i].record, records[i].length);
+            size += records[i].length;
         }
     lists[0] = 0x35;
     lists[1] = (uint8_t)(size - 2);

@@ -63,6 +63,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     scenario = take(&f);
     sim.legacy_le = scenario & 1;
     sim.headset = !!(scenario & 16);                     /* headphones instead of the keyboard: the AVDTP parsers */
+    sim.phone = !!(scenario & 64) && sim.headset;        /* a phone on that link: RFCOMM and OBEX */
     sim.mutate = mutate;
     sim.mutate_context = &f;
     f.skip = take(&f) & 63;
@@ -88,6 +89,20 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             static const int16_t pcm[2 * 160];
             (void)bt_audio_write(stack, sim.audio_id, pcm, 160);
             if (round == 16) sim_headset_suspends(&sim);
+        }
+        if (sim.phone && round >= 8) {
+            static const uint8_t name[] = { 0,'a', 0,'/', 0,'b', 0,0 };
+            uint8_t piece[700];
+            if (round == 8) {
+                if (scenario & 32) { (void)bt_file_receive(stack); sim_phone_sends(&sim, name, sizeof name, 9000); }
+                else if (bt_get_device(stack, 0, &d) == BT_OK) (void)bt_file_send(stack, &d.addr, "f", 9000);
+            }
+            memset(piece, (int)round, sizeof piece);
+            for (i = 0; i < 8; ++i) {
+                (void)bt_file_write(stack, piece, sizeof piece);
+                (void)bt_file_read(stack, piece, sizeof piece);
+                sim_run(&sim, 1);
+            }
         }
         if (sim.headset) {
             if (round == 6 && (scenario & 32)) { sim_headset_searches(&sim); sim_headset_opens_buttons(&sim); }

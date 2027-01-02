@@ -12,6 +12,7 @@
  */
 #include "audio.h"
 #include "usb_sound.h"
+#include "usb_mic.h"
 #include "pci.h"
 #include "../abi/shz_audio.h"
 #ifdef SHZ_STANDALONE
@@ -268,6 +269,122 @@ int ds_pcm_panic_poll(void)
 }
 void ds_pcm_panic_stop(void) {(void)ac97_stop();panic_pcm=0;}
 
+/* ---------------------------------------------------------------- recording: the PCM-in engine */
+#define NABM_PI_BDBAR 0x00
+#define NABM_PI_CIV 0x04
+#define NABM_PI_LVI 0x05
+#define NABM_PI_SR 0x06
+#define NABM_PI_CR 0x0b
+#define NAM_MIC 0x0e
+#define NAM_REC_SEL 0x1a
+#define NAM_REC_GAIN 0x1c
+
+static uint64_t in_bdl_pa, in_buf_pa[AUDIO_RING_SLOTS];
+static unsigned in_rd, in_off;                      /* next buffer to hand out, frames of it already given */
+
+static int in_alloc(void)
+{
+    unsigned i;
+    if (in_bdl_pa) return 0;
+    for (i = 0; i < AUDIO_RING_SLOTS; ++i) {
+        in_buf_pa[i] = pmm_alloc();
+        if (!in_buf_pa[i] || in_buf_pa[i] + PAGE_SIZE - 1 > 0xffffffffull) goto fail;
+    }
+    in_bdl_pa = pmm_alloc();
+    if (in_bdl_pa && in_bdl_pa + PAGE_SIZE - 1 <= 0xffffffffull) return 0;
+    if (in_bdl_pa) pmm_free(in_bdl_pa);
+    in_bdl_pa = 0;
+fail:                                               /* the engine never ran: safe to hand every page back */
+    for (i = 0; i < AUDIO_RING_SLOTS; ++i) if (in_buf_pa[i]) { pmm_free(in_buf_pa[i]); in_buf_pa[i] = 0; }
+    return -1;
+}
+
+static int ac97_cap_probe(void)
+{
+    audio_hw_info info;
+    return ready ? 0 : ac97_probe(&info);
+}
+
+static int ac97_cap_halt(void)
+{
+    unsigned i;
+    wr8(NABM_PI_CR, 0);
+    for (i = 0; i < 20000 && !(rd16(NABM_PI_SR) & SR_DCH); ++i) ;
+    if (!(rd16(NABM_PI_SR) & SR_DCH)) return -1;
+    wr8(NABM_PI_CR, CR_RR);
+    for (i = 0; i < 20000 && (rd8(NABM_PI_CR) & CR_RR); ++i) ;
+    if (rd8(NABM_PI_CR) & (CR_RR | CR_RUN)) return -1;
+    wr16(NABM_PI_SR, SR_W1C);
+    return 0;
+}
+
+static int ac97_cap_run(void)
+{
+    volatile uint32_t *bd;
+    unsigned i;
+    if (ac97_cap_halt()) return -1;
+    bd = (volatile uint32_t *)p2v(in_bdl_pa);
+    for (i = 0; i < AUDIO_RING_SLOTS; ++i) {
+        bd[i * 2 + 0] = (uint32_t)in_buf_pa[i];
+        bd[i * 2 + 1] = AUDIO_SLOT_FRAMES * 2u;     /* polled: no IOC */
+    }
+    __asm__ volatile("mfence" ::: "memory");
+    in_rd = in_off = 0;
+    wr32(NABM_PI_BDBAR, (uint32_t)in_bdl_pa);
+    wr8(NABM_PI_LVI, AUDIO_RING_SLOTS - 1u);
+    wr8(NABM_PI_CR, CR_RUN);
+    for (i = 0; i < 20000 && (rd16(NABM_PI_SR) & SR_DCH); ++i) ;
+    return (rd16(NABM_PI_SR) & SR_DCH) ? -1 : 0;
+}
+
+static int ac97_cap_start(void)
+{
+    if (!ready || in_alloc()) return -1;
+    if (!bus_master) { pci_enable(&dev, 1, 0, 1); bus_master = 1; }
+    k_outw((uint16_t)(nam + NAM_MIC), 0x8008);      /* no microphone monitoring through the speakers (feedback) */
+    k_outw((uint16_t)(nam + NAM_REC_SEL), 0x0000);  /* record the microphone */
+    /* 0000h is 0 dB in the specification. QEMU's model (subsystem 1af4:1100) instead scales the samples by the gain
+     * field, where 0 is silence and 15 leaves them unchanged. */
+    k_outw((uint16_t)(nam + NAM_REC_GAIN), pci_cfg_read32(&dev, 0x2c) == 0x11001af4u ? 0x0f0f : 0x0000);
+    if (ac97_cap_run()) { (void)ac97_cap_halt(); return -1; }
+    return 0;
+}
+
+static uint32_t ac97_cap_read(int16_t *dst, uint32_t frames, uint32_t *lost)
+{
+    uint32_t done = 0;
+    if (rd16(NABM_PI_SR) & SR_DCH) {                /* every buffer filled and nobody read: start over */
+        *lost = 1;
+        (void)ac97_cap_run();
+        return 0;
+    }
+    while (done < frames) {
+        const unsigned civ = rd8(NABM_PI_CIV) & 31u;
+        uint32_t n;
+        if (civ == in_rd) break;                    /* the buffer being filled */
+        n = AUDIO_SLOT_FRAMES - in_off;
+        if (n > frames - done) n = frames - done;
+        __asm__ volatile("mfence" ::: "memory");
+        memcpy(dst + done * 2u, (const int16_t *)p2v(in_buf_pa[in_rd]) + in_off * 2u, n * 4u);
+        done += n; in_off += n;
+        if (in_off == AUDIO_SLOT_FRAMES) {
+            wr8(NABM_PI_LVI, (uint8_t)in_rd);       /* the engine may fill it again */
+            in_off = 0;
+            in_rd = (in_rd + 1u) % AUDIO_RING_SLOTS;
+        }
+    }
+    return done;
+}
+
+static const audio_capture_backend ac97_capture = { ac97_cap_probe, ac97_cap_start, ac97_cap_read, ac97_cap_halt };
+
+const audio_capture_backend *audio_capture_get(void)
+{
+    const audio_capture_backend *pci = &ac97_capture;
+    if (ac97_cap_probe()) pci = audio_hda_capture()->probe() ? 0 : audio_hda_capture();
+    return k64_usbmic_select(pci);
+}
+
 static const audio_backend ac97 = { ac97_probe, ac97_slot_cpu, ac97_slot_program, ac97_irq_attach, ac97_irq_detach,
                                     ac97_start, ac97_extend, ac97_position, ac97_pause, ac97_stop, ac97_irq_count };
 /* AC97 first (behaviour unchanged where it exists), else Intel HD Audio. With neither, the AC97 table is returned: its
@@ -283,4 +400,5 @@ const audio_backend *audio_backend_get(void)
 }
 #else
 const audio_backend *audio_backend_get(void) { return 0; }
+const audio_capture_backend *audio_capture_get(void) { return 0; }
 #endif

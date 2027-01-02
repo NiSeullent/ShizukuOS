@@ -30,6 +30,8 @@
 #define SHZA_RINGS_TOTAL_MAX (32u * 1024u * 1024u)   /* all stream rings together */
 #define SHZA_OUTPUT_RING (8192u * 4u)
 #define SHZA_DATA_OFFSET 128u
+#define SHZA_MAX_CAPTURES 8u
+#define SHZA_CAPTURE_RING (48000u * 4u)     /* one second */
 #define SHZA_PORT "shz.audio"
 
 enum { SHZA_FMT_U8 = 1, SHZA_FMT_S16, SHZA_FMT_S24, SHZA_FMT_S32, SHZA_FMT_F32 };
@@ -104,7 +106,11 @@ enum {
     SHZA_MSG_FX_SET,            /* shza_fx_req */
     SHZA_MSG_OUTPUT_SELECT,     /* shza_fx_req: the output and, when the client has one, its saved settings */
     SHZA_MSG_OUTPUT_OPEN,       /* shza_hello (the name of the device); handles[0]: data event. reply handles[0]: section */
-    SHZA_MSG_OUTPUT_CLOSE       /* shza_ref */
+    SHZA_MSG_OUTPUT_CLOSE,      /* shza_ref */
+    SHZA_MSG_CAPTURE_OPEN,      /* shza_capture_req; handles[0]: data event. reply handles[0]: capture section: the
+                                   header of a stream section, then SHZA_CAPTURE_RING bytes of 48 kHz stereo s16 the
+                                   mixer writes while the client is open */
+    SHZA_MSG_CAPTURE_CLOSE      /* shza_ref */
 };
 
 typedef struct {
@@ -115,6 +121,7 @@ typedef struct {
 
 typedef struct { uint64_t instance; uint32_t format, channels, rate, ring_bytes; } shza_stream_req;
 typedef struct { uint32_t slot, serial; } shza_ref;
+typedef struct { uint64_t instance; } shza_capture_req;
 typedef struct { uint32_t pid, volume, mute; } shza_session_req;
 typedef struct {
     uint32_t output;            /* OUTPUT_SELECT: the output to use; FX_SET: ignored */

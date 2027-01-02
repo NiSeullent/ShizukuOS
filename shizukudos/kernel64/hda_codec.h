@@ -57,12 +57,15 @@ enum { HDA_W_OUTPUT = 0, HDA_W_INPUT = 1, HDA_W_MIXER = 2, HDA_W_SELECTOR = 3, H
 #define HDA_PINCAP_PRESENCE (1u << 2)
 #define HDA_PINCAP_HP (1u << 3)
 #define HDA_PINCAP_OUT (1u << 4)
+#define HDA_PINCAP_IN (1u << 5)
+#define HDA_PINCAP_VREF50 (1u << 9)
+#define HDA_PINCAP_VREF80 (1u << 12)
 #define HDA_PINCAP_EAPD (1u << 16)
 #define HDA_PCM_48K (1u << 6)
 #define HDA_PCM_16BIT (1u << 17)
 
 /* default device field of the pin configuration default */
-enum { HDA_DEV_LINE_OUT = 0, HDA_DEV_SPEAKER = 1, HDA_DEV_HP = 2 };
+enum { HDA_DEV_LINE_OUT = 0, HDA_DEV_SPEAKER = 1, HDA_DEV_HP = 2, HDA_DEV_LINE_IN = 8, HDA_DEV_MIC = 0xa };
 #define HDA_CFG_DEVICE(c) (((c) >> 20) & 0xfu)
 #define HDA_CFG_CONNECTIVITY(c) ((c) >> 30)            /* 0 jack, 1 nothing attached, 2 fixed, 3 both */
 
@@ -109,4 +112,10 @@ int hda_codec_program(const hda_codec *c, const hda_route *route, unsigned strea
 /* Headphone jack sensing: speaker pins are disabled while a headphone jack that can report presence is occupied, and
  * enabled otherwise. 0 or -1 (transport). */
 int hda_codec_jack_update(const hda_codec *c, const hda_route *route, hda_verb_fn verb, void *ctx);
+/* Recording: the best path from a PCM ADC back to a microphone (else line in) pin that does not cross a mixer the
+ * playback route `out` uses. path->nid[0] is the ADC, nid[len-1] the pin. 1 when found. */
+unsigned hda_codec_select_input(const hda_codec *c, const hda_route *out, hda_path *path);
+int hda_codec_program_input(const hda_codec *c, const hda_path *path, unsigned stream_tag, unsigned format,
+                            hda_verb_fn verb, void *ctx);
+int hda_codec_stop_input(const hda_codec *c, const hda_path *path, hda_verb_fn verb, void *ctx);
 #endif

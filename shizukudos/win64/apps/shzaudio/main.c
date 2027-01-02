@@ -74,6 +74,18 @@ static client_t clients[SHZA_MAX_CLIENTS];
 static stream_t *streams[SHZA_MAX_STREAMS];
 static output_t outputs[SHZA_MAX_OUTPUTS];
 static uint32_t next_serial, ring_total;
+
+typedef struct {                                /* one recording program */
+    int used;
+    uint32_t serial, client;
+    HANDLE map, event;
+    shza_stream_hdr *h;
+    uint8_t *data;
+    uint64_t wr;
+} capture_t;
+static capture_t captures[SHZA_MAX_CAPTURES];
+static uint64_t cap_handle, cap_retry_at;       /* the Core recording stream, open while somebody records */
+static void capture_drop(uint32_t i);
 static uint32_t selected, fx_uid;
 
 /* the sink currently in use */
@@ -412,6 +424,7 @@ static void client_drop(uint32_t c)
     uint32_t i;
     for (i = 0; i < SHZA_MAX_STREAMS; ++i) if (streams[i] && streams[i]->used && streams[i]->client == c) stream_drop(i);
     for (i = 0; i < SHZA_MAX_OUTPUTS; ++i) if (outputs[i].used && outputs[i].client == c) output_drop(i);
+    for (i = 0; i < SHZA_MAX_CAPTURES; ++i) if (captures[i].used && captures[i].client == c) capture_drop(i);
     CloseHandle(clients[c].life);
     clients[c].used = 0;
 }
@@ -467,6 +480,119 @@ static int client_of(uint32_t pid, uint64_t instance)
     return -1;
 }
 
+/* ---------------------------------------------------------------- recording: one microphone, any number of listeners */
+static DWORD capture_open(uint32_t c, HANDLE event, shza_reply *a, HANDLE *map_out)
+{
+    uint32_t i;
+    capture_t *cp;
+    for (i = 0; i < SHZA_MAX_CAPTURES && captures[i].used; ++i) ;
+    if (i == SHZA_MAX_CAPTURES) return ERROR_TOO_MANY_OPEN_FILES;
+    cp = &captures[i];
+    memset(cp, 0, sizeof *cp);
+    cp->map = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, SHZA_DATA_OFFSET + SHZA_CAPTURE_RING, 0);
+    cp->h = cp->map ? MapViewOfFile(cp->map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0) : 0;
+    if (!cp->h) {
+        if (cp->map) CloseHandle(cp->map);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    cp->h->size = sizeof *cp->h;
+    cp->h->version = SHZA_VERSION;
+    cp->h->format = SHZA_FMT_S16;
+    cp->h->channels = 2;
+    cp->h->rate = SHZA_DEVICE_RATE;
+    cp->h->block_align = 4;
+    cp->h->ring_bytes = SHZA_CAPTURE_RING;
+    cp->data = (uint8_t *)cp->h + SHZA_DATA_OFFSET;
+    cp->event = event;
+    cp->client = c;
+    cp->serial = ++next_serial;
+    cp->used = 1;
+    cap_retry_at = 0;
+    a->slot = i;
+    a->serial = cp->serial;
+    a->ring_bytes = SHZA_CAPTURE_RING;
+    *map_out = cp->map;
+    return 0;
+}
+
+static void capture_drop(uint32_t i)
+{
+    capture_t *cp = &captures[i];
+    if (!cp->used) return;
+    UnmapViewOfFile(cp->h);
+    CloseHandle(cp->map);
+    CloseHandle(cp->event);
+    cp->used = 0;
+}
+
+static void capture_stop(void)
+{
+    shz_snd_handle_in in;
+    if (!cap_handle) return;
+    memset(&in, 0, sizeof in);
+    in.size = sizeof in; in.handle = cap_handle;
+    core(SHZ_SND_OP_CAPTURE_CLOSE, &in, sizeof in, 0, 0);
+    cap_handle = 0;
+}
+
+static int capture_stop_if_unused(void)
+{
+    uint32_t i;
+    for (i = 0; i < SHZA_MAX_CAPTURES; ++i) if (captures[i].used) return 0;
+    capture_stop();
+    return 1;
+}
+
+/* Moves what the microphone recorded to every recording program; returns 1 while anybody records. */
+static int capture_pump(void)
+{
+    static int16_t pcm[2048 * 2];
+    uint32_t i, round;
+    if (capture_stop_if_unused()) return 0;
+    if (!cap_handle) {
+        shz_snd_capture_open_in in;
+        shz_snd_capture_open_out out;
+        const uint64_t now = GetTickCount64();
+        if (now < cap_retry_at) return 1;
+        cap_retry_at = now + 500u;
+        memset(&in, 0, sizeof in);
+        memset(&out, 0, sizeof out);
+        in.size = sizeof in;
+        out.size = sizeof out;
+        if (core(SHZ_SND_OP_CAPTURE_OPEN, &in, sizeof in, &out, sizeof out) < 0) return 1;
+        cap_handle = out.handle;
+    }
+    for (round = 0; round < 24; ++round) {                  /* at most the whole kernel ring */
+        shz_snd_capture_read_in in;
+        shz_snd_capture_read_out out;
+        memset(&in, 0, sizeof in);
+        memset(&out, 0, sizeof out);
+        in.size = sizeof in; in.handle = cap_handle;
+        in.data = (uint64_t)(ULONG_PTR)pcm; in.length = sizeof pcm;
+        out.size = sizeof out;
+        if (core(SHZ_SND_OP_CAPTURE_READ, &in, sizeof in, &out, sizeof out) < 0) { capture_stop(); break; }
+        if (!out.bytes || out.bytes > sizeof pcm) break;
+        for (i = 0; i < SHZA_MAX_CAPTURES; ++i) {
+            capture_t *cp = &captures[i];
+            uint32_t at, first;
+            uint64_t used;
+            if (!cp->used) continue;
+            used = cp->wr - SHZA_LOAD(&cp->h->read_bytes);
+            if (used > SHZA_CAPTURE_RING || SHZA_CAPTURE_RING - used < out.bytes) { ++cp->h->underruns; continue; }
+            at = (uint32_t)(cp->wr % SHZA_CAPTURE_RING);
+            first = SHZA_CAPTURE_RING - at;
+            if (first > out.bytes) first = out.bytes;
+            memcpy(cp->data + at, pcm, first);
+            memcpy(cp->data, (const uint8_t *)pcm + first, out.bytes - first);
+            cp->wr += out.bytes;
+            SHZA_STORE(&cp->h->write_bytes, cp->wr);
+            SetEvent(cp->event);
+        }
+        if (out.bytes < sizeof pcm) break;
+    }
+    return 1;
+}
+
 /* ---------------------------------------------------------------- the port */
 static void serve_one(const shz_port_msg *m, const unsigned char *data)
 {
@@ -511,6 +637,26 @@ static void serve_one(const shz_port_msg *m, const unsigned char *data)
             given = 0;
             r.handle_count = 1;
             r.handles[0] = (uint64_t)(uintptr_t)map;
+        }
+    } else if (m->type == SHZA_MSG_CAPTURE_OPEN) {
+        HANDLE map = 0;
+        if (given && m->data_length == sizeof(shza_capture_req)) {
+            const shza_capture_req *q = (const shza_capture_req *)data;
+            c = client_of(pid, q->instance);
+            err = restricted || c < 0 ? ERROR_ACCESS_DENIED : capture_open((uint32_t)c, given, &a, &map);
+        }
+        if (!err) {
+            given = 0;
+            r.handle_count = 1;
+            r.handles[0] = (uint64_t)(uintptr_t)map;
+        }
+    } else if (m->type == SHZA_MSG_CAPTURE_CLOSE && m->data_length == sizeof(shza_ref)) {
+        const shza_ref *q = (const shza_ref *)data;
+        if (q->slot < SHZA_MAX_CAPTURES && captures[q->slot].used && captures[q->slot].serial == q->serial &&
+            clients[captures[q->slot].client].pid == pid) {
+            capture_drop(q->slot);
+            capture_stop_if_unused();              /* the microphone is off when the close call returns */
+            err = 0;
         }
     } else if (m->type == SHZA_MSG_STREAM_CLOSE && m->data_length == sizeof(shza_ref)) {
         const shza_ref *q = (const shza_ref *)data;
@@ -762,6 +908,7 @@ int main(void)
     HANDLE port, wait[2];
     uint64_t idle_since, silent_since, last_probe = 0;
     uint32_t i;
+    int recording = 0;
 
     if (shz_service_checkin(SHZA_PORT, &port) < 0) return 1;      /* only shzlaunchd's instance serves */
     g_wake = CreateEventW(0, FALSE, FALSE, 0);
@@ -808,6 +955,7 @@ int main(void)
             if (!mix_block()) break;
         sink_poll();
         publish();
+        recording = capture_pump();
 
         for (i = 0; i < SHZA_MAX_STREAMS; ++i)
             if (streams[i] && streams[i]->used && !streams[i]->h->paused && pending(streams[i]) > 0.0) playing = 1;
@@ -819,8 +967,9 @@ int main(void)
         for (i = 0; i < SHZA_MAX_CLIENTS; ++i) live += clients[i].used != 0;
         if (live) idle_since = now;
         else if (now - idle_since >= IDLE_EXIT_MS) break;       /* a request arriving now waits on the port */
-        WaitForMultipleObjects(2, wait, FALSE, playing || sink_queued ? 3 : 50);
+        WaitForMultipleObjects(2, wait, FALSE, playing || sink_queued ? 3 : recording ? 5 : 50);
     }
+    capture_stop();
     sink_close();
     SHZA_STORE(&ctl->heartbeat_ms, 0);
     return 0;

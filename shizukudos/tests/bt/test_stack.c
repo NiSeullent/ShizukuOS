@@ -393,6 +393,138 @@ static void headphones(void)
     CHECK(sim.audio_stops == 1 && sim.detached == 1);
 }
 
+/* ------------------------------------------------------------------ files, to and from a phone */
+static uint8_t file_bytes[40000];
+
+static struct bt_file_info file_now(void)
+{
+    struct bt_file_info f;
+    bt_get_file(stack, &f);
+    return f;
+}
+
+/* Feeds the file as the stack takes it, until the transfer ends (or the rounds run out). */
+static void feed(uint32_t size, unsigned rounds, int stop_feeding)
+{
+    uint32_t offset = 0;
+    while (rounds-- && file_now().state != BT_FILE_DONE && file_now().state != BT_FILE_FAILED) {
+        if (!stop_feeding && offset < size)
+            offset += bt_file_write(stack, file_bytes + offset, size - offset > 3000 ? 3000 : size - offset);
+        sim_run(&sim, 1);
+    }
+}
+
+static uint32_t drain(uint32_t size, unsigned rounds)
+{
+    uint8_t piece[1000];
+    uint32_t got = 0, n, i;
+    while (rounds--) {
+        const struct bt_file_info f = file_now();
+        if (f.state == BT_FILE_FAILED || (f.state == BT_FILE_DONE && !f.buffered)) break;
+        n = bt_file_read(stack, piece, sizeof piece);
+        for (i = 0; i < n; ++i) CHECK(got + i < size && piece[i] == sim_pattern(got + i));
+        got += n;
+        sim_run(&sim, 1);
+    }
+    return got;
+}
+
+static void files(void)
+{
+    /* "../photos/<U+BD04>.jpg": the folder part must not survive. */
+    static const uint8_t name[] = { 0,'.', 0,'.', 0,'/', 0,'p', 0,'/', 0xbd,0x04, 0,'.', 0,'j', 0,'p', 0,'g', 0,0 };
+    struct bt_device_info d;
+    struct bt_addr nobody = { { 9, 9, 9, 9, 9, 9 }, 0 };
+    uint32_t i;
+    for (i = 0; i < sizeof file_bytes; ++i) file_bytes[i] = sim_pattern(i);
+    fresh();
+    sim.headset = sim.phone = 1;
+    power_on();
+    CHECK(bt_scan(stack, 1) == BT_OK);
+    sim_run(&sim, 2);
+    CHECK(find("Phone", &d) && !(d.flags & BT_DEV_AUDIO));
+    CHECK(bt_file_send(stack, &d.addr, "a.txt", 1) == BT_E_AUTH);         /* not paired yet */
+    CHECK(bt_file_send(stack, &nobody, "a.txt", 1) == BT_E_NOT_FOUND);
+    CHECK(bt_pair(stack, &d.addr) == BT_OK);
+    sim_run(&sim, 30);
+    CHECK(find("Phone", &d) && (d.flags & BT_DEV_BONDED));
+
+    /* The phone looks up where to send, as one does. */
+    sim_phone_searches(&sim);
+    sim_run(&sim, 10);
+    {
+        static const uint8_t opp[] = { 0x19, 0x11, 0x05 }, channel[] = { 0x19, 0x00, 0x03, 0x08, 0x09 };
+        CHECK(sim.hs_sdp_done && contains(sim.hs_sdp, sim.hs_sdp_length, opp, sizeof opp) &&
+              contains(sim.hs_sdp, sim.hs_sdp_length, channel, sizeof channel));
+    }
+
+    CHECK(bt_file_send(stack, &d.addr, "report.pdf", 20000) == BT_OK);
+    CHECK(bt_file_send(stack, &d.addr, "b.txt", 1) == BT_E_BUSY && bt_file_receive(stack) == BT_E_BUSY);
+    feed(20000, 600, 0);
+    CHECK(file_now().state == BT_FILE_DONE && file_now().done == 20000);
+    CHECK(sim.ph_file_done && sim.ph_file_length == 20000 && sim.ph_length == 20000 && !strcmp(sim.ph_name, "report.pdf"));
+    CHECK(!memcmp(sim.ph_file, file_bytes, 20000));
+    sim_run(&sim, 5);
+    CHECK(sim.ph_discs >= 1 && !sim.ph_mux);                              /* the session was closed properly */
+
+    /* An empty file, with a name outside ASCII. */
+    sim.ph_file_length = sim.ph_file_done = 0;
+    CHECK(bt_file_send(stack, &d.addr, "\xeb\xb4\x84.txt", 0) == BT_OK);
+    feed(0, 100, 0);
+    CHECK(file_now().state == BT_FILE_DONE && sim.ph_file_done && sim.ph_file_length == 0);
+
+    /* The phone does not connect while nobody waits for a file. */
+    sim_phone_sends(&sim, name, sizeof name, 100);
+    sim_run(&sim, 5);
+    CHECK(sim.ph_refused == 1 && !sim.ph_result);
+
+    CHECK(bt_file_receive(stack) == BT_OK && file_now().state == BT_FILE_WAITING);
+    sim_phone_sends(&sim, name, sizeof name, 30000);
+    sim_run(&sim, 40);                                                    /* nobody takes the bytes: it waits */
+    CHECK(file_now().state == BT_FILE_RECEIVING && file_now().buffered > 0 && file_now().buffered <= 12288);
+    CHECK(sim.ph_client == 2 && sim.ph_sent < 30000);
+    CHECK(file_now().size == 30000 && !strcmp(file_now().name, "\xeb\xb4\x84.jpg"));
+    CHECK(drain(30000, 600) == 30000);
+    CHECK(file_now().state == BT_FILE_DONE && file_now().done == 30000);
+    sim_run(&sim, 10);
+    CHECK(sim.ph_result == 0xa0 && sim.ph_uas == 4);                      /* both DISCs were answered */
+
+    /* A refusal, silence, a program that stops, and a cancellation each end the transfer. */
+    sim.ph_reject = 1;
+    CHECK(bt_file_send(stack, &d.addr, "x", 5000) == BT_OK);
+    feed(5000, 100, 0);
+    CHECK(file_now().state == BT_FILE_FAILED && file_now().error == BT_E_REJECTED);
+    sim.ph_reject = 0;
+    sim.ph_silent = 1;
+    CHECK(bt_file_send(stack, &d.addr, "x", 5000) == BT_OK);
+    feed(5000, 1200, 0);
+    CHECK(file_now().state == BT_FILE_FAILED && file_now().error == BT_E_TIMEOUT);
+    sim.ph_silent = 0;
+    sim_run(&sim, 5);
+    CHECK(bt_file_send(stack, &d.addr, "x", 5000) == BT_OK);
+    feed(5000, 400, 1);
+    CHECK(file_now().state == BT_FILE_FAILED && file_now().error == BT_E_TIMEOUT);
+    sim_run(&sim, 5);
+    CHECK(bt_file_receive(stack) == BT_OK);
+    sim_phone_sends(&sim, name, sizeof name, 30000);
+    sim_run(&sim, 20);
+    CHECK(file_now().state == BT_FILE_RECEIVING);
+    CHECK(bt_file_cancel(stack) == BT_OK && file_now().state == BT_FILE_FAILED && !file_now().buffered);
+    sim_run(&sim, 5);
+    {
+        static const uint8_t device[] = { 0,'C', 0,'O', 0,'M', 0,'1', 0,'.', 0,'t', 0,0 };
+        CHECK(bt_file_receive(stack) == BT_OK);
+        sim_phone_sends(&sim, device, sizeof device, 10);
+        sim_run(&sim, 20);
+        CHECK(!strcmp(file_now().name, "_COM1.t") && drain(10, 100) == 10 && file_now().state == BT_FILE_DONE);
+        sim_run(&sim, 5);
+    }
+    CHECK(bt_file_send(stack, &d.addr, "x", 30000) == BT_OK);
+    sim_run(&sim, 10);
+    CHECK(bt_power(stack, 0) == BT_OK && file_now().state == BT_FILE_FAILED);
+    sim_run(&sim, 2);
+}
+
 int main(void)
 {
     stack = malloc(bt_stack_size());
@@ -400,6 +532,7 @@ int main(void)
     vectors();
     keyboard();
     headphones();
+    files();
     refusals();
     mouse(0);
     mouse(1);
