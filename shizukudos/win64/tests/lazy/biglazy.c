@@ -8,6 +8,7 @@
  *   check_relocs()    counts the pointers in .data that equal their expected targets after relocation: a table of
  *                     256 DIR64 pointers into the blob and one pointer that straddles a page boundary
  *                     (bytes 4092..4099 of a page-aligned structure)
+ *   scratch_address() a writable page nothing has touched, for the kernel to write into (ReadFile)
  * No CRT, no DllMain, no imports: the only thing the loader has to get right is the mapping. */
 #include <stdint.h>
 
@@ -41,6 +42,10 @@ __declspec(dllexport) uint64_t page_hash(uint64_t page)
 __declspec(dllexport) uint64_t blob_pages(void) { return (uint64_t)(big_blob_end - big_blob) / 4096u; }
 
 __declspec(dllexport) const void *blob_address(void) { return big_blob; }
+
+static unsigned char scratch[3 * 4096] __attribute__((aligned(4096)));
+
+__declspec(dllexport) void *scratch_address(void) { return scratch + 4096; }
 
 __declspec(dllexport) int check_relocs(void)
 {

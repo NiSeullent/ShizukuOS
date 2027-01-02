@@ -497,7 +497,7 @@ DLLAPI BOOL WINAPI MapDialogRect(HWND dlg, LPRECT r)
 }
 
 /* ---------------------------------------------------------------- DefDlgProc */
-typedef struct { int ended; INT_PTR result; HWND focus; int modal; } dlginfo_t;
+typedef struct { int ended; INT_PTR result; HWND focus; int modal; UINT defid; } dlginfo_t;
 #define DLG_INFO_PROP L"ShzDlgInfo"
 
 static dlginfo_t *dlg_info(HWND h, int create)
@@ -547,12 +547,14 @@ static LRESULT def_dlg(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case DM_GETDEFID: {
         HWND c;
+        if (d && d->defid) return MAKELRESULT(d->defid, DC_HASDEFID);       /* what DM_SETDEFID stored */
         for (c = GetWindow(h, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT))
             if (SendMessageW(c, WM_GETDLGCODE, 0, 0) & DLGC_DEFPUSHBUTTON) return MAKELRESULT(GetDlgCtrlID(c), DC_HASDEFID);
         return 0;
     }
     case DM_SETDEFID: {
         HWND c;
+        if (d) d->defid = LOWORD(wp);
         for (c = GetWindow(h, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
             const LRESULT code = SendMessageW(c, WM_GETDLGCODE, 0, 0);
             if (code & DLGC_DEFPUSHBUTTON) SendMessageW(c, BM_SETSTYLE, BS_PUSHBUTTON, TRUE);
@@ -586,13 +588,12 @@ DLLAPI LRESULT WINAPI DefDlgProcW(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     if (proc) {
         INT_PTR r;
         SetWindowLongPtrW(h, DWLP_MSGRESULT, 0);
-        r = proc(h, msg, wp, lp);
+        r = (INT_PTR)u32_call((uint64_t)(uintptr_t)proc, h, msg, wp, lp);       /* converts for an ANSI procedure */
         if (!IsWindow(h)) return r;
         if (r) return dlgproc_returns_directly(msg) ? r : GetWindowLongPtrW(h, DWLP_MSGRESULT);
     }
     return def_dlg(h, msg, wp, lp);
 }
-DLLAPI LRESULT WINAPI DefDlgProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) { return DefDlgProcW(h, msg, wp, lp); }
 
 static LRESULT CALLBACK dialog_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) { return DefDlgProcW(h, msg, wp, lp); }
 

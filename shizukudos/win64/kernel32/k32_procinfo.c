@@ -503,6 +503,7 @@ typedef struct snap {
     DWORD owner_pid;
     k_proc *procs; ULONG nprocs, proc_pos;
     k_mod *mods; ULONG nmods, mod_pos;
+    struct snap_thread { DWORD tid, pid; } *threads; ULONG nthreads, thread_pos;
 } snap_t;
 
 static snap_t *g_snaps;
@@ -532,7 +533,45 @@ static void snap_free(snap_t *s)
 {
     if (s->procs) RtlFreeHeap(ShzProcessHeap(), 0, s->procs);
     if (s->mods) RtlFreeHeap(ShzProcessHeap(), 0, s->mods);
+    if (s->threads) RtlFreeHeap(ShzProcessHeap(), 0, s->threads);
     RtlFreeHeap(ShzProcessHeap(), 0, s);
+}
+
+/* Every live thread of every process, from SystemProcessInformation (entries of 0x100 bytes, each followed by 0x50 bytes
+ * per thread). */
+static int snap_threads(snap_t *s)
+{
+    BYTE *buf = 0, *e;
+    ULONG need = 0, total = 0;
+    NTSTATUS st = 0;
+    int tries;
+    for (tries = 0; tries < 8; ++tries) {
+        st = NtQuerySystemInformation(5, buf, need, &need);
+        if (st != (NTSTATUS)0xC0000004) break;                   /* STATUS_INFO_LENGTH_MISMATCH */
+        if (buf) RtlFreeHeap(ShzProcessHeap(), 0, buf);
+        need += 4096;
+        buf = RtlAllocateHeap(ShzProcessHeap(), 0, need);
+        if (!buf) { shz_set_last_error(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+    }
+    if (st || !buf) { if (buf) RtlFreeHeap(ShzProcessHeap(), 0, buf); k32_nt_error(st ? st : STATUS_UNSUCCESSFUL); return 0; }
+    for (e = buf;; e += *(const ULONG *)e) {
+        total += *(const ULONG *)(e + 4);
+        if (!*(const ULONG *)e) break;
+    }
+    s->threads = RtlAllocateHeap(ShzProcessHeap(), 0, ((SIZE_T)total + 1) * sizeof *s->threads);
+    if (!s->threads) { RtlFreeHeap(ShzProcessHeap(), 0, buf); shz_set_last_error(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+    for (e = buf;; e += *(const ULONG *)e) {
+        ULONG i, n = *(const ULONG *)(e + 4);
+        for (i = 0; i < n && s->nthreads < total; ++i) {
+            const BYTE *t = e + 0x100 + i * 0x50;
+            s->threads[s->nthreads].pid = (DWORD)*(const ULONG64 *)(t + 0x28);
+            s->threads[s->nthreads].tid = (DWORD)*(const ULONG64 *)(t + 0x30);
+            ++s->nthreads;
+        }
+        if (!*(const ULONG *)e) break;
+    }
+    RtlFreeHeap(ShzProcessHeap(), 0, buf);
+    return 1;
 }
 
 K32API HANDLE WINAPI CreateToolhelp32Snapshot(DWORD flags, DWORD pid)
@@ -553,6 +592,7 @@ K32API HANDLE WINAPI CreateToolhelp32Snapshot(DWORD flags, DWORD pid)
             return INVALID_HANDLE_VALUE;
         }
     }
+    if ((flags & TH32CS_SNAPTHREAD) && !snap_threads(s)) { snap_free(s); return INVALID_HANDLE_VALUE; }
     s->h = CreateEventW(0, TRUE, FALSE, 0);
     if (!s->h) { snap_free(s); return INVALID_HANDLE_VALUE; }
     AcquireSRWLockExclusive(&g_snap_lock);
@@ -649,6 +689,31 @@ static BOOL module_entry(HANDLE h, LPMODULEENTRY32W me, int first)
 
 K32API BOOL WINAPI Module32FirstW(HANDLE h, LPMODULEENTRY32W me) { return module_entry(h, me, 1); }
 K32API BOOL WINAPI Module32NextW(HANDLE h, LPMODULEENTRY32W me) { return module_entry(h, me, 0); }
+
+static BOOL thread_entry(HANDLE h, LPTHREADENTRY32 te, int first)
+{
+    snap_t *s;
+    BOOL ok = FALSE;
+    if (!te || te->dwSize < sizeof *te) return fail_err(ERROR_BAD_LENGTH);
+    AcquireSRWLockExclusive(&g_snap_lock);
+    s = snap_find(h);
+    if (!s) { ReleaseSRWLockExclusive(&g_snap_lock); return fail_err(ERROR_INVALID_HANDLE); }
+    if (first) s->thread_pos = 0;
+    if (s->thread_pos < s->nthreads) {
+        const struct snap_thread *t = &s->threads[s->thread_pos++];
+        te->cntUsage = 0;
+        te->th32ThreadID = t->tid;
+        te->th32OwnerProcessID = t->pid;
+        te->tpBasePri = 8;
+        te->tpDeltaPri = 0;
+        te->dwFlags = 0;
+        ok = TRUE;
+    }
+    ReleaseSRWLockExclusive(&g_snap_lock);
+    return ok ? TRUE : fail_err(ERROR_NO_MORE_FILES);
+}
+K32API BOOL WINAPI Thread32First(HANDLE h, LPTHREADENTRY32 te) { return thread_entry(h, te, 1); }
+K32API BOOL WINAPI Thread32Next(HANDLE h, LPTHREADENTRY32 te) { return thread_entry(h, te, 0); }
 
 /* ---------------------------------------------------------------- PSAPI */
 K32API DWORD WINAPI K32GetMappedFileNameW(HANDLE h, LPVOID addr, LPWSTR buf, DWORD size)
