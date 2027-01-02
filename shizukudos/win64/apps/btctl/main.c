@@ -6,7 +6,7 @@
  *   btctl scan [seconds]       search (default 10 s), then list
  *   btctl pair ADDRESS [keys]  pair and wait; asks the questions the pairing needs. "keys" then waits for the
  *                              letter A from the new keyboard, to show that it types. "tone" instead plays a test
- *                              tone through the new headphones.
+ *                              tone through the new headphones and then waits for their play button.
  *   btctl connect | disconnect | forget ADDRESS
  *   btctl discoverable on|off
  */
@@ -118,6 +118,27 @@ static int watch_keys(void)
     return 1;
 }
 
+/* The buttons on headphones are media keys: wait for play/pause the way a player would, with a window up (hot keys are
+ * delivered while some window has the keyboard). */
+static int watch_play(void)
+{
+    uint32_t waited;
+    MSG m;
+    const HWND w = CreateWindowExW(0, L"STATIC", L"Bluetooth: press play", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 80, 80,
+                                   360, 120, 0, 0, 0, 0);
+    if (!w) { shz_puts("No window.\n"); return 1; }
+    SetForegroundWindow(w);
+    if (!RegisterHotKey(0, 1, 0, VK_MEDIA_PLAY_PAUSE)) { shz_puts("Another program has the play key.\n"); return 1; }
+    shz_puts("Press play on the headphones.\n");
+    for (waited = 0; waited < 20000u; waited += 20u) {
+        while (PeekMessageW(&m, 0, 0, 0, PM_REMOVE))
+            if (m.message == WM_HOTKEY) { shz_puts("Play/pause seen.\n"); return 0; }
+        Sleep(20);
+    }
+    shz_puts("No button arrived.\n");
+    return 1;
+}
+
 /* Two seconds of 440 Hz, as soon as there is something to play on. */
 static int play_tone(void)
 {
@@ -224,7 +245,8 @@ int main(int argc, char **argv)
             const int rc = pair(a);
             if (rc || argc <= 3) return rc;
             if (!strcmp(argv[3], "keys")) return watch_keys();
-            return !strcmp(argv[3], "tone") ? play_tone() : rc;
+            if (strcmp(argv[3], "tone")) return rc;
+            return play_tone() ? 1 : watch_play();
         }
         if (!strcmp(cmd, "connect")) op = SHZBT_OP_CONNECT;
         else if (!strcmp(cmd, "disconnect")) op = SHZBT_OP_DISCONNECT;

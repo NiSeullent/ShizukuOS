@@ -8,6 +8,7 @@
  * validated CONTEXT through IRETQ. Unhandled exceptions end the process.
  */
 #include "proc_internal.h"
+#include "auth_policy.h"
 
 #define CONTEXT_SIZE 0x4d0
 #define RECORD_SIZE 0x98
@@ -234,6 +235,7 @@ int32_t user_exception_continue(process_t *p, struct regs *r, uint64_t context_v
         uint8_t rec[RECORD_SIZE];
         if (copy_from_user(p, rec, context_va, sizeof rec)) return STATUS_ACCESS_VIOLATION;
         report_unhandled(p, rec, record_va);                                  /* (the arguments are record, context) */
+        if (shz_auth_note_crash) shz_auth_note_crash(p, *(uint32_t *)rec, get64(rec, 16));   /* code, ExceptionAddress */
         process_terminate(p, (int64_t)(int32_t)*(uint32_t *)rec, 1);
         process_thread_gone(p);
         thread_exit((int32_t)*(uint32_t *)rec);

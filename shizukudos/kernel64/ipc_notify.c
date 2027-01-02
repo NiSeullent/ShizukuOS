@@ -38,7 +38,6 @@ typedef struct dwatch {
 } dwatch_t;
 
 static dwatch_t *g_watches;
-int fs_notify_suppress;                 /* sysfile.c renames: the create/remove pair is reported as one rename */
 
 static dwatch_t *watch_of(kobject_t *o)
 {
@@ -123,7 +122,7 @@ void fs_notify(fsnode_t *n, uint32_t action, uint32_t what)
     dwatch_t *w;
     uint16_t name[260];
     uint64_t f;
-    if (fs_notify_suppress || !n || !n->parent) return;
+    if (!n || !n->parent) return;
     f = irq_save();
     for (w = g_watches; w; w = w->next) {
         uint32_t chars;
@@ -136,17 +135,6 @@ void fs_notify(fsnode_t *n, uint32_t action, uint32_t what)
         deliver(w);
     }
     irq_restore(f);
-}
-
-/* sysfile.c renames: RENAMED_OLD_NAME for `from`, RENAMED_NEW_NAME for `to` (both still linked). */
-void fs_notify_rename(fsnode_t *from, fsnode_t *to)
-{
-    const uint32_t what = from->is_dir ? FILE_NOTIFY_CHANGE_DIR_NAME : FILE_NOTIFY_CHANGE_FILE_NAME;
-    const int saved = fs_notify_suppress;
-    fs_notify_suppress = 0;
-    fs_notify(from, 4 /* FILE_ACTION_RENAMED_OLD_NAME */, what);
-    fs_notify(to, 5 /* FILE_ACTION_RENAMED_NEW_NAME */, what);
-    fs_notify_suppress = saved;
 }
 
 static void cancel_watch_irp(irp_t *irp)

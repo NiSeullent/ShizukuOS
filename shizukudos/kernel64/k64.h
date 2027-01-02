@@ -99,6 +99,7 @@ int pmm_claim_frame(uint64_t pa);               /* 1: caller's own now; 0: copy 
 int pmm_frame_cow(uint64_t pa);                 /* shared or shareable: never mapped writable */
 unsigned pmm_frame_sharers(uint64_t pa);        /* mappings of this frame */
 uint64_t pmm_shared_saved(void);                /* frames saved by sharing right now */
+uint64_t *vm_pte(uint64_t pml4, uint64_t va);  /* the leaf entry, or NULL when no table maps va */
 void *kmalloc_large(uint64_t bytes);             /* zeroed contiguous pages, for sizes the heap cannot hold */
 void kfree_large(void *p);
 void pmm_free_contig(uint64_t pa, unsigned n);

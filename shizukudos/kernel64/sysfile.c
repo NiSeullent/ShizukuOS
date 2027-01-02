@@ -172,6 +172,7 @@ static int path_is_nul(const char *path)
  * clears delete_pending and preserves the actual node for an explicit retry. */
 int32_t file_node_release_status(fsnode_t *node)
 {
+    FS_LOCKED();
     const uint64_t flags=irq_save();int remove;
     if(!node||!node->open_count){irq_restore(flags);return STATUS_INVALID_HANDLE;}
     --node->open_count;
@@ -284,6 +285,7 @@ static int32_t sys_create_file(process_t *p, struct regs *r, uint64_t a1, uint64
         int32_t dst = ntdrv_open_device_file(p, path, (uint32_t)a2, a1, a4);
         if (dst != (int32_t)0x7fff0002) return dst;
     }
+    FS_LOCKED();                                        /* lookup ... ++open_count is one step */
     n = fs_lookup(path);
     if (n && n->delete_pending) n = 0;
     switch (disposition) {
@@ -413,6 +415,7 @@ static int32_t sys_rw_file(process_t *p, struct regs *r, uint64_t handle, int wr
     } else {
         off = f->pos;
     }
+    FS_LOCKED_IF(append);                               /* two appenders must not get the same end of file */
     if (append) off = f->node->size;
     if (len && k32_lock_conflict(f, off, len, write)) return STATUS_FILE_LOCK_CONFLICT;      /* byte-range locks held through other handles */
     tmp = kmalloc(len > 65536 ? 65536 : len ? len : 1);
@@ -497,6 +500,7 @@ static int32_t file_name_utf16(const file_t *f, uint16_t *w, uint32_t cap, uint3
 
 static int32_t sys_query_info_file(process_t *p, struct regs *r, uint64_t iosb, uint64_t buf, uint64_t len, file_t *f, uint32_t access)
 {
+    FS_LOCKED_IF(f && f->node);
     const uint32_t cls = (uint32_t)stack_arg(p, r, 5);
     if (!f) return STATUS_INVALID_HANDLE;
     access = shz_file_access(access);
@@ -631,6 +635,7 @@ static int32_t sys_query_info_file(process_t *p, struct regs *r, uint64_t iosb, 
 
 static int32_t sys_set_info_file(process_t *p, struct regs *r, uint64_t iosb, uint64_t buf, uint64_t len, file_t *f, uint32_t access)
 {
+    FS_LOCKED_IF(f && f->node);
     const uint32_t cls = (uint32_t)stack_arg(p, r, 5);
     if (!f) return STATUS_INVALID_HANDLE;
     access = shz_file_access(access);
@@ -660,8 +665,7 @@ static int32_t sys_set_info_file(process_t *p, struct regs *r, uint64_t iosb, ui
         uint8_t hdr[20];
         uint16_t w[260];
         char newpath[300];
-        fsnode_t *dst, *dir;
-        char leaf[96];
+        fsnode_t *dst;
         uint32_t chars;
         if (f->node && f->node->backing == FSB_DISK && !(f->node->vol && f->node->vol->rename))
             return STATUS_NOT_SUPPORTED;                                                     /* volume cannot rename */
@@ -693,31 +697,12 @@ static int32_t sys_set_info_file(process_t *p, struct regs *r, uint64_t iosb, ui
             return STATUS_SUCCESS;
         }
         dst = fs_lookup(newpath);
-        if (dst && dst != f->node) {
-            if (!hdr[0] || dst->is_dir || node_ro(dst)) return STATUS_OBJECT_NAME_COLLISION;
-            fs_remove(dst);
+        if (dst == f->node) dst = 0;                          /* a change of letter case only */
+        if (dst && (!hdr[0] || dst->is_dir || node_ro(dst))) return STATUS_OBJECT_NAME_COLLISION;
+        {
+            const int rc = fs_move(f->node, newpath, dst);
+            if (rc) return rc == -4 ? STATUS_ACCESS_DENIED : STATUS_OBJECT_PATH_NOT_FOUND;
         }
-        fs_notify_suppress = 1;                              /* reported below as one rename (ipc_notify.c) */
-        dir = fs_create(newpath, f->node->is_dir, 0);       /* create the destination entry (empty) ... */
-        fs_notify_suppress = 0;
-        if (!dir) return STATUS_OBJECT_PATH_NOT_FOUND;
-        if (dir != f->node) {                                /* ... then move the payload into it */
-            fs_notify_rename(f->node, dir);
-            dir->data = f->node->data; dir->size = f->node->size; dir->cap = f->node->cap; dir->attrs = f->node->attrs;
-            dir->child = f->node->child;
-            { fsnode_t *c; for (c = dir->child; c; c = c->sibling) c->parent = dir; }
-            dir->open_count = f->node->open_count;
-            dir->id = f->node->id;                            /* a rename keeps the file's identity, times and attributes */
-            dir->ctime = f->node->ctime; dir->mtime = f->node->mtime;
-            dir->ft_create = f->node->ft_create; dir->ft_access = f->node->ft_access; dir->ft_write = f->node->ft_write;
-            f->node->data = 0; f->node->size = f->node->cap = 0; f->node->child = 0;
-            f->node->delete_pending = 1;
-            fs_notify_suppress = 1;
-            fs_remove(f->node);
-            fs_notify_suppress = 0;
-            f->node = dir;
-        }
-        (void)leaf;
         set_iosb(p, iosb, STATUS_SUCCESS, 0);
         return STATUS_SUCCESS;
     }
@@ -832,6 +817,7 @@ static int wild(const uint16_t *p, const uint16_t *n)
 
 static int32_t sys_query_directory(process_t *p, struct regs *r, uint64_t iosb_unused, file_t *f, uint32_t access)
 {
+    FS_LOCKED_IF(f && f->node);
     const uint64_t iosb = (uint64_t)stack_arg(p, r, 5), buf = (uint64_t)stack_arg(p, r, 6);
     const uint64_t len = (uint64_t)(uint32_t)stack_arg(p, r, 7);
     const uint32_t cls = (uint32_t)stack_arg(p, r, 8);
