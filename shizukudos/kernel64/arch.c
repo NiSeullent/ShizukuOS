@@ -14,6 +14,7 @@
 
 extern void load_gdt(void *gdtr, uint16_t tss_sel);
 extern void load_idt(void *idtr);
+extern void load_user_segments(uint16_t data, uint16_t fs);
 extern void syscall_entry(void);
 extern const uint64_t isr_stub_table[256];
 #ifdef SHZ_STANDALONE
@@ -32,7 +33,7 @@ struct __attribute__((packed)) tss64 {
     uint16_t reserved3, iomap;
 };
 
-static uint64_t gdt[7];
+static uint64_t gdt[9];                  /* 7: 32-bit user code, 8: the running 32-bit thread's TEB segment */
 static struct tss64 tss;
 static struct idt_gate idt[256];
 static uint8_t df_stack[8192] __attribute__((aligned(16)));
@@ -99,6 +100,19 @@ int arch_sched_entry_set_stack(uint32_t cpu, uint64_t top)
 uint64_t arch_timer_irqs(void) { return timer_irqs; }
 uint32_t arch_exception_count(unsigned v) { return v < 32 ? exception_count[v] : 0; }
 
+/* Boot CPU, interrupts off. 32-bit code needs usable DS/ES (64-bit code ignores them, and ring 3 may have loaded anything
+ * into them) and an FS segment based at its TEB. The descriptor is rewritten on every switch to such a thread. */
+void arch_wow_segments(uint64_t teb32)
+{
+    const uint32_t base = (uint32_t)teb32;
+    uint16_t fs = 0;
+    if (base) {                 /* present, DPL 3, data read/write, 32-bit, byte granular, limit 0xfff */
+        gdt[8] = 0x0fffull | ((uint64_t)(base & 0xffffffu) << 16) | (0xf3ull << 40) | (0x4ull << 52) | ((uint64_t)(base >> 24) << 56);
+        fs = SHZ_WOW_USER_FS;
+    }
+    load_user_segments(SHZ_USER_DS, fs);
+}
+
 void arch_init(void)
 {
     struct dtr gdtr, idtr;
@@ -116,6 +130,8 @@ void arch_init(void)
     /* 0x28: 64-bit available TSS, 16-byte descriptor */
     gdt[5] = (sizeof tss - 1) | ((tss_base & 0xffffffull) << 16) | (0x89ull << 40) | (((tss_base >> 24) & 0xff) << 56);
     gdt[6] = tss_base >> 32;
+    gdt[7] = 0x00cffb000000ffffull;             /* 0x38 user code 32-bit (DPL 3): 32-bit programs (WoW64) */
+    gdt[8] = 0;                                 /* 0x40 set per thread by arch_wow_segments() */
     gdtr.limit = sizeof gdt - 1;
     gdtr.base = (uint64_t)gdt;
     for (i = 0; i < 256; ++i) {
@@ -125,13 +141,15 @@ void arch_init(void)
         idt[i].hi = (uint32_t)(h >> 32);
         idt[i].sel = 0x08;
         idt[i].ist = i == 8 ? 1 : (i == 2 ? 2 : 0);
-        idt[i].type = i == 3 ? 0xee : 0x8e;         /* #BP gate DPL 3: INT3 in ring 3 is a breakpoint (a DPL-0 gate turns it into #GP) */
+        idt[i].type = i == 3 || i == SHZ_WOW_VECTOR ? 0xee : 0x8e;  /* DPL 3: INT3 (a DPL-0 gate turns it into #GP) and
+                                                                     * the 32-bit system call gate (abi/wow64.h) */
         idt[i].zero = 0;
     }
     idtr.limit = sizeof idt - 1;
     idtr.base = (uint64_t)idt;
     load_gdt(&gdtr, 0x28);
     load_idt(&idtr);
+    arch_wow_segments(0);
 
     /* SYSCALL: STAR[47:32] = kernel CS (0x08); STAR[63:48] = 0x10 so SYSRET yields SS = 0x18|3
      * and CS = 0x20|3. SFMASK clears IF, DF, TF and AC on entry. EFER.SCE|NXE are enabled
@@ -139,6 +157,11 @@ void arch_init(void)
     wrmsr(MSR_EFER, rdmsr(MSR_EFER) | 1 | (1ull << 11));
     wrmsr(MSR_STAR, (0x10ull << 48) | (0x08ull << 32));
     wrmsr(MSR_LSTAR, (uint64_t)syscall_entry);
+    /* SYSCALL from 32-bit code (AMD) would jump to CSTAR: the same entry. It returns such a caller to 64-bit code at its
+     * own 32-bit address, which hurts only that program; SYSENTER has no target at all (#GP). 32-bit programs use
+     * int 0x3e. */
+    wrmsr(0xc0000083u, (uint64_t)syscall_entry);
+    wrmsr(0x174u, 0);
     wrmsr(MSR_SFMASK, 0x40700);
     /* SSE for user threads: OSFXSR | OSXMMEXCPT, and clear CR0.EM / set MP. */
     write_cr4(read_cr4() | (1ull << 9) | (1ull << 10));
@@ -159,6 +182,7 @@ void vm_set_demand_range(uint64_t lo, uint64_t hi) { demand_lo = lo; demand_hi =
 int __attribute__((weak)) arch_probe_fixup(struct regs *r) { (void)r; return 0; }
 
 void __attribute__((weak)) sched_user_offload_check(uint64_t rflags) { (void)rflags; }
+int __attribute__((weak)) wow_syscall(struct regs *r) { (void)r; return 0; }   /* wow64.c */
 
 /* Boot CPU, interrupts off, about to resume ring 3: a thread of a killed or exiting process ends here, so TerminateProcess
  * also stops threads that never enter the kernel; a suspended one (NtSuspendThread) parks here. */
@@ -183,6 +207,7 @@ void isr_dispatch(struct regs *r)
         ++exception_count[r->vector];
     else
         krandom_irq(r->vector, r->rip);            /* interrupt arrival times feed the entropy pool */
+    if (r->vector == SHZ_WOW_VECTOR && wow_syscall(r)) return;
     /* Emergency IST frames cannot pass through driver/user recovery hooks:
      * those hooks may wait or dispatch on a stack shared by later interrupts. */
     if (r->vector == 2 || r->vector == 8) goto fatal_exception;

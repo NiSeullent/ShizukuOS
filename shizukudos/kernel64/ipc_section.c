@@ -679,7 +679,7 @@ static int32_t sys_flush_vm(process_t *p, uint64_t hproc, uint64_t pbase, uint64
     section_write_back(so->u.file.file, first, count);
     ob_deref(so);
     if (copy_to_user(p, pbase, &base, 8) || copy_to_user(p, psize, &size, 8)) return STATUS_ACCESS_VIOLATION;
-    if (piosb) { struct ipc_iosb io = { 0, 0 }; if (copy_to_user(p, piosb, &io, sizeof io)) return STATUS_ACCESS_VIOLATION; }
+    if (piosb && proc_put_iosb(p, piosb, 0, 0)) return STATUS_ACCESS_VIOLATION;
     return STATUS_SUCCESS;
 }
 

@@ -1162,9 +1162,17 @@ static int32_t sys_query_process(process_t *p, struct regs *r, uint64_t h, uint6
         uint16_t *w = (uint16_t *)(out + 16);
         uint32_t k = 0;
         if (!t->teardown && t->params_va) {
-            struct ipc_ustr u;
-            if (!copy_from_user(t, &u, t->params_va + 0x60, sizeof u) && u.length < 500 &&
-                !copy_from_user(t, w, u.buffer, u.length))
+            struct ipc_ustr u = { 0 };
+            int bad;
+            if (t->wow) {                                /* a 32-bit process: UNICODE_STRING32 at +0x38 */
+                uint32_t u32[2] = { 0, 0 };
+                bad = copy_from_user(t, u32, t->params_va + 0x38, sizeof u32) != 0;
+                u.length = (uint16_t)u32[0];
+                u.buffer = u32[1];
+            } else {
+                bad = copy_from_user(t, &u, t->params_va + 0x60, sizeof u) != 0;
+            }
+            if (!bad && u.length < 500 && !copy_from_user(t, w, u.buffer, u.length))
                 k = u.length / 2;
         }
         if (!k) { const char *s = t->name; while (s[k] && k < 240) { w[k] = (uint8_t)s[k]; ++k; } }

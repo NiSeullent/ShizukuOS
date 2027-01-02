@@ -357,7 +357,7 @@ int32_t apc_deliver(process_t *p, struct regs *r, int32_t status)
     if (!it || !ip) return status;
     if (!ip->apc_dispatcher) ip->apc_dispatcher = ldr_ntdll_export(p, "KiUserApcDispatcher");
     dispatcher = ip->apc_dispatcher;
-    if (!dispatcher) return status;
+    if (!dispatcher || p->wow) return status;   /* 32-bit APC frames are not built yet: the APC stays queued */
     f = irq_save();
     a = it->apc_head;
     if (!a) { irq_restore(f); return status; }

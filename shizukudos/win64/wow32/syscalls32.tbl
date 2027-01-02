@@ -1,0 +1,215 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Argument kinds of every system call, for the 32-bit ntdll thunks (gen_thunks32.py). One line per call:
+#   h   HANDLE by value (sign-extended, so the pseudo handles -1 and -2 keep their meaning)
+#   v   32-bit value, or a pointer to data with the same layout in both builds (zero-extended)
+#   q   64-bit value passed by value
+#   oh  PHANDLE        ip  PVOID * (in/out)        isz  PSIZE_T (in/out)
+#   oa  OBJECT_ATTRIBUTES *    us  UNICODE_STRING *    cid  CLIENT_ID *
+# "hand" after the name: the thunk is written in thunks32_hand.c.
+NtTerminateProcess h v
+NtTerminateThread h v
+NtWriteFile h h v v v v v v v
+NtReadFile h h v v v v v v v
+NtCreateFile oh v oa v v v v v v v v
+NtClose h
+NtAllocateVirtualMemory h ip v isz v v
+NtFreeVirtualMemory h ip isz v
+NtProtectVirtualMemory h ip isz v v
+NtQueryVirtualMemory hand
+NtCreateThreadEx hand
+NtWaitForSingleObject h v v
+NtWaitForMultipleObjects hand
+NtCreateEvent oh v oa v v
+NtSetEvent h v
+NtResetEvent h v
+NtCreateMutant oh v oa v
+NtReleaseMutant h v
+NtCreateSemaphore oh v oa v v
+NtReleaseSemaphore h v v
+NtDelayExecution v v
+NtQuerySystemTime v
+NtSetSystemTime v v
+NtQueryPerformanceCounter v v
+NtYieldExecution
+NtQueryInformationProcess hand
+NtQueryInformationThread hand
+NtContinue v v
+NtRaiseException v v v
+NtDuplicateObject h h h oh v v v
+NtQueryInformationFile h v v v v
+NtSetInformationFile hand
+NtOpenFile oh v oa v v v
+NtQueryDirectoryFile h h v v v v v v v us v
+NtSetInformationThread hand
+NtCreateProcessEx oh oh us us us
+NtQuerySystemInformation hand
+NtLoadImage us v v us
+NtSetEventBoostPriority h
+NtQueryEvent h v v v v
+NtQueryMutant h v v v v
+NtQuerySemaphore h v v v v
+NtFlushBuffersFile h v
+NtDeleteFile oa
+NtCreateDirectory oh v oa v
+NtShzDebugPrint v v
+NtShzEvidence v q
+NtShzIpcCall v v v v
+NtShzGetTeb v
+NtGetContextThread h v
+NtSetContextThread h v
+NtSuspendThread h v
+NtResumeThread h v
+NtCancelIoFile h v
+NtCreateTimer oh v v v
+NtSetTimer h v v v v v v
+NtCancelTimer h v
+NtOpenProcess oh v oa cid
+NtOpenThread oh v oa cid
+NtSetInformationProcess hand
+NtFlushInstructionCache h v v
+NtWaitForAlertByThreadId v v
+NtAlertThreadByThreadId v
+NtShzLoaderControl v v v v
+NtShzLoaderCommit q
+NtCreateKey oh v oa v us v v
+NtOpenKey oh v oa
+NtOpenKeyEx oh v oa v
+NtQueryValueKey h us v v v v
+NtSetValueKey h us v v v v
+NtDeleteKey h
+NtDeleteValueKey h us
+NtEnumerateKey h v v v v v
+NtEnumerateValueKey h v v v v v
+NtQueryKey h v v v v
+NtFlushKey h
+NtQueryObject hand
+NtNotifyChangeKey h h v v v v v v v v
+NtUserQueryDisplay v q
+NtUserClassOp v
+NtUserCreateWindow v
+NtUserDestroyWindow q
+NtUserWindowQuery v
+NtUserWindowSet v
+NtUserShowWindow v
+NtUserSetWindowPos v
+NtUserPostMessage q q q q
+NtUserSendMessage v
+NtUserGetMessage v
+NtUserReplyMessage q q
+NtUserThreadOp v
+NtUserTimer v
+NtUserInvalidate v
+NtUserPaint v
+NtGdiPresent v
+NtUserFocusOp v
+NtUserEnumWindows v
+NtUserHitTest q q v
+NtUserAtom v
+NtUserProp v
+NtUserInput v
+NtUserWindowOp v
+NtUserClipboard v
+NtShzSocket v v v oh
+NtShzSockBind v v v
+NtShzSockListen v v
+NtShzSockAccept v oh v v
+NtShzSockConnect v v v
+NtShzSockSend v v v v v v v
+NtShzSockRecv v v v v v v v
+NtShzSockShutdown v v
+NtShzSockName v v v v
+NtShzSockSetOpt v v v v v
+NtShzSockGetOpt v v v v v
+NtShzSockIoctl v v v v v v v
+NtShzSockPoll v v v v
+NtShzNetResolve v v v v v v v
+NtShzNetQuery v v v v
+NtShzNetPing v v v v v
+NtQueryVolumeInformationFile h v v v v
+NtLockFile h h v v v v v v v v
+NtUnlockFile h v v v v
+NtShzQueryK32 hand
+NtShzSetK32 v h v v
+NtShzWlan v v v v
+NtShzBox v v
+NtShzToken v v v v
+NtShzSecurityObject v v v v v
+NtShutdownSystem v
+NtShzRandom v q
+NtOpenSection oh v oa
+NtMapViewOfSection h h ip v v v isz v v v
+NtUnmapViewOfSection h v
+NtQuerySection hand
+NtFlushVirtualMemory h ip isz v
+NtCreateNamedPipeFile oh v oa v v v v v v v v v v v
+NtFsControlFile h h v v v v v v v v
+NtCreateIoCompletion oh v oa v
+NtSetIoCompletion h v v v v
+NtRemoveIoCompletion hand
+NtRemoveIoCompletionEx hand
+NtQueueApcThread h v v v v
+NtTestAlert
+NtCancelIoFileEx h v v
+NtShzCreateUserProcess hand
+NtCreateJobObject oh v oa
+NtOpenJobObject oh v oa
+NtAssignProcessToJobObject h h
+NtSetInformationJobObject hand
+NtQueryInformationJobObject hand
+NtTerminateJobObject h v
+NtIsProcessInJob h h
+NtSetInformationObject h v v v
+NtReadVirtualMemory h v v v isz
+NtWriteVirtualMemory h v v v isz
+NtShzQueryKernelStats v v
+NtQueryIoCompletion h v v v v
+NtOpenEvent oh v oa
+NtOpenMutant oh v oa
+NtOpenSemaphore oh v oa
+NtOpenTimer oh v oa
+NtOpenIoCompletion oh v oa
+NtNotifyChangeDirectoryFile h h v v v v v v v
+NtQueryTimer h v v v v
+NtCreateSection oh v oa v v v h
+NtShzSaw v v v v
+NtShzPortCreate oh v oh v
+NtShzPortOpen oh v v
+NtShzPortSend h v
+NtShzPortCall h v v v
+NtShzPortReceive h v v
+NtShzPortReply h v
+NtShzGpuQuery v
+NtShzGpuEdid v q v
+NtShzGpuCursor v
+NtShzGpuCapset v
+NtShzGpuCtxCreate v v
+NtShzGpuCtxDestroy q
+NtShzGpuResourceCreate v
+NtShzGpuResourceDestroy q
+NtShzGpuSubmit q v q
+NtShzGpuTransfer v
+NtShzGpuResourceCreate2 v
+NtShzGpuTransfer2 v
+NtShzGpuSubmit2 v
+NtShzGpuFence v
+NtShzSound v v v v v v
+NtShzBluetooth v v
+NtShzCamera v v v v v v
+NtShzSetupBlkQuery v v v
+NtShzSetupBlkRead v v v v
+NtShzSetupBlkWrite v v v v
+NtShzSetupBlkFlush v
+NtShzSetupPower v
+NtShzSetupNative v q
+NtShzSetupTarget v v
+NtShzBlkQuery v v v v
+NtShzBlkRead v q v v
+NtShzBlkWrite v q v v
+NtShzBlkFlush v
+NtShzBlkBatch v v v v
+NtShzBlkControl v v q v
+NtShzBlkDiscard v q v
+NtLoadDriver us
+NtDeviceIoControlFile h h v v v v v v v v
+NtUnloadDriver us
+NtShzDriverQuery v v v
