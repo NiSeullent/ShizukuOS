@@ -569,7 +569,7 @@ _Static_assert(K64_KERNEL_PA + K64_KERNEL_WINDOW == SHZ_K64_HEAP_GPA && K64_KERN
                !(K64_KERNEL_WINDOW & 0xfffull), "Kernel64 direct boot uses the memholes.h kernel window");
 #define K64_INITRD_PA 0x2000000ull
 /* The installed system's WIN64.IMG; with the compressed browser it is just under 64 MiB, so leave room to grow. */
-#define K64_INITRD_MAX (128ull << 20)
+#define K64_INITRD_MAX (256ull << 20)
 _Static_assert(SHZ_SLOT_KERNEL_CAP == K64_KERNEL_MAX && SHZ_SLOT_INITRD_CAP == K64_INITRD_MAX,
                "update slots hold what the direct boot can load (abi/shz_slot.h)");
 #define K64_LOW_PA 0x1000ull
@@ -878,7 +878,7 @@ static EFI_STATUS k64_prepare(EFI_HANDLE image, EFI_BOOT_SERVICES *bs, const k64
         return k64_refuse(installer ? (EFI_ERROR(status) ? "cannot open \\SHZ\\SETUP\\INSTALL.IMG; this boot volume has no usable installer"
                                                        : "\\SHZ\\SETUP\\INSTALL.IMG is empty or exceeds the compiled installer load limit")
                                    : (EFI_ERROR(status) ? "cannot open \\SHZDOS\\WIN64.IMG"
-                                                       : "\\SHZDOS\\WIN64.IMG is empty or larger than 128 MiB"),
+                                                       : "\\SHZDOS\\WIN64.IMG is empty or larger than 256 MiB"),
                           EFI_ERROR(status) ? status : EFI_SUCCESS);
     }
     if (sys->slot) {

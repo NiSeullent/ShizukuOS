@@ -24,7 +24,7 @@ enum { SHZ_SLOT_FACTORY = 0, SHZ_SLOT_A = 1, SHZ_SLOT_B = 2 };
 #define SHZ_SLOT_RECORD_BYTES 512u
 #define SHZ_SLOT_FILE_BYTES (2u * SHZ_SLOT_RECORD_BYTES)
 #define SHZ_SLOT_KERNEL_CAP (3u << 20)          /* K64_KERNEL_MAX */
-#define SHZ_SLOT_INITRD_CAP (128u << 20)        /* K64_INITRD_MAX */
+#define SHZ_SLOT_INITRD_CAP (256u << 20)        /* K64_INITRD_MAX */
 #define SHZ_SLOT_MANIFEST_CAP 4096u
 
 typedef struct {

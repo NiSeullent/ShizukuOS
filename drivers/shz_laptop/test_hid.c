@@ -117,6 +117,21 @@ int main(void) {
     C(shz_hid_parse_report(bad,sizeof(keyboard),&l)==SHZ_UNSUPPORTED);
     C(shz_hid_parse_report(signed31,sizeof(signed31),&l)==SHZ_DRIVER_OK);
     {const uint8_t bits[]={0,0,0,0x40};C(shz_hid_decode(&l,bits,sizeof(bits),values,8,&n)==SHZ_DRIVER_OK && n==1 && values[0].value==-1073741824);}
+    {
+        /* The media keys Bluetooth headphones are turned into, and a keyboard's consumer array. */
+        static const uint8_t keys[]={0x05,0x0c,0x09,0x01,0xa1,0x01,0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x07,0x09,0xcd,
+            0x09,0xb5,0x09,0xb6,0x09,0xb7,0x09,0xe9,0x09,0xea,0x09,0xe2,0x81,0x02,0x95,0x01,0x81,0x01,0xc0};
+        static const uint8_t array[]={0x05,0x0c,0x09,0x01,0xa1,0x01,0x85,0x03,0x15,0x00,0x26,0xff,0x03,0x19,0x00,
+            0x2a,0xff,0x03,0x75,0x10,0x95,0x01,0x81,0x00,0xc0};
+        const uint8_t next[]={0x02}, mute[]={0x40}, play[]={3,0xcd,0}, none[]={3,0,0};
+        C(shz_hid_parse_report(keys,sizeof(keys),&l)==SHZ_DRIVER_OK && l.count==7 && l.fields[0].page==0x0c);
+        C(shz_hid_decode(&l,next,1,values,8,&n)==SHZ_DRIVER_OK && n==7 && values[1].usage==0xb5 && values[1].value==1 &&
+          !values[0].value);
+        C(shz_hid_decode(&l,mute,1,values,8,&n)==SHZ_DRIVER_OK && values[6].usage==0xe2 && values[6].value==1);
+        C(shz_hid_parse_report(array,sizeof(array),&l)==SHZ_DRIVER_OK && l.fields[0].page==0x0c);
+        C(shz_hid_decode(&l,play,3,values,8,&n)==SHZ_DRIVER_OK && n==1 && values[0].usage==0xcd && values[0].value==1);
+        C(shz_hid_decode(&l,none,3,values,8,&n)==SHZ_DRIVER_OK && n==0);
+    }
     memcpy(bad,mouse,sizeof(mouse));bad[1]=0xfe;C(shz_hid_parse_report(bad,sizeof(mouse),&l)==SHZ_DRIVER_OK);
     bad[0]=0xfe;C(shz_hid_parse_report(bad,sizeof(mouse),&l)==SHZ_UNSUPPORTED);
     /* Mutate every short-item position through all byte values, exercising

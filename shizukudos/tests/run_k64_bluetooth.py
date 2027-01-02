@@ -7,6 +7,7 @@ device are the simulator of tests/bt. Three boots:
               bluetoothapis, HID input.
   headphones  btctl pairs them and plays a tone with waveOut: the audio mixer, BTHSVC's SBC encoder and AVDTP. What
               the headphones received is decoded with the host's ffmpeg (if there is one) and must be that tone.
+              Then their play button is pressed and must arrive as the media key: AVRCP, HID hand-over, hot key.
   settings    the Bluetooth page of the Settings app, driven with the PS/2 keyboard: search, pair the keyboard,
               disconnect. Checked by the commands that reach the controller; screenshots are kept for a person.
               Needs SHZSHELL.EXE in the image.
@@ -305,8 +306,12 @@ def boot(args, simulator, what):
     dongle, media, text = m.dongle, m.media, m.text
     try:
         end = time.monotonic() + args.timeout
+        pressed = False
         while time.monotonic() < end and m.proc.poll() is None:
             log = text()
+            if not pressed and 'Press play on the headphones.' in log:
+                dongle.to_sim(0xf1, b'\x44')             # the play button
+                pressed = True
             if re.search(r'K64 autorun: result \S+ exit=', log):
                 break
             if keyboard and 'Press A on the keyboard.' in log:
@@ -330,6 +335,7 @@ def boot(args, simulator, what):
         checks.append(('a key from the Bluetooth keyboard arrived', 'Key A seen.' in log))
     else:
         checks.append(('the tone played to its end', 'Tone played.' in log))
+        checks.append(("the headphones' play button arrived as a media key", 'Play/pause seen.' in log))
         tone = tone_in(media)
         if tone is None:
             print('SKIP: no host ffmpeg to decode what the headphones received')
