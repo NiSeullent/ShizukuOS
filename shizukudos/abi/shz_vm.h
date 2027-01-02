@@ -27,7 +27,7 @@
 #define SHZ_VM_OK                 0u
 #define SHZ_VM_NO_CPU_SUPPORT     1u    /* the processor has neither VT-x nor AMD-V */
 #define SHZ_VM_FIRMWARE_DISABLED  2u    /* the processor has it, the firmware setting is off */
-#define SHZ_VM_NO_NESTED_PAGING   3u    /* AMD-V without NPT, or VT-x without EPT / unrestricted guest */
+#define SHZ_VM_NO_NESTED_PAGING   3u    /* AMD-V without NPT, or VT-x without EPT / unrestricted guest (or older) */
 #define SHZ_VM_INIT_FAILED        4u    /* the processor refused to enter virtualization mode */
 #define SHZ_VM_NESTED_BROKEN      5u    /* nested paging did not isolate a test guest (some emulators) */
 

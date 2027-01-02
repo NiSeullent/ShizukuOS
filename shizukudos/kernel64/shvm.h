@@ -34,6 +34,9 @@ typedef struct {
 const shvm_backend_t *shvm_svm_probe(uint32_t *reason);
 const shvm_backend_t *shvm_vmx_probe(uint32_t *reason);
 
+/* The host view of guest-physical memory, or 0 where the machine has none; at most up to the end of that page. */
+const void *shvm_guest_ptr(shvm_t *vm, uint64_t gpa);
+
 /* Instructions the kernel answers itself (CPUID, MSR). Both advance rip past the instruction of `length` bytes. */
 void shvm_emulate_cpuid(shz_vm_state *st, unsigned length);
 void shvm_emulate_msr(shz_vm_state *st, int write, unsigned length);
