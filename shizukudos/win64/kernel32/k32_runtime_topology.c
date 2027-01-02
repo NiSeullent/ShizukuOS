@@ -6,7 +6,7 @@
 #include "k32.h"
 #include "../appcompat/k32_runtime_topology_core.h"
 
-#define TEB_GUARANTEED_STACK 0x1748
+#define TEB_GUARANTEED_STACK SHZ_ARCH(0x1748, 0xf78)
 
 K32API BOOL WINAPI SetThreadStackGuarantee(PULONG size)
 {

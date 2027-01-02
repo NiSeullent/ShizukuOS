@@ -32,6 +32,15 @@ struct sim {
     uint8_t hs_sdp[200];                         /* attribute lists of the search, reassembled */
     uint32_t hs_sdp_length, hs_sdp_parts;
     int hs_sdp_done;
+    uint16_t hs_search_uuid;
+    /* A phone instead (with `headset` set: same link and pairing): see sim_phone.h. */
+    int phone, ph_reject, ph_silent, ph_initiator, ph_mux, ph_open, ph_cfc, ph_client, ph_file_done;
+    uint16_t ph_sdp_peer, ph_rf_peer, ph_host_frame, ph_host_max;
+    uint8_t ph_dlci, ph_credits, ph_granted, ph_result;
+    uint32_t ph_packets, ph_discs, ph_uas, ph_refused, ph_size, ph_sent, ph_name_length, ph_length, ph_file_length;
+    uint32_t ph_in_len, ph_out_len, ph_out_off;
+    uint8_t ph_name_utf16[128], ph_in[4200], ph_out[4200], ph_file[40000];
+    char ph_name[64];
     uint32_t media_packets, sbc_frames;
     uint16_t media_sequence;
     void (*media)(struct sim *, const uint8_t *sbc, uint32_t length);
@@ -80,4 +89,8 @@ void sim_headset_opens_buttons(struct sim *);
 void sim_headset_command(struct sim *, const uint8_t *frame, uint16_t length);
 /* AV/C pass-through: operation 0x44 play, 0x46 pause, 0x4B next; 0x80 set means released. */
 void sim_headset_button(struct sim *, uint8_t operation);
+/* The phone sends `size` bytes of sim_pattern under a name (UTF-16BE with terminator); and looks up our record. */
+void sim_phone_sends(struct sim *, const uint8_t *name_utf16, uint32_t name_length, uint32_t size);
+void sim_phone_searches(struct sim *);
+uint8_t sim_pattern(uint32_t i);
 #endif

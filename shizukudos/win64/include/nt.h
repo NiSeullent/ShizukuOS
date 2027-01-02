@@ -35,14 +35,25 @@ typedef struct _SHZ_OBJECT_ATTRIBUTES {
 } SHZ_OBJECT_ATTRIBUTES;
 typedef struct _SHZ_IO_STATUS_BLOCK { ULONG_PTR Status; ULONG_PTR Information; } SHZ_IO_STATUS_BLOCK;
 
-/* ---- TEB / PEB access (Windows x64 layout: GS:[0x30] = TEB, TEB+0x60 = PEB) ---- */
-#define SHZ_GS_READ64(off, out) __asm__ volatile("movq %%gs:%c1, %0" : "=r"(out) : "i"(off))
-static inline uint64_t shz_teb(void) { uint64_t v; SHZ_GS_READ64(0x30, v); return v; }
-static inline uint64_t shz_peb(void) { uint64_t v; SHZ_GS_READ64(0x60, v); return v; }
-static inline DWORD shz_last_error(void) { DWORD v; __asm__ volatile("movl %%gs:%c1, %0" : "=r"(v) : "i"(0x68)); return v; }
-static inline void shz_set_last_error(DWORD e) { __asm__ volatile("movl %0, %%gs:%c1" : : "r"(e), "i"(0x68) : "memory"); }
-static inline DWORD shz_tid(void) { uint64_t v; SHZ_GS_READ64(0x48, v); return (DWORD)v; }
-static inline DWORD shz_pid(void) { uint64_t v; SHZ_GS_READ64(0x40, v); return (DWORD)v; }
+/* ---- TEB / PEB access. x64: GS:[0x30] = TEB, TEB+0x60 = PEB. x86 (32-bit programs): FS:[0x18] = TEB,
+ *      TEB+0x30 = PEB. SHZ_ARCH picks the documented Windows offset of the build. ---- */
+#ifdef __x86_64__
+#define SHZ_ARCH(x64, x86) (x64)
+#define SHZ_TEB_SEG "gs"
+#else
+#define SHZ_ARCH(x64, x86) (x86)
+#define SHZ_TEB_SEG "fs"
+#endif
+#define SHZ_TEB_READ(off, out) __asm__ volatile("mov %%" SHZ_TEB_SEG ":%c1, %0" : "=r"(out) : "i"(off))
+static inline uintptr_t shz_teb(void) { uintptr_t v; SHZ_TEB_READ(SHZ_ARCH(0x30, 0x18), v); return v; }
+static inline uintptr_t shz_peb(void) { uintptr_t v; SHZ_TEB_READ(SHZ_ARCH(0x60, 0x30), v); return v; }
+static inline DWORD shz_last_error(void) { DWORD v; SHZ_TEB_READ(SHZ_ARCH(0x68, 0x34), v); return v; }
+static inline void shz_set_last_error(DWORD e)
+{
+    __asm__ volatile("movl %0, %%" SHZ_TEB_SEG ":%c1" : : "r"(e), "i"(SHZ_ARCH(0x68, 0x34)) : "memory");
+}
+static inline DWORD shz_tid(void) { DWORD v; SHZ_TEB_READ(SHZ_ARCH(0x48, 0x24), v); return v; }
+static inline DWORD shz_pid(void) { DWORD v; SHZ_TEB_READ(SHZ_ARCH(0x40, 0x20), v); return v; }
 
 /* ---- native system calls (ntdll exports; implemented in the generated stubs) ---- */
 NTSTATUS NTAPI NtTerminateProcess(HANDLE, NTSTATUS);
@@ -181,7 +192,10 @@ typedef struct _SHZ_LDR_ENTRY {
     LIST_ENTRY InLoadOrderLinks, InMemoryOrderLinks, InInitializationOrderLinks;
     PVOID DllBase;
     PVOID EntryPoint;
-    ULONG SizeOfImage, pad0;
+    ULONG SizeOfImage;
+#ifndef __i386__
+    ULONG pad0;                          /* x86 has FullDllName right after SizeOfImage (0x24) */
+#endif
     SHZ_UNICODE_STRING FullDllName;
     SHZ_UNICODE_STRING BaseDllName;
     ULONG Flags;
@@ -191,16 +205,33 @@ typedef struct _SHZ_PEB_LDR_DATA {
     ULONG Length; BOOLEAN Initialized; PVOID SsHandle;
     LIST_ENTRY InLoadOrderModuleList, InMemoryOrderModuleList, InInitializationOrderModuleList;
 } SHZ_PEB_LDR_DATA;
+#ifdef __i386__
+_Static_assert(__builtin_offsetof(SHZ_LDR_ENTRY, BaseDllName) == 0x2c && __builtin_offsetof(SHZ_LDR_ENTRY, Flags) == 0x34, "x86 loader entry");
+_Static_assert(__builtin_offsetof(SHZ_PEB_LDR_DATA, InLoadOrderModuleList) == 0x0c, "x86 loader data");
+#else
+_Static_assert(__builtin_offsetof(SHZ_LDR_ENTRY, BaseDllName) == 0x58 && __builtin_offsetof(SHZ_LDR_ENTRY, Flags) == 0x68, "x64 loader entry");
+#endif
 
-/* PEB fields we use (documented x64 offsets). */
-#define PEB_IMAGE_BASE(peb) (*(PVOID *)((peb) + 0x10))
-#define PEB_LDR(peb) (*(SHZ_PEB_LDR_DATA **)((peb) + 0x18))
-#define PEB_PARAMS(peb) (*(PUCHAR *)((peb) + 0x20))
-#define PEB_PROCESS_HEAP(peb) (*(PVOID *)((peb) + 0x30))
-#define PEB_OS_MAJOR(peb) (*(ULONG *)((peb) + 0x118))
-#define PEB_OS_MINOR(peb) (*(ULONG *)((peb) + 0x11c))
-#define PEB_OS_BUILD(peb) (*(USHORT *)((peb) + 0x120))
-#define PEB_OS_PLATFORM(peb) (*(ULONG *)((peb) + 0x124))
+/* PEB fields we use (documented offsets). */
+#define PEB_IMAGE_BASE(peb) (*(PVOID *)((uintptr_t)(peb) + SHZ_ARCH(0x10, 0x08)))
+#define PEB_LDR(peb) (*(SHZ_PEB_LDR_DATA **)((uintptr_t)(peb) + SHZ_ARCH(0x18, 0x0c)))
+#define PEB_PARAMS(peb) (*(PUCHAR *)((uintptr_t)(peb) + SHZ_ARCH(0x20, 0x10)))
+#define PEB_PROCESS_HEAP(peb) (*(PVOID *)((uintptr_t)(peb) + SHZ_ARCH(0x30, 0x18)))
+#define PEB_LOADER_LOCK(peb) (*(PVOID *)((uintptr_t)(peb) + SHZ_ARCH(0x110, 0xa0)))
+#define PEB_OS_MAJOR(peb) (*(ULONG *)((uintptr_t)(peb) + SHZ_ARCH(0x118, 0xa4)))
+#define PEB_OS_MINOR(peb) (*(ULONG *)((uintptr_t)(peb) + SHZ_ARCH(0x11c, 0xa8)))
+#define PEB_OS_BUILD(peb) (*(USHORT *)((uintptr_t)(peb) + SHZ_ARCH(0x120, 0xac)))
+#define PEB_OS_CSD(peb) (*(const WORD *)((uintptr_t)(peb) + SHZ_ARCH(0x122, 0xae)))
+
+/* RTL_USER_PROCESS_PARAMETERS fields. */
+#define PP_CWD_LENGTH SHZ_ARCH(0x38, 0x24)
+#define PP_CWD_BUFFER SHZ_ARCH(0x40, 0x28)
+#define PP_STDIN SHZ_ARCH(0x20, 0x18)
+#define PP_STDOUT SHZ_ARCH(0x28, 0x1c)
+#define PP_STDERR SHZ_ARCH(0x30, 0x20)
+#define PP_COMMAND_LINE_BUFFER SHZ_ARCH(0x78, 0x44)
+#define PP_ENVIRONMENT SHZ_ARCH(0x80, 0x48)
+#define PEB_OS_PLATFORM(peb) (*(ULONG *)((uintptr_t)(peb) + SHZ_ARCH(0x124, 0xb0)))
 
 /* ntdll internals shared between its translation units. */
 void ShzInitHeap(void);

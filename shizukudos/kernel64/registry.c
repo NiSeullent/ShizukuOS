@@ -152,8 +152,7 @@ static void notify_complete(regnotify_t *n, int32_t status)
         n->proc->object==n->proc_object&&n->proc->pid==n->proc_pid&&n->proc->create_tick==n->proc_born;
     if (!same_process||reg_access_node(n->proc,n->key,KEY_NOTIFY)) status=STATUS_ACCESS_DENIED;
     if (n->iosb&&same_process) {
-        const uint64_t iosb[2] = { (uint64_t)(int64_t)status, 0 };
-        copy_to_user(n->proc, n->iosb, iosb, sizeof iosb);
+        proc_put_iosb(n->proc, n->iosb, status, 0);
     }
     if (n->event) {
         ob_signal_event(n->event);

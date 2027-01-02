@@ -58,6 +58,7 @@
  * naming the image whose import failed (the deepest one), the DLL it depends on and the missing function or ordinal.
  * Modules mapped by a failed attempt are unmapped again, so a later attempt starts from a clean state.
  */
+#include "wow64.h"
 #include "fs.h"
 #include "auth_policy.h"
 #include "box.h"
@@ -69,6 +70,7 @@
 #include "../win64/pe_parse.h"
 
 #define SYS64_DIR "\\SHZ\\SYS64"
+#define SYSWOW64_DIR "\\SHZ\\SYSWOW64"        /* the 32-bit system directory (wow64.h) */
 #define WINDOWS_DIR "\\SHZ"
 #define MAX_DEPTH 24
 #define PATH_CAP 256
@@ -400,6 +402,8 @@ static fsnode_t *try_list(const char *list, const char *name, char *found, size_
     return 0;
 }
 
+static const char *system_dir(const process_t *p) { return p->wow ? SYSWOW64_DIR : SYS64_DIR; }
+
 #define TRY(dir) do { if ((n = try_dir((dir), strlen(dir), name, found, cap))) return n; } while (0)
 
 /* Finds the file of DLL `name` (a base name or a path) with the search order of request `c`. `system_only`: API-set
@@ -421,7 +425,7 @@ static fsnode_t *locate_file(ldr_ctx_t *c, const char *name, int system_only, ch
         return n;
     }
     if (system_only || is_known_dll(name)) {
-        TRY(SYS64_DIR);
+        TRY(system_dir(c->p));
         return 0;
     }
     if (f & LLF_SEARCH_MASK) {
@@ -433,13 +437,13 @@ static fsnode_t *locate_file(ldr_ctx_t *c, const char *name, int system_only, ch
         }
         if (s & LLF_SEARCH_APPLICATION_DIR) TRY(c->app_dir);
         if ((s & LLF_SEARCH_USER_DIRS) && (n = try_list(c->dirs, name, found, cap))) return n;
-        if (s & LLF_SEARCH_SYSTEM32) TRY(SYS64_DIR);
+        if (s & LLF_SEARCH_SYSTEM32) TRY(system_dir(c->p));
         return 0;
     }
     if ((f & LLF_ALTERED_SEARCH_PATH) && c->load_dir[0]) TRY(c->load_dir);
     else TRY(c->app_dir);
     if ((f & LDRS_DLL_DIRECTORY) && (n = try_list(c->dirs, name, found, cap))) return n;
-    TRY(SYS64_DIR);
+    TRY(system_dir(c->p));
     TRY(WINDOWS_DIR);
     if (!(f & (LDRS_DLL_DIRECTORY | LDRS_NO_CWD)) && c->cwd[0]) TRY(c->cwd);
     return 0;
@@ -452,8 +456,11 @@ static int kread(process_t *p, uint64_t va, void *dst, uint64_t n) { return imag
 static int kwrite(process_t *p, uint64_t va, const void *src, uint64_t n) { return image_poke(p, va, src, n); }
 static int kwrite64(process_t *p, uint64_t va, uint64_t v) { return kwrite(p, va, &v, 8); }
 static int uwrite(process_t *p, uint64_t va, const void *src, uint64_t n) { return copy_to_user(p, va, src, n); }
-static int uwrite64(process_t *p, uint64_t va, uint64_t v) { return copy_to_user(p, va, &v, 8); }
-static int uread64(process_t *p, uint64_t va, uint64_t *v) { return copy_from_user(p, v, va, 8); }
+/* A pointer of the process's own size: 8 bytes, or 4 for a 32-bit program (values are little endian). */
+static int kwrite_ptr(process_t *p, uint64_t va, uint64_t v) { return kwrite(p, va, &v, proc_ptr_size(p)); }
+static int kread_ptr(process_t *p, uint64_t va, uint64_t *v) { *v = 0; return kread(p, va, v, proc_ptr_size(p)); }
+static int uwrite_ptr(process_t *p, uint64_t va, uint64_t v) { return copy_to_user(p, va, &v, proc_ptr_size(p)); }
+static int uread_ptr(process_t *p, uint64_t va, uint64_t *v) { *v = 0; return copy_from_user(p, v, va, proc_ptr_size(p)); }
 
 static uint32_t prot_from_section(uint32_t ch)
 {
@@ -521,7 +528,7 @@ static uint64_t aslr_pick(process_t *p, const module_t *m, int low_only)
     const uint64_t size = ((uint64_t)pi->size_of_image + 0xffff) & ~0xffffull;
     uint64_t lo, hi, positions, slots, stride, r;
     unsigned bits, tries;
-    if (low_only) { lo = 0x10000000ull; hi = 0x80000000ull; bits = 8; }
+    if (low_only) { lo = 0x10000000ull; hi = p->wow ? 0x70000000ull : 0x80000000ull; bits = 8; }
     else if (pi->dll_characteristics & PE_DLLCHAR_HIGH_ENTROPY_VA) {
         if (m->is_dll) { lo = 0x7ff800000000ull; hi = 0x7fff00000000ull; bits = 19; }
         else { lo = 0x7ff600000000ull; hi = 0x7ff800000000ull; bits = 17; }
@@ -781,7 +788,7 @@ static int32_t map_module(ldr_ctx_t *c, module_t *m)
             highlow = rc.highlow;
         }
         {
-            const int low_only = highlow || !(pi->characteristics & PE_CHAR_LARGE_ADDRESS_AWARE);
+            const int low_only = p->wow || highlow || !(pi->characteristics & PE_CHAR_LARGE_ADDRESS_AWARE);
             const uint64_t key = m->is_dll ? boot_base_key(m) : 0, shared = key ? boot_base_get(key) : 0;
             if (shared && vad_range_is_free(p, shared, pi->size_of_image)) base = shared;
             else {
@@ -859,7 +866,7 @@ static int32_t map_module(ldr_ctx_t *c, module_t *m)
         if (!m->img && has_relocs && pe_apply_relocs(m->file, m->fsize, pi, base - pi->image_base, reloc_page, &pc, &applied))
             return fail(c, STATUS_INVALID_IMAGE_FORMAT, m->name, "", 0, "", "base relocation outside the image");
         /* the mapped header reports the actual base, as on Windows (OptionalHeader.ImageBase) */
-        if (kwrite(p, base + pi->nt_offset + 24 + 24, &hb, 8))
+        if (kwrite(p, base + pi->nt_offset + 24 + (p->wow ? 28 : 24), &hb, proc_ptr_size(p)))
             return fail(c, STATUS_NO_MEMORY, m->name, "", 0, "", "cannot update the mapped header");
     }
     return STATUS_SUCCESS;
@@ -973,7 +980,7 @@ static int import_cb(void *ctx, const char *dll, const char *name, uint16_t hint
     }
     if (st) { x->st = st; return -1; }
     /* the IAT may live in a read-only section (.rdata of MSVC images): written through the kernel mapping */
-    if (kwrite64(c->p, x->m->base + iat_rva, va)) { x->st = fail(c, STATUS_ACCESS_VIOLATION, x->m->name, dll, 0, 0, "IAT not mapped"); return -1; }
+    if (kwrite_ptr(c->p, x->m->base + iat_rva, va)) { x->st = fail(c, STATUS_ACCESS_VIOLATION, x->m->name, dll, 0, 0, "IAT not mapped"); return -1; }
     return 0;
 }
 
@@ -996,8 +1003,14 @@ static int32_t apply_load_config(ldr_ctx_t *c, module_t *m)
     if (lc.security_cookie && !(lc.guard_flags & PE_GUARD_SECURITY_COOKIE_UNUSED)) {
         const uint64_t at = m->base + (lc.security_cookie - pref);
         uint64_t v = 0, r;
-        if (kread(p, at, &v, 8)) return fail(c, STATUS_INVALID_IMAGE_FORMAT, m->name, "", 0, "", "security cookie not mapped");
-        if (v == PE_DEFAULT_SECURITY_COOKIE_64 && k_rdrand64(&r)) {
+        if (kread_ptr(p, at, &v)) return fail(c, STATUS_INVALID_IMAGE_FORMAT, m->name, "", 0, "", "security cookie not mapped");
+        if (p->wow && v == PE_DEFAULT_SECURITY_COOKIE_32 && k_rdrand64(&r)) {
+            uint32_t cookie = (uint32_t)r;
+            if (!(cookie & 0xffff0000u)) cookie |= 0x4711u << 16;   /* the CRT regenerates a value with a zero high half */
+            if (cookie == PE_DEFAULT_SECURITY_COOKIE_32) cookie ^= 0x5a5a5a5au;
+            kwrite_ptr(p, at, cookie);
+        }
+        if (!p->wow && v == PE_DEFAULT_SECURITY_COOKIE_64 && k_rdrand64(&r)) {
             r &= 0x0000ffffffffffffull;                     /* x64 cookies keep the top 16 bits clear */
             if (r == PE_DEFAULT_SECURITY_COOKIE_64 || !r) r ^= 0x0000a5a5a5a5a5a5ull;
             kwrite64(p, at, r);
@@ -1012,7 +1025,7 @@ static int32_t apply_load_config(ldr_ctx_t *c, module_t *m)
         };
         unsigned k;
         for (k = 0; k < sizeof w / sizeof w[0]; ++k)
-            if (w[k].slot && w[k].fn && kwrite64(p, m->base + (w[k].slot - pref), w[k].fn))
+            if (w[k].slot && w[k].fn && kwrite_ptr(p, m->base + (w[k].slot - pref), w[k].fn))
                 return fail(c, STATUS_INVALID_IMAGE_FORMAT, m->name, "", 0, "", "CFG pointer not mapped");
     }
     return STATUS_SUCCESS;
@@ -1038,8 +1051,13 @@ static int32_t link_module(ldr_ctx_t *c, module_t *m, int depth)
     if (m->info.dir_rva[9]) {
         uint64_t v[4];
         uint32_t tail[2];
-        if (m->info.dir_size[9] < 40 || kread(p, m->base + m->info.dir_rva[9], v, 32) ||
-            kread(p, m->base + m->info.dir_rva[9] + 32, tail, 8))
+        if (p->wow) {                                   /* IMAGE_TLS_DIRECTORY32: four 32-bit VAs, then the tail */
+            uint32_t d[6];
+            if (m->info.dir_size[9] < sizeof d || kread(p, m->base + m->info.dir_rva[9], d, sizeof d))
+                return fail(c, STATUS_INVALID_IMAGE_FORMAT, m->name, "", 0, "", "malformed TLS directory");
+            v[0] = d[0]; v[1] = d[1]; v[2] = d[2]; v[3] = d[3]; tail[0] = d[4]; tail[1] = d[5];
+        } else if (m->info.dir_size[9] < 40 || kread(p, m->base + m->info.dir_rva[9], v, 32) ||
+                   kread(p, m->base + m->info.dir_rva[9] + 32, tail, 8))
             return fail(c, STATUS_INVALID_IMAGE_FORMAT, m->name, "", 0, "", "malformed TLS directory");
         m->tls_start = v[0]; m->tls_end = v[1]; m->tls_index_va = v[2]; m->tls_callbacks_va = v[3]; m->tls_zero = tail[0];
         {
@@ -1089,14 +1107,14 @@ static int32_t load_module_file(ldr_ctx_t *c, const char *name, fsnode_t *node, 
         m->file = node->data;
     }
     m->fsize = node->size;
-    rc = pe_parse(m->file, m->fsize, &m->info);
+    rc = p->wow ? pe_parse_x86(m->file, m->fsize, &m->info) : pe_parse(m->file, m->fsize, &m->info);
     if (!rc && m->img && m->img->view->io_errors) rc = PE_E_TRUNCATED;
     if (rc) {
         char why[48];
         const int32_t st2 = m->img && m->img->view->io_errors ? STATUS_IN_PAGE_ERROR : STATUS_INVALID_IMAGE_FORMAT;
         if (st2 == STATUS_IN_PAGE_ERROR) scopy(why, sizeof why, "I/O error while reading the image");
         else {
-            fmt_dec(why, sizeof why, "not a valid AMD64 PE32+ image (pe error -", (uint64_t)-rc);
+            fmt_dec(why, sizeof why, p->wow ? "not a valid i386 PE32 image (pe error -" : "not a valid AMD64 PE32+ image (pe error -", (uint64_t)-rc);
             sappend(why, sizeof why, ")");
         }
         kfree(m->img);
@@ -1206,12 +1224,32 @@ static uint64_t alloc_user(process_t *p, uint64_t size)
     return base;
 }
 
+/* LDR_DATA_TABLE_ENTRY and PEB_LDR_DATA, x64 and x86 offsets (the ntdll of each build reads its own). */
+typedef struct {
+    uint16_t links, dll_base, entry_point, image_size, full_name, base_name, flags, load_count, tls_index;
+    uint16_t heads, length;                         /* PEB_LDR_DATA: first list head, Length */
+} ldr_layout_t;
+static const ldr_layout_t ldr64 = { 16, 0x30, 0x38, 0x40, 0x48, 0x58, 0x68, 0x6c, 0x6e, 0x10, 0x58 };
+static const ldr_layout_t ldr32 = {  8, 0x18, 0x1c, 0x20, 0x24, 0x2c, 0x34, 0x38, 0x3a, 0x0c, 0x30 };
+static const ldr_layout_t *layout_of(const process_t *p) { return p->wow ? &ldr32 : &ldr64; }
+
 static int list_append(process_t *p, uint64_t head, uint64_t link)
 {
+    const unsigned w = proc_ptr_size(p);
     uint64_t blink;
-    if (uread64(p, head + 8, &blink)) return -1;
-    return uwrite64(p, link, head) || uwrite64(p, link + 8, blink) || uwrite64(p, blink, link) ||
-           uwrite64(p, head + 8, link);
+    if (uread_ptr(p, head + w, &blink)) return -1;
+    return uwrite_ptr(p, link, head) || uwrite_ptr(p, link + w, blink) || uwrite_ptr(p, blink, link) ||
+           uwrite_ptr(p, head + w, link);
+}
+
+/* UNICODE_STRING of the process's pointer size at `at`. */
+static void put_ustr(uint8_t *at, uint16_t len, uint64_t buffer, int wow)
+{
+    const uint16_t max = (uint16_t)(len + 2);
+    memcpy(at, &len, 2);
+    memcpy(at + 2, &max, 2);
+    if (wow) memcpy(at + 4, &buffer, 4);
+    else memcpy(at + 8, &buffer, 8);
 }
 
 static int publish_module(process_t *p, module_t *m, uint64_t entry_va, uint64_t strings_va, int in_init_list, int is_exe)
@@ -1219,29 +1257,29 @@ static int publish_module(process_t *p, module_t *m, uint64_t entry_va, uint64_t
     uint8_t entry[LDR_ENTRY_SIZE];
     uint16_t wfull[PATH_CAP], wbase[64];
     unsigned i, nf = 0, nb = 0;
-    struct ustr uf, ub;
+    const ldr_layout_t *l = layout_of(p);
+    const unsigned w = proc_ptr_size(p);
+    const uint64_t entry_point = m->info.entry_rva ? m->base + m->info.entry_rva : 0;
     memset(entry, 0, sizeof entry);
     /* FullDllName is fully qualified, as on Windows: a module of the boot volume ("\SHZ\SYS64\kernel32.dll") gets its
      * drive, C:, so that a program whose current drive is another one (chrome.exe on D:) can open the file by that name. */
     if (m->path[0] == '\\' && m->path[1] != '\\') { wfull[nf++] = 'C'; wfull[nf++] = ':'; }
     for (i = 0; m->path[i] && nf < PATH_CAP - 1; ++i) wfull[nf++] = (uint8_t)m->path[i];
     for (i = 0; m->name[i] && nb < 63; ++i) wbase[nb++] = (uint8_t)m->name[i];
-    uf = (struct ustr){ (uint16_t)(nf * 2), (uint16_t)(nf * 2 + 2), 0, strings_va };
-    ub = (struct ustr){ (uint16_t)(nb * 2), (uint16_t)(nb * 2 + 2), 0, strings_va + LDR_BASENAME_OFF };
-    *(uint64_t *)(entry + 0x30) = m->base;
-    *(uint64_t *)(entry + 0x38) = m->info.entry_rva ? m->base + m->info.entry_rva : 0;
-    *(uint32_t *)(entry + 0x40) = m->info.size_of_image;
-    memcpy(entry + 0x48, &uf, 16);
-    memcpy(entry + 0x58, &ub, 16);
-    *(uint32_t *)(entry + 0x68) = (m->is_dll ? LDR_IMAGE_DLL : 0) | (in_init_list ? LDR_NEEDS_INIT : 0);
-    *(uint16_t *)(entry + 0x6c) = m->life.root || m->life.pinned ? 0xffff : (uint16_t)m->life.refs;                         /* load count */
-    *(uint16_t *)(entry + 0x6e) = m->has_tls ? (uint16_t)m->tls_index : 0xffff;
+    memcpy(entry + l->dll_base, &m->base, w);
+    memcpy(entry + l->entry_point, &entry_point, w);
+    *(uint32_t *)(entry + l->image_size) = m->info.size_of_image;
+    put_ustr(entry + l->full_name, (uint16_t)(nf * 2), strings_va, p->wow);
+    put_ustr(entry + l->base_name, (uint16_t)(nb * 2), strings_va + LDR_BASENAME_OFF, p->wow);
+    *(uint32_t *)(entry + l->flags) = (m->is_dll ? LDR_IMAGE_DLL : 0) | (in_init_list ? LDR_NEEDS_INIT : 0);
+    *(uint16_t *)(entry + l->load_count) = m->life.root || m->life.pinned ? 0xffff : (uint16_t)m->life.refs;
+    *(uint16_t *)(entry + l->tls_index) = m->has_tls ? (uint16_t)m->tls_index : 0xffff;
     if (uwrite(p, entry_va, entry, sizeof entry) || uwrite(p, strings_va, wfull, nf * 2 + 2) ||
         uwrite(p, strings_va + LDR_BASENAME_OFF, wbase, nb * 2 + 2))
         return -1;
-    if (list_append(p, p->ldr_va + 0x10, entry_va) || list_append(p, p->ldr_va + 0x20, entry_va + 0x10))
+    if (list_append(p, p->ldr_va + l->heads, entry_va) || list_append(p, p->ldr_va + l->heads + l->links, entry_va + l->links))
         return -1;
-    if (in_init_list && !is_exe && list_append(p, p->ldr_va + 0x30, entry_va + 0x20)) return -1;
+    if (in_init_list && !is_exe && list_append(p, p->ldr_va + l->heads + 2u * l->links, entry_va + 2u * l->links)) return -1;
     m->published = 1;
     m->entry_va = entry_va;
     return 0;
@@ -1258,20 +1296,22 @@ static int32_t publish_all(process_t *p, module_t *exe)
     uint64_t block;
     int32_t st = STATUS_SUCCESS;
     if (!p->ldr_va) {
-        uint64_t l = alloc_user(p, 4096);
+        const ldr_layout_t *lay = layout_of(p);
+        uint64_t l = alloc_user(p, 4096), head;
         uint8_t hdr[0x50];
+        unsigned k;
         if (!l) return STATUS_NO_MEMORY;
         memset(hdr, 0, sizeof hdr);
-        *(uint32_t *)hdr = 0x58;                             /* Length */
+        *(uint32_t *)hdr = lay->length;                      /* Length */
         *(uint32_t *)(hdr + 4) = 1;                          /* Initialized */
         uwrite(p, l, hdr, sizeof hdr);
         p->ldr_va = l;
-        uwrite64(p, l + 0x10, l + 0x10); uwrite64(p, l + 0x18, l + 0x10);      /* empty circular lists */
-        uwrite64(p, l + 0x20, l + 0x20); uwrite64(p, l + 0x28, l + 0x20);
-        uwrite64(p, l + 0x30, l + 0x30); uwrite64(p, l + 0x38, l + 0x30);
-        if (p->peb) {
-            uwrite64(p, p->peb + 0x18, l);
+        for (k = 0, head = l + lay->heads; k < 3; ++k, head += lay->links) {   /* empty circular lists */
+            uwrite_ptr(p, head, head);
+            uwrite_ptr(p, head + proc_ptr_size(p), head);
         }
+        if (p->peb)
+            uwrite_ptr(p, p->peb + (p->wow ? 0x0c : 0x18), l);
     }
     for (m = p->modules; m; m = m->next) ++total;
     order = kzalloc(sizeof *order * (total + 1));
@@ -1303,8 +1343,8 @@ static int32_t publish_all(process_t *p, module_t *exe)
 static uint64_t build_tls_array(process_t *p, uint64_t old, unsigned keep)
 {
     module_t *m;
-    const unsigned slots = p->tls_slots;
-    uint64_t total = ((uint64_t)slots * 8 + 63) & ~63ull, array, cursor;
+    const unsigned slots = p->tls_slots, w = proc_ptr_size(p);
+    uint64_t total = ((uint64_t)slots * w + 63) & ~63ull, array, cursor;
     unsigned i;
     for (m = p->modules; m; m = m->next)
         if (m->has_tls && m->tls_index >= keep)
@@ -1313,9 +1353,9 @@ static uint64_t build_tls_array(process_t *p, uint64_t old, unsigned keep)
     if (!array) return 0;
     for (i = 0; old && i < keep && i < slots; ++i) {
         uint64_t v = 0;
-        if (kread(p, old + (uint64_t)i * 8, &v, 8) || kwrite64(p, array + (uint64_t)i * 8, v)) return 0;
+        if (kread_ptr(p, old + (uint64_t)i * w, &v) || kwrite_ptr(p, array + (uint64_t)i * w, v)) return 0;
     }
-    cursor = array + (((uint64_t)slots * 8 + 63) & ~63ull);
+    cursor = array + (((uint64_t)slots * w + 63) & ~63ull);
     for (m = p->modules; m; m = m->next) {
         uint64_t len, off;
         uint8_t chunk[256];
@@ -1326,18 +1366,20 @@ static uint64_t build_tls_array(process_t *p, uint64_t old, unsigned keep)
             const uint64_t n = len - off < sizeof chunk ? len - off : sizeof chunk;
             if (kread(p, m->tls_start + off, chunk, n) || kwrite(p, cursor + off, chunk, n)) return 0;
         }
-        if (kwrite64(p, array + (uint64_t)m->tls_index * 8, cursor)) return 0;
+        if (kwrite_ptr(p, array + (uint64_t)m->tls_index * w, cursor)) return 0;
         cursor += (len + m->tls_zero + 63) & ~63ull;
     }
     return array;
 }
+
+static uint64_t teb_tls_field(const process_t *p, const thread_t *t) { return t->teb + (p->wow ? 0x2c : 0x58); }
 
 void thread_user_tls_init(process_t *p, thread_t *t)
 {
     uint64_t array;
     if (!t->teb) return;
     mutex_lock(&p->ldr_lock);
-    if (p->tls_slots && (array = build_tls_array(p, 0, 0)) != 0) kwrite64(p, t->teb + 0x58, array);
+    if (p->tls_slots && (array = build_tls_array(p, 0, 0)) != 0) kwrite_ptr(p, teb_tls_field(p, t), array);
     mutex_unlock(&p->ldr_lock);
 }
 
@@ -1353,9 +1395,9 @@ static void tls_extend_threads(process_t *p, unsigned old_slots)
     for (i = 0; (t = thread_slot(i)) != 0; ++i) {
         uint64_t old = 0, array;
         if (t->proc != p || t->state == TS_FREE || t->state == TS_ZOMBIE) continue;
-        if (!t->teb || kread(p, t->teb + 0x58, &old, 8)) continue;
+        if (!t->teb || kread_ptr(p, teb_tls_field(p, t), &old)) continue;
         array = build_tls_array(p, old, old ? old_slots : 0);
-        if (array) kwrite64(p, t->teb + 0x58, array);
+        if (array) kwrite_ptr(p, teb_tls_field(p, t), array);
     }
 }
 
@@ -1393,7 +1435,6 @@ static int build_params(process_t *p, const char *image, const char *cmdline, co
     const uint64_t extra = ex ? (ex->env_chars + ex->cmdline_chars + ex->cwd_chars) * 2ull : 0;
     uint64_t base = alloc_user(p, (16384 + extra + 4095) & ~4095ull), at, env_va;
     uint8_t hdr[0x400];
-    struct ustr u;
     uint16_t len;
     unsigned i;
     if (!base) return -1;
@@ -1407,7 +1448,12 @@ static int build_params(process_t *p, const char *image, const char *cmdline, co
         at += ex->env_chars * 2ull;
     } else {
         for (i = 0; default_env[i]; ++i) {
-            at = put_wstr(p, at, default_env[i], &len);
+            const char *e = default_env[i];
+            if (p->wow && !strcmp(e, "PROCESSOR_ARCHITECTURE=AMD64")) {
+                at = put_wstr(p, at, "PROCESSOR_ARCHITEW6432=AMD64", &len);
+                e = "PROCESSOR_ARCHITECTURE=x86";
+            }
+            at = put_wstr(p, at, e, &len);
         }
         if (k64_cmdline_has("shz.k32trace")) at = put_wstr(p, at, "SHZ_K32TRACE=1", &len);   /* kernel32 k32_trace.c */
         { uint16_t z = 0; uwrite(p, at, &z, 2); at += 2; }
@@ -1416,27 +1462,30 @@ static int build_params(process_t *p, const char *image, const char *cmdline, co
     *(uint32_t *)(hdr + 0x00) = 0x400;                      /* MaximumLength */
     *(uint32_t *)(hdr + 0x04) = 0x400;                      /* Length */
     *(uint32_t *)(hdr + 0x08) = 1;                          /* Flags: normalized */
-    *(uint64_t *)(hdr + 0x20) = std_h[0];                   /* StandardInput  (the process's console objects) */
-    *(uint64_t *)(hdr + 0x28) = std_h[1];                   /* StandardOutput */
-    *(uint64_t *)(hdr + 0x30) = std_h[2];                   /* StandardError */
-    if (ex && ex->use_std_handles) {
-        *(uint64_t *)(hdr + 0x20) = ex->std_handles[0];
-        *(uint64_t *)(hdr + 0x28) = ex->std_handles[1];
-        *(uint64_t *)(hdr + 0x30) = ex->std_handles[2];
-        *(uint32_t *)(hdr + 0xa4) = 0x100;                  /* WindowFlags: STARTF_USESTDHANDLES */
+    {   /* RTL_USER_PROCESS_PARAMETERS, x64 and x86 offsets */
+        const int wow = p->wow;
+        const unsigned w = proc_ptr_size(p);
+        const uint64_t h[3] = { ex && ex->use_std_handles ? ex->std_handles[0] : std_h[0],  /* StandardInput, Output, Error */
+                                ex && ex->use_std_handles ? ex->std_handles[1] : std_h[1],  /* (the process's console) */
+                                ex && ex->use_std_handles ? ex->std_handles[2] : std_h[2] };
+        uint64_t env_size;
+        for (i = 0; i < 3; ++i) memcpy(hdr + (wow ? 0x18 : 0x20) + i * w, &h[i], w);
+        if (ex && ex->use_std_handles)
+            *(uint32_t *)(hdr + (wow ? 0x68 : 0xa4)) = 0x100;   /* WindowFlags: STARTF_USESTDHANDLES */
+        if (ex && ex->cwd) at = put_wraw(p, at, ex->cwd, ex->cwd_chars, &len);
+        else at = put_wstr(p, at, cwd[0] ? cwd : "C:\\", &len);      /* CurrentDirectory.DosPath */
+        put_ustr(hdr + (wow ? 0x24 : 0x38), len, at - len - 2, wow);
+        at = (at + 15) & ~15ull;
+        at = put_wstr(p, at, image, &len);                      /* ImagePathName */
+        put_ustr(hdr + (wow ? 0x38 : 0x60), len, at - len - 2, wow);
+        at = (at + 15) & ~15ull;
+        if (ex && ex->cmdline) at = put_wraw(p, at, ex->cmdline, ex->cmdline_chars, &len);
+        else at = put_wstr(p, at, cmdline[0] ? cmdline : image, &len);   /* CommandLine */
+        put_ustr(hdr + (wow ? 0x40 : 0x70), len, at - len - 2, wow);
+        memcpy(hdr + (wow ? 0x48 : 0x80), &env_va, w);          /* Environment */
+        env_size = at - env_va;                                 /* EnvironmentSize (bytes, Windows 7+ field) */
+        memcpy(hdr + (wow ? 0x290 : 0x3f0), &env_size, w);
     }
-    if (ex && ex->cwd) at = put_wraw(p, at, ex->cwd, ex->cwd_chars, &len);
-    else at = put_wstr(p, at, cwd[0] ? cwd : "C:\\", &len);      /* CurrentDirectory.DosPath */
-    u = (struct ustr){ len, (uint16_t)(len + 2), 0, at - len - 2 }; memcpy(hdr + 0x38, &u, 16);
-    at = (at + 15) & ~15ull;
-    at = put_wstr(p, at, image, &len);                      /* ImagePathName */
-    u = (struct ustr){ len, (uint16_t)(len + 2), 0, at - len - 2 }; memcpy(hdr + 0x60, &u, 16);
-    at = (at + 15) & ~15ull;
-    if (ex && ex->cmdline) at = put_wraw(p, at, ex->cmdline, ex->cmdline_chars, &len);
-    else at = put_wstr(p, at, cmdline[0] ? cmdline : image, &len);   /* CommandLine */
-    u = (struct ustr){ len, (uint16_t)(len + 2), 0, at - len - 2 }; memcpy(hdr + 0x70, &u, 16);
-    *(uint64_t *)(hdr + 0x80) = env_va;                     /* Environment */
-    *(uint64_t *)(hdr + 0x3f0) = at - env_va;               /* EnvironmentSize (bytes, Windows 7+ field) */
     if (uwrite(p, base, hdr, sizeof hdr)) return -1;
     p->params_va = base;
     return 0;
@@ -1449,7 +1498,14 @@ static void current_directory(process_t *p, char *out, size_t cap)
     uint16_t w[PATH_CAP];
     unsigned i, n;
     out[0] = 0;
-    if (!p->params_va || copy_from_user(p, &u, p->params_va + 0x38, sizeof u)) return;
+    if (p->wow) {
+        uint8_t u32[8];
+        uint16_t ulen;
+        uint32_t ubuf;
+        if (!p->params_va || copy_from_user(p, u32, p->params_va + 0x24, sizeof u32)) return;
+        memcpy(&ulen, u32, 2); memcpy(&ubuf, u32 + 4, 4);
+        u = (struct ustr){ ulen, ulen, 0, ubuf };
+    } else if (!p->params_va || copy_from_user(p, &u, p->params_va + 0x38, sizeof u)) return;
     n = u.length / 2;
     if (!n || n >= PATH_CAP || n >= cap || copy_from_user(p, w, u.buffer, n * 2ull)) return;
     for (i = 0; i < n; ++i) out[i] = w[i] < 0x80 ? (char)w[i] : '?';
@@ -1586,6 +1642,13 @@ static int32_t ldr_create_process_body(process_t *parent, const char *image_path
         p->name[k] = 0;
     }
     (void)parent;                                   /* parent_pid and the console sink: ldr_create_process_ex */
+    {
+        FS_LOCKED();                                /* look up again: the probe reads the file's bytes */
+        if (wow_image_is_x86(fs_lookup(image_path))) {      /* a 32-bit program: 32-bit ntdll, PEB, TEB, user range */
+            p->wow = 1;
+            p->user_top = WOW_USER_TOP;
+        }
+    }
     dir_of(image_path, c->app_dir, sizeof c->app_dir);          /* application directory: the executable's */
     scopy(c->cwd, sizeof c->cwd, cwd);
     proc_alloc_peb(p);
@@ -1620,17 +1683,30 @@ static int32_t ldr_create_process_body(process_t *parent, const char *image_path
         uint8_t peb[0x130];
         uint64_t pa = vm_lookup(p->pml4, p->peb, 0);
         memcpy(peb, (void *)p2v(pa), sizeof peb);
-        *(uint64_t *)(peb + 0x10) = exe->base;                          /* ImageBaseAddress */
-        *(uint64_t *)(peb + 0x18) = p->ldr_va;                          /* Ldr */
-        *(uint64_t *)(peb + 0x20) = p->params_va;                       /* ProcessParameters */
-        *(uint32_t *)(peb + 0xb8) = 1;                                  /* NumberOfProcessors */
-        *(uint32_t *)(peb + 0x118) = 10;                                /* OSMajorVersion */
-        *(uint32_t *)(peb + 0x11c) = 0;                                 /* OSMinorVersion */
-        *(uint16_t *)(peb + 0x120) = 22631;                             /* OSBuildNumber: profile value, not a verified build */
-        *(uint32_t *)(peb + 0x124) = 2;                                 /* VER_PLATFORM_WIN32_NT */
-        *(uint32_t *)(peb + 0x128) = exe->info.subsystem;               /* ImageSubsystem */
-        memcpy((void *)p2v(pa), peb, sizeof peb);
-        *(uint32_t *)(p2v(pa) + 0x2c0) = 1;                             /* SessionId: the interactive session (the token's) */
+        if (p->wow) {                                                   /* PEB32 offsets */
+            *(uint32_t *)(peb + 0x08) = (uint32_t)exe->base;
+            *(uint32_t *)(peb + 0x0c) = (uint32_t)p->ldr_va;
+            *(uint32_t *)(peb + 0x10) = (uint32_t)p->params_va;
+            *(uint32_t *)(peb + 0x64) = 1;                              /* NumberOfProcessors */
+            *(uint32_t *)(peb + 0xa4) = 10;                             /* OSMajorVersion */
+            *(uint16_t *)(peb + 0xac) = 22631;                          /* OSBuildNumber */
+            *(uint32_t *)(peb + 0xb0) = 2;                              /* VER_PLATFORM_WIN32_NT */
+            *(uint32_t *)(peb + 0xb4) = exe->info.subsystem;            /* ImageSubsystem */
+            memcpy((void *)p2v(pa), peb, sizeof peb);
+            *(uint32_t *)(p2v(pa) + 0x1d4) = 1;                         /* SessionId */
+        } else {
+            *(uint64_t *)(peb + 0x10) = exe->base;                          /* ImageBaseAddress */
+            *(uint64_t *)(peb + 0x18) = p->ldr_va;                          /* Ldr */
+            *(uint64_t *)(peb + 0x20) = p->params_va;                       /* ProcessParameters */
+            *(uint32_t *)(peb + 0xb8) = 1;                                  /* NumberOfProcessors */
+            *(uint32_t *)(peb + 0x118) = 10;                                /* OSMajorVersion */
+            *(uint32_t *)(peb + 0x11c) = 0;                                 /* OSMinorVersion */
+            *(uint16_t *)(peb + 0x120) = 22631;                             /* OSBuildNumber: profile value, not a verified build */
+            *(uint32_t *)(peb + 0x124) = 2;                                 /* VER_PLATFORM_WIN32_NT */
+            *(uint32_t *)(peb + 0x128) = exe->info.subsystem;               /* ImageSubsystem */
+            memcpy((void *)p2v(pa), peb, sizeof peb);
+            *(uint32_t *)(p2v(pa) + 0x2c0) = 1;                             /* SessionId: the interactive session (the token's) */
+        }
     }
     p->image_base = exe->base;
     p->entry = exe->base + exe->info.entry_rva;
@@ -1711,7 +1787,7 @@ int32_t ldr_load_module_runtime(process_t *p, const char *name, uint32_t flags, 
         return st;
     }
     { uint16_t count = m->life.root || m->life.pinned ? 0xffff : (uint16_t)m->life.refs;
-      if (m->entry_va) uwrite(p, m->entry_va + 0x6c, &count, 2); }
+      if (m->entry_va) uwrite(p, m->entry_va + layout_of(p)->load_count, &count, 2); }
     tls_extend_threads(p, tls_mark);
     if (p->modules != mark)                             /* new images were mapped */
         vad_share_images(p);
@@ -1730,7 +1806,7 @@ int32_t ldr_load_module_runtime(process_t *p, const char *name, uint32_t flags, 
 static int module_loadcount(process_t *p, module_t *m)
 {
     uint16_t count = m->life.root || m->life.pinned ? 0xffff : (uint16_t)m->life.refs;
-    return m->entry_va ? uwrite(p, m->entry_va + 0x6c, &count, sizeof count) : 0;
+    return m->entry_va ? uwrite(p, m->entry_va + layout_of(p)->load_count, &count, sizeof count) : 0;
 }
 
 static int module_lists_valid(process_t *p, module_t *m)
@@ -1739,9 +1815,10 @@ static int module_lists_valid(process_t *p, module_t *m)
     vad_t *v = vad_find(p, m->base);
     if (!m->published || !m->entry_va || !v || v->alloc_base != m->base || v->kind == VK_VIEW) return -1;
     for (i = 0; i < 3; ++i) {
-        uint64_t at = m->entry_va + i * 16, fl, bl, back;
-        if (uread64(p, at, &fl) || uread64(p, at + 8, &bl) ||
-            uread64(p, fl + 8, &back) || back != at || uread64(p, bl, &back) || back != at) return -1;
+        const unsigned w = proc_ptr_size(p);
+        uint64_t at = m->entry_va + i * layout_of(p)->links, fl, bl, back;
+        if (uread_ptr(p, at, &fl) || uread_ptr(p, at + w, &bl) ||
+            uread_ptr(p, fl + w, &back) || back != at || uread_ptr(p, bl, &back) || back != at) return -1;
     }
     return 0;
 }
@@ -1750,10 +1827,11 @@ static int module_lists_unlink(process_t *p, module_t *m)
 {
     unsigned i;
     for (i = 0; i < 3; ++i) {
-        uint64_t at = m->entry_va + i * 16, fl, bl;
-        if (uread64(p, at, &fl) || uread64(p, at + 8, &bl) ||
-            uwrite64(p, bl, fl) || uwrite64(p, fl + 8, bl) ||
-            uwrite64(p, at, at) || uwrite64(p, at + 8, at)) return -1;
+        const unsigned w = proc_ptr_size(p);
+        uint64_t at = m->entry_va + i * layout_of(p)->links, fl, bl;
+        if (uread_ptr(p, at, &fl) || uread_ptr(p, at + w, &bl) ||
+            uwrite_ptr(p, bl, fl) || uwrite_ptr(p, fl + w, bl) ||
+            uwrite_ptr(p, at, at) || uwrite_ptr(p, at + w, at)) return -1;
     }
     return 0;
 }
@@ -1795,7 +1873,7 @@ int32_t ldr_lifetime_control(process_t *p, uint64_t op, uint64_t base, uint64_t 
         if (m->has_tls) { st = STATUS_NOT_SUPPORTED; goto restore; }
         if (module_lists_valid(p, m)) { st = STATUS_ACCESS_VIOLATION; goto restore; }
         { uint32_t flags;
-          if (kread(p, m->entry_va + 0x68, &flags, sizeof flags)) { st = STATUS_ACCESS_VIOLATION; goto restore; }
+          if (kread(p, m->entry_va + layout_of(p)->flags, &flags, sizeof flags)) { st = STATUS_ACCESS_VIOLATION; goto restore; }
           if (flags & 0x80000001u) { st = STATUS_NOT_SUPPORTED; goto restore; } } /* init pending or callback active */
         tx->nodes[count++] = m;
     }

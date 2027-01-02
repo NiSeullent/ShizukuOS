@@ -34,4 +34,26 @@ void shzua_convert_init(struct shzua_convert *,uint32_t rate,uint32_t channels);
 uint32_t shzua_render(struct shzua_convert *,uint8_t *out,uint32_t frames,shzua_pull,void *context);
 /* Frames due in one service interval of `period_us`, keeping the fraction in *remainder (44100 Hz: 44 or 45). */
 uint32_t shzua_due(uint32_t rate,uint32_t period_us,uint32_t *remainder);
+
+/* Microphones. */
+struct shzua_input {
+    uint8_t ac_interface,alternate,endpoint,interval;   /* isochronous IN endpoint */
+    uint8_t channels;               /* 1..8, 16 bits each; the first two are recorded */
+    uint8_t rate_control,feature_unit,has_mute;
+    uint16_t max_packet;
+    uint32_t rate;                  /* 8000..48000 */
+};
+/* As shzua_parse, for the recording direction: PCM, 16 bit, the highest rate up to 48000 Hz. */
+int shzua_parse_input(const uint8_t *config,uint32_t length,uint8_t as_interface,uint32_t period_scale,
+                      struct shzua_input *out);
+/* Device frames to the recorder's 48 kHz stereo, by linear interpolation. */
+struct shzua_capture {
+    uint32_t step,phase;            /* source frames per output frame, 16.16 */
+    int16_t previous[2];
+    uint8_t channels,primed;
+};
+typedef void (*shzua_push)(void *context,const int16_t frame[2]);
+void shzua_capture_init(struct shzua_capture *,uint32_t rate,uint32_t channels);
+/* `bytes` of little-endian device frames; a trailing part frame is dropped. */
+void shzua_capture_bytes(struct shzua_capture *,const uint8_t *data,uint32_t bytes,shzua_push,void *context);
 #endif

@@ -9,6 +9,7 @@
  */
 #ifndef K64_H
 #define K64_H
+#include "../abi/wow64.h"
 #include <stddef.h>
 #include <stdint.h>
 #include "../kcommon/khc.h"
@@ -162,6 +163,8 @@ struct thread {
     int wait_result;
     uint64_t user_gs_base, user_fs_base;
     uint64_t teb;                               /* user address of the TEB, 0 for kernel threads */
+    uint8_t wow;                                /* thread of a 32-bit program: teb is a 32-bit TEB (wow64.c) */
+    uint64_t wow_args;                          /* inside int 0x3e: user address of the argument array, else 0 */
     uint8_t fx[512] __attribute__((aligned(16)));
     kobject_t *object;                          /* waitable thread object */
     uint64_t user_rip, user_rsp, user_arg, user_arg2;   /* initial user context: rip, rsp, rcx, rdx */
@@ -249,6 +252,9 @@ int sem_wait_timeout(ksem_t *s, uint64_t ms);
 void sem_post(ksem_t *s);
 uint64_t sched_switch_count(void);
 void sched_set_current_kstack(uint64_t top);
+/* 32-bit programs (WoW64, abi/wow64.h; wow64.c). Their threads run on the boot CPU only. */
+void arch_wow_segments(uint64_t teb32);         /* arch.c: flat DS/ES and FS = that TEB; 0: FS back to null */
+int wow_syscall(struct regs *r);                /* int 0x3e; 0: not a system call */
 void thread_block_current(void);                /* mark BLOCKED and switch away (caller holds irq off) */
 void thread_wake(thread_t *t);
 void sched_for_each_thread(void (*fn)(thread_t *, void *), void *ctx);   /* every non-free slot, interrupts off */

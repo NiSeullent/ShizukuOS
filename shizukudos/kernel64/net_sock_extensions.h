@@ -143,11 +143,14 @@ static void sock_extension_closed(sock_t *s)
 static int32_t sock_extension_prepare(process_t *p, kobject_t *object, uint64_t overlapped, irp_t **out)
 {
     uint64_t value[4];                  /* exact Windows x64 OVERLAPPED: 32 bytes */
-    struct ipc_iosb pending = { STATUS_PENDING, 0 };
     int32_t status;
     if (!overlapped) return NET_ERR(WSAEINVAL);
-    if (copy_from_user(p, value, overlapped, sizeof value)) return STATUS_ACCESS_VIOLATION;
-    if (copy_to_user(p, overlapped, &pending, sizeof pending)) return STATUS_ACCESS_VIOLATION;
+    if (p->wow) {                       /* the x86 one is 20 bytes; only hEvent (+16) is read below */
+        uint32_t value32[5];
+        if (copy_from_user(p, value32, overlapped, sizeof value32)) return STATUS_ACCESS_VIOLATION;
+        value[3] = (uint64_t)(int64_t)(int32_t)value32[4];
+    } else if (copy_from_user(p, value, overlapped, sizeof value)) return STATUS_ACCESS_VIOLATION;
+    if (proc_put_iosb(p, overlapped, STATUS_PENDING, 0)) return STATUS_ACCESS_VIOLATION;
     status = irp_prepare(p, object, value[3] & ~1ull, 0, (value[3] & 1) ? 0 : overlapped,
                          overlapped, IRP_WRITE, out);
     if (!status) (*out)->sync = 0;       /* ConnectEx / overlapped DisconnectEx are always asynchronous-capable */

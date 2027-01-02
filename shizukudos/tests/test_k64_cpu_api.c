@@ -36,6 +36,7 @@ static void wrmsr(uint32_t f,uint64_t v) {(void)f;(void)v;}
 extern uint32_t sched_cpu_identity(void) __attribute__((weak));
 extern uint64_t sched_cpu_online_mask(void) __attribute__((weak));
 extern int sched_cpu_register(uint32_t) __attribute__((weak));
+void arch_wow_segments(uint64_t teb32) { (void)teb32; }   /* arch.c: 32-bit segments, no thread here is one */
 #include "../kernel64/sched.c"
 #define ready (runqueues.cpu[0].ready)
 #define ready_count (runqueues.cpu[0].ready_count)

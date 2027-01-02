@@ -305,6 +305,32 @@ enter_user:
     xor r15d, r15d
     iretq
 
+; void enter_user32(uint64_t eip, uint64_t esp): iretq to 32-bit ring 3 (wow64.c). DS, ES and FS were loaded by
+; arch_wow_segments(); every general register is cleared.
+global enter_user32
+enter_user32:
+    push qword 0x1b                     ; ss
+    push rsi                            ; esp
+    push qword 0x202                    ; rflags: IF
+    push qword 0x3b                     ; cs (32-bit user code 0x38, RPL 3)
+    push rdi                            ; eip
+    xor eax, eax
+    xor ebx, ebx
+    xor ecx, ecx
+    xor edx, edx
+    xor esi, esi
+    xor edi, edi
+    xor ebp, ebp
+    xor r8d, r8d
+    xor r9d, r9d
+    xor r10d, r10d
+    xor r11d, r11d
+    xor r12d, r12d
+    xor r13d, r13d
+    xor r14d, r14d
+    xor r15d, r15d
+    iretq
+
 ; New kernel threads start here: r12 = entry, r13 = argument (set by thread_create).
 global thread_start
 extern thread_exit
@@ -337,6 +363,14 @@ load_gdt:
 global load_idt
 load_idt:
     lidt [rdi]
+    ret
+
+; load_user_segments(data, fs): DS/ES = data, FS = fs (both ring-3 selectors or 0; abi/wow64.h)
+global load_user_segments
+load_user_segments:
+    mov ds, di
+    mov es, di
+    mov fs, si
     ret
 
 section .rodata

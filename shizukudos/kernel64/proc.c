@@ -3,6 +3,7 @@
  * user thread entry, termination, and fault handling (page-fault population, kill on
  * unhandled exceptions when no user-mode dispatcher is registered).
  */
+#include "wow64.h"
 #include "proc_internal.h"
 #include "vm_swap.h"
 #include "auth_policy.h"
@@ -10,6 +11,7 @@
 #include "../kcommon/nt_sched_policy.h"
 
 extern void enter_user(uint64_t rip, uint64_t rsp, uint64_t arg, uint64_t arg2);
+extern void enter_user32(uint64_t eip, uint64_t esp);
 extern void vm_set_demand_range(uint64_t lo, uint64_t hi);
 
 #define USER_STACK_BYTES (1024 * 1024)
@@ -25,6 +27,7 @@ void __attribute__((weak)) ipc_process_terminating(process_t *p) { (void)p; }   
 void __attribute__((weak)) sched_user_report(void) {}                              /* sched.c */
 void __attribute__((weak)) ipc_process_teardown(process_t *p) { (void)p; }         /* IRPs, views, job accounting */
 void __attribute__((weak)) audio_process_teardown(process_t *p) { (void)p; }        /* stops an owned audio stream (audio.c) */
+void __attribute__((weak)) audio_capture_teardown(process_t *p) { (void)p; }        /* stops its recording (audio_capture.c) */
 void __attribute__((weak)) bt_process_teardown(process_t *p) { (void)p; }           /* releases the radio's input devices (bthci.c) */
 void __attribute__((weak)) midi_process_teardown(process_t *p) { (void)p; }         /* closes its MIDI ports (midi.c) */
 void __attribute__((weak)) camera_process_teardown(process_t *p) { (void)p; }       /* stops its camera (camera.c) */
@@ -178,6 +181,12 @@ static void user_thread_main(void *arg)
     write_cr3(p->pml4);
     tss_set_rsp0(t->stack_base + KSTACK_BYTES);
     sched_set_current_kstack(t->stack_base + KSTACK_BYTES);
+    if (t->wow) {                               /* 32-bit: FS:[0x18] is the TEB self pointer; the frame is on the stack */
+        cli();
+        wrmsr(MSR_GS_BASE, 0);
+        arch_wow_segments(t->teb);
+        enter_user32(t->user_rip, t->user_rsp);
+    }
     wrmsr(MSR_GS_BASE, t->teb);                 /* GS:[0x30] is the TEB self pointer, as on Windows x64 */
     enter_user(t->user_rip, t->user_rsp, t->user_arg, t->user_arg2);
 }
@@ -217,9 +226,15 @@ static int start_thread_common(process_t *p, uint64_t rip, uint64_t rsp, uint64_
     t->user_arg = arg;
     t->user_arg2 = arg2;
     t->tid = p->next_tid;                       /* the TEB reports this same id in ClientId */
-    t->teb = proc_alloc_teb(p, stack_base + stack_size, stack_base);
+    if (p->wow) {
+        t->wow = 1;
+        t->user_rsp = wow_start_frame(p, user_stack ? stack_base + stack_size : rsp, arg, arg2);
+        t->teb = t->user_rsp ? wow_alloc_teb(p, stack_base + stack_size, stack_base, t->tid) : 0;
+    } else {
+        t->teb = proc_alloc_teb(p, stack_base + stack_size, stack_base);
+    }
     if (!t->teb) { thread_discard(t); return -1; }
-    t->user_gs_base = t->teb;
+    t->user_gs_base = t->wow ? 0 : t->teb;
     tobj = ob_create(OB_THREAD, 0);
     if (!tobj) { thread_discard(t); return -1; }
     {
@@ -297,6 +312,7 @@ void process_teardown(process_t *p)
     irq_restore(f);
     ipc_process_teardown(p);
     audio_process_teardown(p);                  /* DMA stopped before the owner slot or address space is reused */
+    audio_capture_teardown(p);
     bt_process_teardown(p);
     midi_process_teardown(p);
     camera_process_teardown(p);
@@ -345,7 +361,7 @@ static void release_thread_user_memory(process_t *p, thread_t *t)
 {
     uint64_t tls = 0, b, z;
     if (!t->teb || p->teardown) return;
-    if (!copy_from_user(p, &tls, t->teb + 0x58, 8) && tls) { b = tls; z = 0; vad_free(p, &b, &z, MEM_RELEASE); }
+    if (!copy_from_user(p, &tls, t->teb + (t->wow ? 0x2c : 0x58), proc_ptr_size(p)) && tls) { b = tls; z = 0; vad_free(p, &b, &z, MEM_RELEASE); }
     if (t->user_stack) { b = t->user_stack; z = 0; vad_free(p, &b, &z, MEM_RELEASE); t->user_stack = 0; }
     b = t->teb; z = 0;
     vad_free(p, &b, &z, MEM_RELEASE);

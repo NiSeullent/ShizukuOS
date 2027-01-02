@@ -66,7 +66,7 @@ int user_exception_dispatch(struct regs *r, uint32_t code, uint64_t info0, uint6
     thread_t *t = thread_current();
     uint8_t ctx[CONTEXT_SIZE], rec[RECORD_SIZE];
     uint64_t sp, ctx_va, rec_va;
-    if (!p || !p->ntdll_exception_dispatcher)
+    if (!p || !p->ntdll_exception_dispatcher || p->wow)      /* no x86 exception frame yet: the fault ends it */
         return 0;
     trace_first_chance(p, t, r, code, info0, info1);
     memset(ctx, 0, sizeof ctx);

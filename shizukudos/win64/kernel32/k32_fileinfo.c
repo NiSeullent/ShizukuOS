@@ -130,7 +130,7 @@ K32API BOOL WINAPI GetFileInformationByHandleEx(HANDLE h, FILE_INFO_BY_HANDLE_CL
 static BOOL rename_by_handle(HANDLE h, const FILE_RENAME_INFO *ri, DWORD size, BOOL replace)
 {
     WCHAR dos[300], nt[320];
-    struct { BYTE replace, pad[7]; HANDLE root; ULONG len; WCHAR name[320]; } r;
+    struct { BYTE replace; HANDLE root; ULONG len; WCHAR name[320]; } r;
     SHZ_IO_STATUS_BLOCK io;
     NTSTATUS st;
     size_t n;
@@ -146,7 +146,7 @@ static BOOL rename_by_handle(HANDLE h, const FILE_RENAME_INFO *ri, DWORD size, B
     r.replace = replace != 0;
     r.len = (ULONG)(n * 2);
     memcpy(r.name, nt, n * sizeof(WCHAR));
-    st = NtSetInformationFile(h, &io, &r, (ULONG)(20 + n * 2), 10);
+    st = NtSetInformationFile(h, &io, &r, (ULONG)(offsetof(__typeof__(r), name) + n * 2), 10);
     if (st) { k32_nt_error(st); return FALSE; }
     return TRUE;
 }

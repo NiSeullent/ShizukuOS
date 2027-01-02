@@ -8,6 +8,8 @@ device are the simulator of tests/bt. Three boots:
   headphones  btctl pairs them and plays a tone with waveOut: the audio mixer, BTHSVC's SBC encoder and AVDTP. What
               the headphones received is decoded with the host's ffmpeg (if there is one) and must be that tone.
               Then their play button is pressed and must arrive as the media key: AVRCP, HID hand-over, hot key.
+  phone       btctl pairs it, waits for a file from it and sends the saved file back: RFCOMM, OBEX, both ways, and the
+              files on disk. What the phone got back must be what it sent.
   settings    the Bluetooth page of the Settings app, driven with the PS/2 keyboard: search, pair the keyboard,
               disconnect. Checked by the commands that reach the controller; screenshots are kept for a person.
               Needs SHZSHELL.EXE in the image.
@@ -195,12 +197,12 @@ def tone_in(sbc):
 class Machine:
     """One boot with the dongle plugged in: the simulator, the usb-redir device and QEMU."""
 
-    def __init__(self, args, simulator, out, autorun, keyboard):
+    def __init__(self, args, simulator, out, autorun, keyboard, phone=False):
         out.mkdir(parents=True, exist_ok=True)
         self.media = out / 'received.sbc'
         self.media.unlink(missing_ok=True)
-        self.sim = subprocess.Popen([simulator] if keyboard else [simulator, self.media], stdin=subprocess.PIPE,
-                                    stdout=subprocess.PIPE, bufsize=0)
+        peer = [] if keyboard else [self.media, 'phone'] if phone else [self.media]
+        self.sim = subprocess.Popen([simulator, *peer], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
         image = archive(out, autorun)
         self.serial = out / 'serial.log'
         self.serial.unlink(missing_ok=True)
@@ -298,11 +300,66 @@ def settings(args, simulator):
     ], m)
 
 
+def settings_files(args, simulator):
+    """The page with a phone: pair it, receive a file into Downloads, then pick that file and send it back."""
+    out = args.out / 'settings-files'
+    m = Machine(args, simulator, out, 'image=C:\\SHZ\\SYS64\\SHZSHELL.EXE\r\n'
+                                      'cmdline=SHZSHELL.EXE --settings bluetooth\r\n', keyboard=False, phone=True)
+    sent = m.dongle.opcodes
+    expect = bytes((i * 7 + (i >> 8)) & 0xff for i in range(30000))
+    seen = {}
+    try:
+        qmp = qemu.QMP(m.sockets / 'qmp.sock')
+
+        def press(*keys):
+            for key in keys:
+                qmp.call('send-key', {'keys': [{'type': 'qcode', 'data': key}], 'hold-time': 40})
+                time.sleep(0.5)
+
+        def shot(name):
+            qmp.call('screendump', {'filename': str(out / f'{name}.png'), 'format': 'png'})
+
+        m.wait(lambda: 'shzlaunchd: started shz.bluetooth' in m.text(), args.timeout)
+        time.sleep(10)
+        press('tab', 'tab', 'tab', 'tab', 'ret')          # search
+        m.wait(lambda: 0x0401 in sent, 20)
+        time.sleep(4)
+        press('tab', 'ret')                               # pair the phone
+        m.wait(lambda: 0x0405 in sent and 0x0413 in sent, 40)
+        time.sleep(8)
+        shot('1-paired')
+        # sidebar, search field, switch, visible, disconnect, send, forget, "receive"
+        press(*['tab'] * 7, 'ret')
+        time.sleep(3)
+        shot('2-waiting')
+        m.dongle.to_sim(0xf2, b'\x00')
+        time.sleep(8)
+        shot('3-received')
+        press(*['tab'] * 5, 'ret')                        # "pick a file" to send
+        time.sleep(3)
+        shot('4-picking')
+        for _ in range(3):                                # back to "send" of the newest file: the one just received
+            qmp.call('send-key', {'keys': [{'type': 'qcode', 'data': k} for k in ('shift', 'tab')], 'hold-time': 40})
+            time.sleep(0.5)
+        press('ret')
+        seen['back'] = m.wait(lambda: m.media.exists() and m.media.stat().st_size >= len(expect), 30)
+        time.sleep(3)
+        shot('5-sent')
+        qmp.close()
+    finally:
+        m.stop()
+    return report('settings-files', [
+        ('a file received and sent again on the page reached the phone unchanged',
+         seen.get('back', False) and m.media.read_bytes() == expect),
+        ('no kernel panic or exception', not re.search(r'PANIC|K64 EXCEPTION', m.text())),
+    ], m)
+
+
 def boot(args, simulator, what):
     keyboard = what == 'keys'
     address = KEYBOARD if keyboard else HEADPHONES
     m = Machine(args, simulator, args.out / what,
-                f'image=C:\\SHZ\\SYS64\\BTCTL.EXE\r\ncmdline=btctl pair {address} {what}\r\n', keyboard)
+                f'image=C:\\SHZ\\SYS64\\BTCTL.EXE\r\ncmdline=btctl pair {address} {what}\r\n', keyboard, what == 'files')
     dongle, media, text = m.dongle, m.media, m.text
     try:
         end = time.monotonic() + args.timeout
@@ -311,6 +368,9 @@ def boot(args, simulator, what):
             log = text()
             if not pressed and 'Press play on the headphones.' in log:
                 dongle.to_sim(0xf1, b'\x44')             # the play button
+                pressed = True
+            if not pressed and 'Waiting for a file.' in log:
+                dongle.to_sim(0xf2, b'\x00')             # the phone sends one
                 pressed = True
             if re.search(r'K64 autorun: result \S+ exit=', log):
                 break
@@ -333,6 +393,11 @@ def boot(args, simulator, what):
     ]
     if keyboard:
         checks.append(('a key from the Bluetooth keyboard arrived', 'Key A seen.' in log))
+    elif what == 'files':
+        sent = bytes((i * 7 + (i >> 8)) & 0xff for i in range(30000))
+        checks.append(('the file from the phone was saved', 'Received hello.bin (30000 bytes).' in log))
+        checks.append(('the saved file was sent back', 'Sent 30000 bytes.' in log))
+        checks.append(('the phone got back what it had sent', media.read_bytes() == sent))
     else:
         checks.append(('the tone played to its end', 'Tone played.' in log))
         checks.append(("the headphones' play button arrived as a media key", 'Play/pause seen.' in log))
@@ -355,7 +420,8 @@ def main():
     ap.add_argument('--qemu', default=qemu.DEFAULT_QEMU)
     ap.add_argument('--accel', choices=('kvm', 'tcg'), default='tcg')
     ap.add_argument('--timeout', type=int, default=240)
-    ap.add_argument('--device', choices=('keyboard', 'headphones', 'settings', 'both', 'all'), default='all')
+    ap.add_argument('--device', choices=('keyboard', 'headphones', 'phone', 'settings', 'both', 'all'),
+                    default='all')
     ap.add_argument('--out', type=Path, default=shzlib.BUILD / 'kernel64s' / 'bluetooth')
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -365,8 +431,11 @@ def main():
         failed += boot(args, simulator, 'keys')
     if args.device in ('headphones', 'both', 'all'):
         failed += boot(args, simulator, 'tone')
+    if args.device in ('phone', 'all'):
+        failed += boot(args, simulator, 'files')
     if args.device in ('settings', 'all'):
         failed += settings(args, simulator)
+        failed += settings_files(args, simulator)
     return 1 if failed else 0
 
 

@@ -17,7 +17,19 @@ static struct {
 } g_sfx = { 0x10000u, SHZ_SFX_FOLLOW, SHZ_SFX_FOLLOW, { { 0x10000, 0, 0, 0 }, { 0, 0x10000, 0, 0 }, { 0, 0, 0x10000, 0 } },
             0, 1, { { 0 } } };
 static uint32_t *g_save;                        /* width*height, allocated when the first effect is turned on */
+static uint64_t g_save_bytes;
 static int g_refresh;
+
+/* The saved copy follows the screen size, which can change while an effect is on. */
+static int save_fits(void)
+{
+    const uint64_t bytes = (uint64_t)g_fb.width * g_fb.height * 4u;
+    if (g_save && g_save_bytes == bytes) return 1;
+    if (g_save) gfx_pages_free(g_save, g_save_bytes);
+    g_save = gfx_pages_alloc(bytes);
+    g_save_bytes = g_save ? bytes : 0;
+    return g_save != 0;
+}
 
 static uint32_t clamp8(int32_t v) { return v < 0 ? 0u : v > 255 ? 255u : (uint32_t)v; }
 
@@ -50,6 +62,10 @@ static void present(int x, int y, int w, int h)
     const uint32_t W = g_fb.width, H = g_fb.height;
     const int zoomed = g_sfx.zoom > 0x10000u;
     uint32_t ox = 0, oy = 0, row, col;
+    if (!save_fits()) {                                 /* out of memory after a mode change: show unfiltered */
+        gfx_fb_show(x, y, w, h);
+        return;
+    }
     if (zoomed) {
         x = y = 0;
         w = (int)W;
@@ -69,7 +85,7 @@ static void present(int x, int y, int w, int h)
             d[col] = g_sfx.color_on ? filter_pixel(p) : p;
         }
     }
-    g_fb.backend->present(x, y, w, h);
+    gfx_fb_show(x, y, w, h);                            /* rotation and scaling come after the filter */
     for (row = (uint32_t)y; row < (uint32_t)(y + h); ++row)
         memcpy(g_fb.back + (uint64_t)row * W + x, g_save + (uint64_t)row * W + x, (size_t)w * 4u);
 }
@@ -77,8 +93,7 @@ static void present(int x, int y, int w, int h)
 static void update_hook(void)
 {
     const int on = g_sfx.zoom > 0x10000u || g_sfx.color_on;
-    if (on && !g_save && g_fb.ready) g_save = gfx_pages_alloc((uint64_t)g_fb.width * g_fb.height * 4u);
-    g_fb.present_filtered = on && g_save ? present : 0;
+    g_fb.present_filtered = on && g_fb.ready && save_fits() ? present : 0;
     g_refresh = 1;
 }
 

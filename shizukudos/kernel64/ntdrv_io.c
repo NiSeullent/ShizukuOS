@@ -859,7 +859,7 @@ static int32_t open_device_file_inner(process_t *p, const char *path, uint32_t a
     }
     ob_deref(o);
     if (copy_to_user(p, phandle_out, &(uint64_t){h}, 8)) { handle_close(p, h); return STATUS_ACCESS_VIOLATION; }
-    if (iosb_out) { struct { uint64_t s, i; } v = { 0, 1 }; copy_to_user(p, iosb_out, &v, sizeof v); }
+    if (iosb_out) proc_put_iosb(p, iosb_out, 0, 1);
     return STATUS_SUCCESS;
 }
 
@@ -882,7 +882,7 @@ static int file_dispatch_inner(process_t *p, struct regs *r, uint32_t num, uint6
         st = ntdrv_read_write(df->dev, write, k, len, 0, &info);
         if (!write && info && copy_to_user(p, buf, k, info > len ? len : info)) st = STATUS_ACCESS_VIOLATION;
         kfree(k);
-        if (iosb) { struct { uint64_t s, i; } v = { (uint64_t)(int64_t)st, info }; copy_to_user(p, iosb, &v, sizeof v); }
+        if (iosb) proc_put_iosb(p, iosb, st, info);
         *st_out = st;
         return 1;
     }
@@ -923,7 +923,7 @@ static int32_t sys_device_io_control(process_t *p, struct regs *r, uint64_t hand
     if (outlen) { kout = kzalloc(outlen); if (!kout) { kfree(kin); return STATUS_INSUFFICIENT_RESOURCES; } }
     st = ntdrv_device_control(df->dev, ioctl, kin, inlen, kout, outlen, 0, &info);
     if (kout && info && copy_to_user(p, outbuf, kout, info > outlen ? outlen : info)) st = STATUS_ACCESS_VIOLATION;
-    if (iosb) { struct { uint64_t s, i; } v = { (uint64_t)(int64_t)st, info }; copy_to_user(p, iosb, &v, sizeof v); }
+    if (iosb) proc_put_iosb(p, iosb, st, info);
     kfree(kin); kfree(kout);
     return st;
 }

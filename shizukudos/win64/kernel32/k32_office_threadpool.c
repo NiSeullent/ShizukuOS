@@ -70,9 +70,9 @@ typedef struct k64_tp_environment {
     PTP_SIMPLE_CALLBACK finalization;
     DWORD flags, priority, size;
 } k64_tp_environment;
-_Static_assert(offsetof(k64_tp_environment, flags) == 56, "x64 environment flags");
-_Static_assert(offsetof(k64_tp_environment, priority) == 60, "x64 V3 priority");
-_Static_assert(sizeof(k64_tp_environment) == 72, "x64 V3 extent");
+_Static_assert(offsetof(k64_tp_environment, flags) == SHZ_ARCH(56, 28), "environment flags");
+_Static_assert(offsetof(k64_tp_environment, priority) == SHZ_ARCH(60, 32), "V3 priority");
+_Static_assert(sizeof(k64_tp_environment) == SHZ_ARCH(72, 40), "V3 extent");
 
 static CRITICAL_SECTION k64_tp_lock;
 static HANDLE k64_tp_semaphore;

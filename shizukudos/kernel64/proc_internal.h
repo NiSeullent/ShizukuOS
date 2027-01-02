@@ -134,6 +134,8 @@ struct process {
     uint64_t ntdll_process_start, ntdll_thread_start, ntdll_exception_dispatcher;
     uint64_t ldr_va;                    /* PEB_LDR_DATA */
     uint64_t params_va;                 /* RTL_USER_PROCESS_PARAMETERS */
+    int wow;                            /* a 32-bit (x86) program: PE32 images, 32-bit PEB/TEB/loader data (wow64.c) */
+    uint64_t user_top;                  /* lower end of the user range for such a program (0: USER_TOP) */
     /* IPC / process model (kernel64/ipc_core.c) */
     int teardown;                       /* 0 running, 1 tearing down, 2 address space and handles released */
     void *ipc;                          /* ipc_proc_t: mapped views, job membership */
@@ -194,6 +196,23 @@ int32_t vad_remove_view(process_t *p, uint64_t base);
 int32_t vad_remove_kind(process_t *p, uint64_t base, uint32_t kind);
 int copy_from_user(process_t *p, void *dst, uint64_t uva, uint64_t n);
 int copy_to_user(process_t *p, uint64_t uva, const void *src, uint64_t n);
+/* Information field of an IO_STATUS_BLOCK the kernel wrote earlier; 0 if it cannot be read. */
+static inline uint64_t proc_get_iosb_info(process_t *p, uint64_t uva)
+{
+    uint64_t v64[2] = { 0, 0 };
+    uint32_t v32[2] = { 0, 0 };
+    if (p->wow) { copy_from_user(p, v32, uva, sizeof v32); return v32[1]; }
+    copy_from_user(p, v64, uva, sizeof v64);
+    return v64[1];
+}
+/* Writes an IO_STATUS_BLOCK in the layout of the process that owns it: 16 bytes, or 8 for a 32-bit program. Every
+ * completion goes through this, because asynchronous ones cannot be converted in user mode (abi/wow64.h). */
+static inline int proc_put_iosb(process_t *p, uint64_t uva, int64_t status, uint64_t info)
+{
+    const uint64_t v64[2] = { (uint64_t)status, info };
+    const uint32_t v32[2] = { (uint32_t)status, (uint32_t)info };
+    return p->wow ? copy_to_user(p, uva, v32, sizeof v32) : copy_to_user(p, uva, v64, sizeof v64);
+}
 int user_string_len(process_t *p, uint64_t uva, uint64_t max, uint64_t *len);
 
 /* ldr.c */

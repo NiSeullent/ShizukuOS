@@ -8,10 +8,10 @@
  * Every in/out structure starts with `uint32_t size` = sizeof(struct); the kernel rejects other sizes.
  * Output of a successful call is returned only if out_len >= sizeof(out struct); *ret_len gets the bytes written.
  * The kernel never returns pointers. Hardware: Intel AC97 (PCI 8086:2415) or else an Intel High Definition Audio
- * controller (PCI class 04/03); shz_snd_caps.backend says which. Playback only, fixed 48 kHz stereo signed 16-bit.
+ * controller (PCI class 04/03); shz_snd_caps.backend says which. Ops 0-9 are playback: fixed 48 kHz stereo signed 16-bit.
  * Source PCM (8/16-bit, mono/stereo, 11025/22050/44100/48000 Hz) is converted by the kernel. One exclusive stream at a
- * time. No capture. The MIDI ops at 0x20 reach USB MIDI devices and do not depend on a sound device. With no
- * initialised hardware: QUERY reports present=0 and returns
+ * time. Capture: see SHZ_SND_OP_CAPTURE_* below. The MIDI ops at 0x20 reach USB MIDI devices and do not depend on a
+ * sound device. With no initialised hardware: QUERY reports present=0 and returns
  * STATUS_DEVICE_NOT_READY; every other op returns STATUS_DEVICE_NOT_READY / STATUS_INVALID_HANDLE.
  * Completion semantics: a write cookie is reported only after the hardware consumed (DMA-played) the descriptors that
  * carry its last byte, or as ABORTED after RESET/CLOSE.
@@ -91,6 +91,33 @@ typedef struct shz_snd_output {
     uint32_t size,volume_left,volume_right,muted;
 } shz_snd_output;
 _Static_assert(sizeof(shz_snd_output)==16,"output gain wire layout");
+/* ---- microphone capture (kernel64/audio_capture.c) */
+#define SHZ_SND_OP_CAPTURE_QUERY    0x10u /* none -> shz_snd_capture_caps */
+#define SHZ_SND_OP_CAPTURE_OPEN     0x11u /* shz_snd_capture_open_in -> shz_snd_capture_open_out; recording starts */
+#define SHZ_SND_OP_CAPTURE_READ     0x12u /* shz_snd_capture_read_in -> shz_snd_capture_read_out; never waits */
+#define SHZ_SND_OP_CAPTURE_CLOSE    0x13u /* shz_snd_handle_in */
+#define SHZ_SND_OP_CAPTURE_GAIN_SET 0x14u /* shz_snd_capture_gain; who may: as OUTPUT_SET */
+
+#define SHZ_SND_CAPTURE_UNITY 0x10000u    /* software gain, 16.16 */
+#define SHZ_SND_CAPTURE_GAIN_MAX 0x80000u /* 8x, for weak microphones */
+#define SHZ_SND_CAPTURE_LOST 0x1u         /* read flags: the reader was too slow and audio was dropped */
+
+typedef struct shz_snd_capture_caps {
+    uint32_t size, present;               /* present: a microphone or line input can be recorded */
+    uint32_t rate, channels, bits;        /* 48000, 2, 16 */
+    uint32_t active;                      /* somebody is recording now */
+    uint32_t muted, gain;                 /* the privacy mute and the gain in use */
+} shz_snd_capture_caps;
+typedef struct shz_snd_capture_open_in { uint32_t size, reserved; } shz_snd_capture_open_in;
+typedef struct shz_snd_capture_open_out { uint32_t size, reserved; uint64_t handle; uint32_t rate, channels, bits, reserved2; } shz_snd_capture_open_out;
+typedef struct shz_snd_capture_read_in {
+    uint32_t size, reserved;
+    uint64_t handle, data;                /* user buffer */
+    uint32_t length, reserved2;           /* bytes, whole frames, <= SHZ_SND_MAX_WRITE_BYTES */
+} shz_snd_capture_read_in;
+typedef struct shz_snd_capture_read_out { uint32_t size, bytes, flags, reserved; } shz_snd_capture_read_out;
+typedef struct shz_snd_capture_gain { uint32_t size, gain, muted, reserved; } shz_snd_capture_gain;
+
 #define SHZ_SND_BACKEND_NONE 0u
 #define SHZ_SND_BACKEND_AC97 1u
 #define SHZ_SND_BACKEND_HDA 2u

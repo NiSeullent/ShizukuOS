@@ -412,7 +412,9 @@ static void realtek_like(fcodec *c)
     node(c, 0x02, W(HDA_W_OUTPUT) | OA | OVR | HDA_WCAP_POWER)->out_amp = AMP(0x57, 0x57);
     node(c, 0x03, W(HDA_W_OUTPUT) | OA | OVR)->out_amp = AMP(0x57, 0x57);
     node(c, 0x06, W(HDA_W_OUTPUT) | HDA_WCAP_DIGITAL);
-    node(c, 0x07, W(HDA_W_INPUT) | IA);
+    conns(node(c, 0x07, W(HDA_W_INPUT) | IA), 1, 0x22);    /* ADC fed by a capture selector */
+    conns(node(c, 0x22, W(HDA_W_SELECTOR) | IA), 2, 0x1a, 0x18);
+    pin(c, 0x1a, IA, HDA_PINCAP_IN, CFG(0, 8, 6, 0));                                        /* line in */
     for (unsigned m = 0x0c; m <= 0x0d; ++m) {
         fnode *x = node(c, m, W(HDA_W_MIXER) | IA | OA);
         x->in_amp = AMP(0x17, 0x1f);
@@ -426,7 +428,7 @@ static void realtek_like(fcodec *c)
     conns(&c->n[0x1b], 2, 0x0c, 0x0d);
     pin(c, 0x15, OA, HDA_PINCAP_OUT, CFG(1, 0, 3, 0));                                       /* not connected */
     conns(&c->n[0x15], 2, 0x0c, 0x0d);
-    pin(c, 0x18, IA, HDA_PINCAP_OUT | (1u << 5), CFG(0, 0xa, 4, 0));                         /* microphone */
+    pin(c, 0x18, IA, HDA_PINCAP_OUT | HDA_PINCAP_IN | HDA_PINCAP_VREF80, CFG(0, 0xa, 4, 0)); /* microphone */
     conns(&c->n[0x18], 2, 0x0c, 0x0d);
     pin(c, 0x1e, HDA_WCAP_DIGITAL, HDA_PINCAP_OUT, CFG(0, 4, 5, 0));                         /* S/PDIF */
     conns(&c->n[0x1e], 1, 0x06);
@@ -460,6 +462,17 @@ static void codec_tests(void)
     CHECK(hda_codec_jack_update(&c, &r, fake_verb, &f) == 0 && f.n[0x14].pin_ctl == 0x100 && f.n[0x1b].pin_ctl == 0x1c0);
     f.presence = 0;
     CHECK(hda_codec_jack_update(&c, &r, fake_verb, &f) == 0 && f.n[0x14].pin_ctl == 0x140);
+
+    {   /* recording: the microphone rather than line in, through the selector */
+        hda_path in;
+        CHECK(hda_codec_select_input(&c, &r, &in) == 1 && in.len == 3);
+        CHECK(in.nid[0] == 0x07 && in.nid[1] == 0x22 && in.nid[2] == 0x18 && in.idx[1] == 1);
+        CHECK(hda_codec_program_input(&c, &in, 2, HDA_FMT_48K_S16_STEREO, fake_verb, &f) == 0);
+        CHECK(f.n[0x07].stream == 0x20 && f.n[0x07].format == 0x0011 && f.n[0x22].conn_sel == 0x101);
+        CHECK(f.n[0x18].pin_ctl == 0x124);                  /* input enabled, 80 % microphone bias */
+        CHECK(f.n[0x14].pin_ctl == 0x140 && f.n[0x0c].in_set[0] == (0x100 | 0x17));      /* playback untouched */
+        CHECK(hda_codec_stop_input(&c, &in, fake_verb, &f) == 0 && f.n[0x07].stream == 0 && f.n[0x18].pin_ctl == 0x100);
+    }
 
     /* a codec that stops answering: one failed verb ends the operation */
     realtek_like(&f); f.fail_after = 20;

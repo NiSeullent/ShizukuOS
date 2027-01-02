@@ -92,7 +92,12 @@ K32API BOOL WINAPI IsWow64Process(HANDLE h, PBOOL wow64)
     ULONG v[6];
     if (!wow64) return fail_err(ERROR_INVALID_PARAMETER);
     if (!process_info(h, v)) return FALSE;
-    *wow64 = FALSE;                                       /* every Kernel64 process is a native x64 process */
+    {
+        ULONG_PTR peb32 = 0;                                  /* the PEB of a 32-bit process, 0 for a native one */
+        NTSTATUS st = NtQueryInformationProcess(h, 26 /* ProcessWow64Information */, &peb32, sizeof peb32, 0);
+        if (st) return fail_st(st);
+        *wow64 = peb32 != 0;
+    }
     return TRUE;
 }
 
@@ -410,7 +415,7 @@ K32API BOOL WINAPI CheckRemoteDebuggerPresent(HANDLE h, PBOOL present)
 K32API VOID WINAPI DebugBreak(void) { __asm__ volatile("int3"); }
 
 /* ---------------------------------------------------------------- sessions */
-#define PEB_SESSION_ID(peb) (*(ULONG *)((peb) + 0x2c0))
+#define PEB_SESSION_ID(peb) (*(ULONG *)((peb) + SHZ_ARCH(0x2c0, 0x1d4)))
 
 static BOOL pid_exists(DWORD pid)
 {
@@ -546,7 +551,8 @@ static int snap_threads(snap_t *s)
     NTSTATUS st = 0;
     int tries;
     for (tries = 0; tries < 8; ++tries) {
-        st = NtQuerySystemInformation(5, buf, need, &need);
+        /* The records parsed below are the x64 ones; the 32-bit thunk hands them out unconverted as class 0x1005. */
+        st = NtQuerySystemInformation(SHZ_ARCH(5, 0x1005), buf, need, &need);
         if (st != (NTSTATUS)0xC0000004) break;                   /* STATUS_INFO_LENGTH_MISMATCH */
         if (buf) RtlFreeHeap(ShzProcessHeap(), 0, buf);
         need += 4096;
@@ -822,7 +828,7 @@ K32API BOOL WINAPI IsThreadAFiber(void)
 {
     /* TEB.SameTebFlags (0x17ee) bit 2 is HasFiberData. The cooperative fiber
      * family sets/clears this bit during forward/reverse conversion. */
-    return (*(const USHORT *)(shz_teb() + 0x17ee) & 4) != 0;
+    return (*(const USHORT *)(shz_teb() + SHZ_ARCH(0x17ee, 0xfca)) & 4) != 0;
 }
 
 /* ---------------------------------------------------------------- packages (none are installed) */

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * shzsound.dll: the sound settings of ShizukuOS for programs such as the Sound Manager (SHZSNDMGR.EXE) and Settings:
- * master volume, output device, per-program volumes, sound processing ("Shizuku Sound") and its presets. Volumes are
+ * master volume, microphone level and mute, output device, per-program volumes, sound processing ("Shizuku Sound") and its presets. Volumes are
  * percent (0..100). Every call may be used with Get-/LoadLibrary; none shows a window. */
 #ifndef SHZSOUND_H
 #define SHZSOUND_H
@@ -21,6 +21,10 @@ SHZSOUND_API BOOL WINAPI ShzSoundPresent(void);
 /* The device's own volume (kept by the kernel for the running system). Setting needs a signed-in user. */
 SHZSOUND_API BOOL WINAPI ShzSoundGetMaster(uint32_t *percent, BOOL *muted);
 SHZSOUND_API BOOL WINAPI ShzSoundSetMaster(uint32_t percent, BOOL muted);
+/* The microphone: level in percent (100 = as recorded, up to 800) and the privacy mute that turns every recording into
+ * silence. FALSE when there is no microphone; in_use: a program is recording now. Setting needs a signed-in user. */
+SHZSOUND_API BOOL WINAPI ShzSoundGetMic(uint32_t *percent, BOOL *muted, BOOL *in_use);
+SHZSOUND_API BOOL WINAPI ShzSoundSetMic(uint32_t percent, BOOL muted);
 SHZSOUND_API uint32_t WINAPI ShzSoundApps(shzsound_app *out, uint32_t max);
 SHZSOUND_API BOOL WINAPI ShzSoundSetApp(uint32_t pid, uint32_t percent, BOOL muted);
 SHZSOUND_API void WINAPI ShzSoundMeter(uint32_t *left, uint32_t *right);

@@ -43,7 +43,8 @@ typedef struct blk {
 } blk_t;                                    /* 32 bytes: payload stays 16-byte aligned */
 
 typedef struct seg { struct seg *next; uint64_t size; } seg_t;
-typedef struct large { struct large *next, *prev; uint64_t total, pad; } large_t;      /* 32 bytes, followed by the blk_t */
+typedef struct large { struct large *next, *prev; uint64_t total, pad; } __attribute__((aligned(16))) large_t;   /* 32 bytes, then the blk_t */
+_Static_assert(sizeof(blk_t) % 16 == 0 && sizeof(large_t) % 16 == 0, "payloads stay 16-byte aligned on x64 and x86");
 
 typedef struct heap {
     uint32_t magic;
@@ -701,12 +702,12 @@ static int call_dll_main(SHZ_LDR_ENTRY *e, int reason, void *reserved)
 static void run_tls_callbacks(void *base, int reason, void *reserved)
 {
     const IMAGE_DOS_HEADER *dos = base;
-    const IMAGE_NT_HEADERS64 *nt = (const IMAGE_NT_HEADERS64 *)((const uint8_t *)base + dos->e_lfanew);
+    const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)((const uint8_t *)base + dos->e_lfanew);
     const IMAGE_DATA_DIRECTORY *d = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_TLS];
-    const IMAGE_TLS_DIRECTORY64 *tls;
+    const IMAGE_TLS_DIRECTORY *tls;
     PIMAGE_TLS_CALLBACK *cb;
     if (!d->VirtualAddress) return;
-    tls = (const IMAGE_TLS_DIRECTORY64 *)((const uint8_t *)base + d->VirtualAddress);
+    tls = (const IMAGE_TLS_DIRECTORY *)((const uint8_t *)base + d->VirtualAddress);
     cb = (PIMAGE_TLS_CALLBACK *)(uintptr_t)tls->AddressOfCallBacks;
     while (cb && *cb) {
         (*cb)(base, (DWORD)reason, reserved);
@@ -746,7 +747,7 @@ static SHZ_LDR_ENTRY *entry_named(const char *name)
 static void attach_with_imports(SHZ_LDR_ENTRY *e, void *reserved, unsigned depth)
 {
     const uint8_t *base = e->DllBase;
-    const IMAGE_NT_HEADERS64 *nt = (const IMAGE_NT_HEADERS64 *)(base + ((const IMAGE_DOS_HEADER *)base)->e_lfanew);
+    const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(base + ((const IMAGE_DOS_HEADER *)base)->e_lfanew);
     const IMAGE_DATA_DIRECTORY *dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     const IMAGE_IMPORT_DESCRIPTOR *d;
     if (!(e->Flags & SHZ_LDR_NEEDS_INIT)) return;
@@ -985,7 +986,7 @@ static ULONG g_unload_trace_sequence;
 static void capture_unload_trace(SHZ_LDR_ENTRY *e, SHZ_UNLOAD_EVENT_TRACE *record)
 {
     const IMAGE_DOS_HEADER *dos = e->DllBase;
-    const IMAGE_NT_HEADERS64 *nt = (const IMAGE_NT_HEADERS64 *)((const BYTE *)e->DllBase + dos->e_lfanew);
+    const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)((const BYTE *)e->DllBase + dos->e_lfanew);
     unsigned i;
     memset(record, 0, sizeof *record);
     record->BaseAddress = e->DllBase; record->SizeOfImage = e->SizeOfImage;
@@ -1055,14 +1056,14 @@ SHZ_EXPORT NTSTATUS NTAPI LdrGetProcedureAddress(PVOID module, const void *name_
 {
     const uint8_t *base = module;
     const IMAGE_DOS_HEADER *dos = module;
-    const IMAGE_NT_HEADERS64 *nt;
+    const IMAGE_NT_HEADERS *nt;
     const IMAGE_DATA_DIRECTORY *dd;
     const IMAGE_EXPORT_DIRECTORY *ex;
     const DWORD *funcs, *names;
     const WORD *ords;
     DWORD idx, rva;
     if (!module || dos->e_magic != IMAGE_DOS_SIGNATURE) return STATUS_INVALID_PARAMETER;
-    nt = (const IMAGE_NT_HEADERS64 *)(base + dos->e_lfanew);
+    nt = (const IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
     dd = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
     if (!dd->VirtualAddress) return STATUS_ENTRYPOINT_NOT_FOUND;
     ex = (const IMAGE_EXPORT_DIRECTORY *)(base + dd->VirtualAddress);
