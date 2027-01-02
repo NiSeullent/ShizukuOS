@@ -1,5 +1,6 @@
 //! The desktop itself: what is on screen, what the input does, and the frames.
 
+use shz_apps::alarms::{Ring, Ringer};
 use std::time::{Duration, Instant};
 
 use macrust_ui::apps::{AppItem, Apps, AppsEvent};
@@ -67,6 +68,10 @@ const HK_ZOOM_IN: i32 = 24;
 const HK_ZOOM_OUT: i32 = 25;
 const HK_ZOOM_OFF: i32 = 26;
 const HK_FILTER: i32 = 27;
+const HK_CLIPBOARD: i32 = 28;
+const VK_V_KEY: u16 = 0x56;
+/// The clipboard history: it watches the clipboard from sign-in on and shows itself on Win+V.
+const CLIPHIST: &str = r"C:\SHZ\SYS64\CLIPHIST.EXE";
 const VK_C: u16 = 0x43;
 const VK_OEM_PLUS: u16 = 0xBB;
 const VK_OEM_MINUS: u16 = 0xBD;
@@ -205,6 +210,7 @@ pub struct Shell {
     idle_locked: bool,
     /// Newest event of the kernel's event log already seen (crash notifications).
     events_seen: Option<u64>,
+    ringer: Ringer,
     corner_armed: bool,
     last_frame: Option<Instant>,
     settings_msg: u32,
@@ -319,6 +325,7 @@ impl Shell {
             win_pending: false,
             idle_locked: false,
             events_seen: None,
+            ringer: Ringer::default(),
             corner_armed: true,
             last_frame: None,
             settings_msg: 0,
@@ -348,6 +355,7 @@ impl Shell {
             SetTimer(Some(self.bar_s.hwnd), TIMER_STATUS, 500, None);
             SetTimer(Some(self.bar_s.hwnd), TIMER_CORNER, 150, None);
         }
+        sys::spawn(CLIPHIST, "/watch");
         // Keyboard, mouse and screen settings last until sign-out: apply this account's choices again.
         if std::env::var_os("APPDATA").is_some_and(|a| std::path::PathBuf::from(a).join(r"ShizukuOS\ease.cfg").exists()) {
             self.ease("/apply");
@@ -383,7 +391,7 @@ impl Shell {
 
     fn register_keys(&mut self) {
         let win = MOD_WIN | MOD_NOREPEAT;
-        let keys: [(i32, HOT_KEY_MODIFIERS, u16); 26] = [
+        let keys: [(i32, HOT_KEY_MODIFIERS, u16); 27] = [
             (HK_WIN, win, VK_LWIN.0),
             (HK_SEARCH, win, VK_SPACE.0),
             (HK_APPS, MOD_CONTROL | MOD_NOREPEAT, VK_ESCAPE.0),
@@ -410,6 +418,7 @@ impl Shell {
             (HK_ZOOM_OUT, win, VK_OEM_MINUS),
             (HK_ZOOM_OFF, win, VK_ESCAPE.0),
             (HK_FILTER, win | MOD_CONTROL, VK_C),
+            (HK_CLIPBOARD, win, VK_V_KEY),
         ];
         let mut on = 0;
         for (id, m, vk) in keys {
@@ -1243,6 +1252,27 @@ impl Shell {
         }
     }
 
+    /// The clock app's alarms and timer, rung here so that they also ring when it is closed. They are shown even in
+    /// do-not-disturb, and stay longer than other notifications.
+    fn ring_alarms(&mut self) {
+        let Some(appdata) = std::env::var_os("APPDATA") else { return };
+        let Ok(text) = std::fs::read_to_string(std::path::PathBuf::from(appdata).join(r"ShizukuOS\alarms.cfg")) else { return };
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        for ring in self.ringer.check(&text, shz_apps::clock::now(), secs) {
+            let title = match ring {
+                Ring::Alarm { hour, minute } => format!("알람 {hour:02}:{minute:02}"),
+                Ring::Timer => "타이머가 끝났습니다".into(),
+            };
+            let quiet = std::mem::replace(&mut self.do_not_disturb, false);
+            self.notify("시계", &title, "시계 앱에서 설정한 알림입니다");
+            self.do_not_disturb = quiet;
+            if let Some(banner) = &mut self.banner {
+                banner.1 = Instant::now() + Duration::from_secs(60);
+            }
+            sys::beep();
+        }
+    }
+
     fn ease(&mut self, args: &str) {
         if !sys::spawn(EASE, args) {
             self.notify("손쉬운 사용", "설정을 적용할 수 없습니다", EASE);
@@ -1398,6 +1428,12 @@ impl Shell {
             HK_ZOOM_OUT => self.ease("/zoom-out"),
             HK_ZOOM_OFF => self.ease("/zoom-off"),
             HK_FILTER => self.ease("/filter"),
+            HK_CLIPBOARD => {
+                self.dismiss();
+                if !sys::spawn(CLIPHIST, "") {
+                    self.notify("클립보드 기록", "클립보드 기록을 열 수 없습니다", CLIPHIST);
+                }
+            }
             _ => {}
         }
     }
@@ -1412,6 +1448,7 @@ impl Shell {
                 }
                 self.lock_when_idle();
                 self.report_crashes();
+                self.ring_alarms();
                 self.refresh(false);
                 if self.center.is_some() {
                     self.center_s.dirty = true;
