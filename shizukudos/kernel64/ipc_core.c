@@ -199,6 +199,8 @@ void ipc_handle_closed(process_t *p, kobject_t *o)
     else port_handle_closed(o);
 }
 
+void __attribute__((weak)) shvm_object_free(kobject_t *o) { (void)o; }  /* shvm.c */
+
 void ipc_object_free(kobject_t *o)
 {
     switch (o->type) {
@@ -208,6 +210,7 @@ void ipc_object_free(kobject_t *o)
     case OB_JOB: job_free(o); break;
     case OB_PORT: case OB_PORTRECV: case OB_REPLY: port_object_free(o); break;
     case OB_TIMER: timer_free(o); break;
+    case OB_VM: shvm_object_free(o); break;
     case OB_FILE: case OB_SOCKET: ioctx_free(o); break;
     case OB_PROCESS: {                                  /* nothing references the process any more: recycle its slot */
         process_t *pp = o->u.proc.p;
