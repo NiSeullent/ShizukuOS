@@ -16,7 +16,7 @@ NtAllocateVirtualMemory h ip v isz v v
 NtFreeVirtualMemory h ip isz v
 NtProtectVirtualMemory h ip isz v v
 NtQueryVirtualMemory hand
-NtCreateThreadEx hand
+NtCreateThreadEx oh v oa h v v v v v v v
 NtWaitForSingleObject h v v
 NtWaitForMultipleObjects hand
 NtCreateEvent oh v oa v v
@@ -65,7 +65,7 @@ NtSetTimer h v v v v v v
 NtCancelTimer h v
 NtOpenProcess oh v oa cid
 NtOpenThread oh v oa cid
-NtSetInformationProcess hand
+NtSetInformationProcess h v v v
 NtFlushInstructionCache h v v
 NtWaitForAlertByThreadId v v
 NtAlertThreadByThreadId v
@@ -128,7 +128,7 @@ NtShzNetPing v v v v v
 NtQueryVolumeInformationFile h v v v v
 NtLockFile h h v v v v v v v v
 NtUnlockFile h v v v v
-NtShzQueryK32 hand
+NtShzQueryK32 v h v v v
 NtShzSetK32 v h v v
 NtShzWlan v v v v
 NtShzBox v v
@@ -145,7 +145,7 @@ NtCreateNamedPipeFile oh v oa v v v v v v v v v v v
 NtFsControlFile h h v v v v v v v v
 NtCreateIoCompletion oh v oa v
 NtSetIoCompletion h v v v v
-NtRemoveIoCompletion hand
+NtRemoveIoCompletion h ip ip v v
 NtRemoveIoCompletionEx hand
 NtQueueApcThread h v v v v
 NtTestAlert
