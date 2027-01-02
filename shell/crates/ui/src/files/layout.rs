@@ -116,6 +116,19 @@ pub enum View {
     Columns,
 }
 
+/// The box of caption button `i` (0 close, 1 minimize, 2 zoom) in a window `w` pixels wide: traffic lights at the
+/// top left, or, where the theme says right, minimize, zoom and close towards the right edge.
+pub fn light_box(i: usize, w: f32, s: f32, right: bool) -> Rect {
+    let d = LIGHT_D * s;
+    let x = if right {
+        let from_close = [0.0, 2.0, 1.0][i.min(2)];
+        w - (LIGHT_X + LIGHT_PITCH * from_close) * s - d
+    } else {
+        (LIGHT_X + LIGHT_PITCH * i as f32) * s
+    };
+    Rect::new(x, LIGHT_CY * s - d / 2.0, d, d)
+}
+
 /// Where everything is in the window, in pixels.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame {
@@ -139,6 +152,8 @@ pub struct Frame {
     pub content: Rect,
     pub pathbar: Rect,
     pub status: Rect,
+    /// The caption buttons are at the top right.
+    pub buttons_right: bool,
 }
 
 pub fn frame(w: f32, h: f32, s: f32, view: View, pathbar: bool) -> Frame {
@@ -192,6 +207,7 @@ pub fn frame(w: f32, h: f32, s: f32, view: View, pathbar: bool) -> Frame {
         content,
         pathbar,
         status,
+        buttons_right: false,
     }
 }
 
@@ -223,6 +239,24 @@ impl Frame {
         self
     }
 
+    /// Puts the caption buttons at the top right and moves the toolbar's right-hand items out of their way.
+    pub fn with_buttons_right(mut self, right: bool) -> Self {
+        if right {
+            self.buttons_right = true;
+            let by = (LIGHT_X + 2.0 * LIGHT_PITCH + LIGHT_D + TOOL_GAP - RIGHT_PAD) * self.s;
+            // The search field gives up the room; what is left of it moves with the buttons beside it.
+            let cut = (self.search.w - 100.0 * self.s).clamp(0.0, by);
+            self.search.w -= cut;
+            self.search.x -= by - cut;
+            for r in [&mut self.view_seg, &mut self.new_folder, &mut self.preview_button] {
+                if r.w > 0.0 {
+                    r.x -= by - cut;
+                }
+            }
+        }
+        self
+    }
+
     /// Keep a full-width toolbar and breadcrumb bar. In compact windows hide
     /// the inspector without forgetting the user's preference.
     pub fn with_preview(mut self, enabled: bool) -> Self {
@@ -239,15 +273,15 @@ impl Frame {
 
     /// The traffic light `i` (0 close, 1 minimize, 2 zoom) as a circle box.
     pub fn light(&self, i: usize) -> Rect {
-        let d = LIGHT_D * self.s;
-        Rect::new((LIGHT_X + LIGHT_PITCH * i as f32) * self.s, LIGHT_CY * self.s - d / 2.0, d, d)
+        light_box(i, self.w, self.s, self.buttons_right)
     }
 
     /// The hover area of the traffic lights as a group.
     pub fn lights(&self) -> Rect {
-        let a = self.light(0);
-        let c = self.light(2);
-        Rect::new(a.x - 4.0 * self.s, a.y - 4.0 * self.s, c.right() - a.x + 8.0 * self.s, a.h + 8.0 * self.s)
+        // Close and minimize are at the two ends on the right, close and zoom on the left.
+        let (a, b, c) = (self.light(0), self.light(1), self.light(2));
+        let (x, end) = (a.x.min(b.x).min(c.x), a.right().max(b.right()).max(c.right()));
+        Rect::new(x - 4.0 * self.s, a.y - 4.0 * self.s, end - x + 8.0 * self.s, a.h + 8.0 * self.s)
     }
 }
 
@@ -498,5 +532,19 @@ mod tests {
         assert_eq!(row_at(205.0, 10, 1.0), None);
         assert_eq!(row_range(0.0, 100.0, 1000, 1.0), 0..5);
         assert_eq!(row_range(30.0, 50.0, 1000, 2.0), 0..2);
+    }
+
+    #[test]
+    fn caption_buttons_on_the_right_leave_the_toolbar_clear() {
+        for w in [640.0, 900.0, 1200.0] {
+            let f = frame(w, 700.0, 1.0, View::List, true).with_buttons_right(true);
+            let (close, mini, zoom) = (f.light(0), f.light(1), f.light(2));
+            assert!(mini.right() < zoom.x && zoom.right() < close.x && close.right() < w);
+            assert_eq!(f.lights().x, mini.x - 4.0);
+            for item in [f.search, f.view_seg, f.new_folder, f.preview_button] {
+                assert!(item.w == 0.0 || item.right() <= f.lights().x, "{w}: {item:?}");
+            }
+            assert!(f.search.w >= 100.0 && f.view_seg.x > f.nav.right());
+        }
     }
 }

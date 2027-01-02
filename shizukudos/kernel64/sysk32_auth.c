@@ -444,6 +444,14 @@ int32_t shz_auth_time_service_prepare(process_t *p,void *unused) {
     const uint64_t f=irq_save();time_service_pid=p->pid;time_service_generation=p->saw_generation;irq_restore(f);
     return 0;
 }
+/* NtShzFirewall changes (net_fw.c; reading is open to every unsandboxed program): an elevated administrator or a system
+ * token, and on a development boot without accounts any ordinary program. */
+int shz_auth_firewall_change_allowed(process_t *p) {
+    const shz_subject s=subject(p);
+    if(s.flags)return 0;
+    if(!realm_active()&&!is_logon_broker(p))return s.integrity>=0x2000;
+    return s.integrity>=0x3000;
+}
 int shz_auth_syscall_allowed(process_t *p,uint32_t n) {
     shz_subject s=subject(p);
     if(p&&p->box) {
@@ -452,7 +460,7 @@ int shz_auth_syscall_allowed(process_t *p,uint32_t n) {
     }
     /* A fresh sandbox has no inherited sockets. Deny all network operations,
      * including resolution and ping, before their handlers can do work. */
-    if(s.flags&&n>=0x80u&&n<=0x8fu)return 0;
+    if(s.flags&&((n>=0x80u&&n<=0x8fu)||n==SYS_NtShzFirewall))return 0;
     if(!realm_active()&&!s.flags&&!is_logon_broker(p))return 1;
     switch(n) {
     case SYS_NtShzSetupPower:

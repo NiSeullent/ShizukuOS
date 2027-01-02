@@ -735,8 +735,9 @@ static void icmp_input(ip4_t src, ip4_t dst, const uint8_t *p, uint32_t len, con
         return;
     if (p[0] == 8 && p[1] == 0) {                           /* echo request */
         NSTAT(NS_ICMP_ECHO_RX);
-        if (ip_is_broadcast(dst) || len > LO_MTU - 64)
-            return;
+        if (ip_is_broadcast(dst) || len > LO_MTU - 64 ||
+            !net_fw_echo_in(IPPROTO_ICMP_, (dst >> 24) == 127 || (g_net.ip && src == g_net.ip)))
+            return;                                         /* the wire never delivers either address pair */
         memcpy(g_l4, p, len);
         g_l4[0] = 0;
         wr16(g_l4 + 2, 0);
@@ -842,7 +843,7 @@ static void ip_deliver(uint8_t proto, ip4_t src, ip4_t dst, const uint8_t *pl, u
         break;
     }
     default:
-        if (ip_pkt && !ip_is_broadcast(dst))
+        if (ip_pkt && !ip_is_broadcast(dst) && !net_fw_active())
             icmp_send_unreach(src, 2, ip_pkt, ip_len);      /* protocol unreachable */
         break;
     }
@@ -1069,6 +1070,7 @@ int net_ensure_init(void)
             return -1;
         }
         sem_init(&g_nic_kick, 0);
+        net_fw_init();                                      /* before the first frame is looked at */
         if (nic_probe_init(g_net.mac) == 0) {
             g_net.nic_present = 1;
             g_net.link_up = nic_link_up();
