@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * winmm.dll wave and MIDI device APIs on a system without MIDI-in or wave-in drivers, with or without a wave-out device
- * (the software MIDI synthesizer is there exactly when the wave-out device is). The expectations are the documented results
- * for that situation (mmeapi.h): no devices are counted, an out-of-range device id is MMSYSERR_BADDEVICEID, the wave mapper
+ * winmm.dll wave and MIDI device APIs on a system without a USB MIDI device, with or without a sound card (the software
+ * MIDI synthesizer is there exactly when the wave-out device is, and a recording device only when a card is; recording
+ * itself is t_u_wavein.c). The expectations are the documented results
+ * for that situation (mmeapi.h): no MIDI ports are counted, an out-of-range device id is MMSYSERR_BADDEVICEID, the wave mapper
  * needs a driver (MMSYSERR_NODRIVER), the MIDI mapper reports MIDIERR_NODEVICE ("no MIDI port was found"), and a handle that no
  * open call returned is MMSYSERR_INVALHANDLE.
  */
@@ -26,7 +27,7 @@ int main(void)
      * apply only when there is none. */
     const UINT waves = waveOutGetNumDevs();
     U_CHECK("waveOutGetNumDevs is 0 or 1", waves <= 1);
-    U_CHECK("waveInGetNumDevs is 0", waveInGetNumDevs() == 0);
+    U_CHECK("there is a recording device only where there is a sound card", waveInGetNumDevs() <= waves);
     U_CHECK("midiOutGetNumDevs matches the wave-out device (the software synthesizer)", midiOutGetNumDevs() == waves);
     U_CHECK("midiInGetNumDevs is 0", midiInGetNumDevs() == 0);
 

@@ -243,7 +243,7 @@ DLLAPI MMRESULT WINAPI waveOutGetErrorTextA(MMRESULT code, LPSTR buf, UINT cch)
 }
 
 /* Extract and validate the format; returns 0 or WAVERR_BADFORMAT. Reads 16 bytes for PCM/float, 40 for EXTENSIBLE. */
-static MMRESULT parse_fmt(const WAVEFORMATEX *f, unsigned *format, unsigned *ch, unsigned *rate)
+MMRESULT shz_wave_format(const WAVEFORMATEX *f, unsigned *format, unsigned *ch, unsigned *rate)
 {
     WORD tag = f->wFormatTag;
     if (tag == WAVE_FORMAT_EXTENSIBLE) {
@@ -276,7 +276,7 @@ DLLAPI MMRESULT WINAPI waveOutOpen(LPHWAVEOUT phwo, UINT id, LPCWAVEFORMATEX fmt
     if (phwo && !(flags & WAVE_FORMAT_QUERY)) *phwo = 0;
     if (!shza_present()) return id == WAVE_MAPPER ? MMSYSERR_NODRIVER : MMSYSERR_BADDEVICEID;
     if (id != 0 && id != WAVE_MAPPER) return MMSYSERR_BADDEVICEID;
-    mr = parse_fmt(fmt, &format, &ch, &rate);
+    mr = shz_wave_format(fmt, &format, &ch, &rate);
     if (mr) return mr;
     if (flags & WAVE_FORMAT_QUERY) return MMSYSERR_NOERROR;                 /* nothing is allocated or opened */
     if (cbtype == CALLBACK_TASK) return MMSYSERR_NOTSUPPORTED;
