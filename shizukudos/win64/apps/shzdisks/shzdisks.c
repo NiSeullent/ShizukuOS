@@ -450,6 +450,7 @@ static void job_done(int rc, const fatck_report *rep)
         refresh();
         say(rc ? L"다시 연결하지 못했습니다." : L"다시 연결했습니다.", rc != 0);
     } else if (kind == JOB_FORMAT) {
+        selected = (int)(whole_of(&disks[job_disk]) - disks);   /* the partition that was selected is gone */
         refresh();
         if (!rc) say(L"FAT32로 포맷했습니다.", 0);
         else if (rc == -1) say(L"이 드라이브는 FAT32로 포맷할 수 없습니다(쓰기 금지이거나 너무 작거나 큽니다).", 1);
