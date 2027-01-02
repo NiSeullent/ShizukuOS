@@ -96,7 +96,7 @@ int hda_codec_discover(hda_codec *c, unsigned cad, hda_verb_fn verb, void *ctx)
             w->pincap = param(&io, cad, nid, HDA_PAR_PIN_CAP);
             w->config = cmd(&io, hda_verb12(cad, nid, HDA_GET_CONFIG, 0));
         }
-        if (w->type == HDA_W_PIN || w->type == HDA_W_MIXER || w->type == HDA_W_SELECTOR) read_conn(&io, cad, nid, w);
+        if (w->type == HDA_W_PIN || w->type == HDA_W_MIXER || w->type == HDA_W_SELECTOR || w->type == HDA_W_INPUT) read_conn(&io, cad, nid, w);
     }
     return io.failed ? -2 : 0;
 }
@@ -277,5 +277,123 @@ int hda_codec_jack_update(const hda_codec *c, const hda_route *route, hda_verb_f
         const hda_widget *w = &c->w[nid];
         if (HDA_CFG_DEVICE(w->config) == HDA_DEV_SPEAKER) set12(&io, nid, HDA_SET_PIN_CTL, headphone ? 0 : pin_control(w));
     }
+    return io.failed ? -1 : 0;
+}
+
+/* ---------------------------------------------------------------- recording */
+/* lower sorts first; 0xffffffff: nothing to record from */
+static uint32_t input_rank(const hda_widget *w)
+{
+    const unsigned dev = HDA_CFG_DEVICE(w->config);
+    uint32_t order;
+    if (!w->present || w->type != HDA_W_PIN || (w->wcap & HDA_WCAP_DIGITAL) || !(w->pincap & HDA_PINCAP_IN)) return 0xffffffffu;
+    if (HDA_CFG_CONNECTIVITY(w->config) == 1) return 0xffffffffu;
+    if (dev == HDA_DEV_MIC) order = 0;
+    else if (dev == HDA_DEV_LINE_IN) order = 1;
+    else if (dev == 3 /* CD */ || dev == 9 /* aux */ || dev == 0xf) order = 2;
+    else return 0xffffffffu;
+    /* a built-in microphone before an (often empty) jack */
+    return (order << 12) | (HDA_CFG_CONNECTIVITY(w->config) == 2 ? 0u : 1u << 8) | (w->config & 0xffu);
+}
+
+static int on_output_route(const hda_route *r, unsigned nid)
+{
+    unsigned p, i;
+    for (p = 0; p < r->npaths; ++p)
+        for (i = 0; i < r->path[p].len; ++i)
+            if (r->path[p].nid[i] == nid) return 1;
+    return 0;
+}
+
+static void find_input(const hda_codec *c, unsigned adc, const hda_route *out, hda_path *best, uint32_t *best_rank)
+{
+    uint8_t queue[HDA_MAX_NODES], parent[HDA_MAX_NODES], pidx[HDA_MAX_NODES], depth[HDA_MAX_NODES];
+    unsigned head = 0, tail = 0, i;
+    for (i = 0; i < HDA_MAX_NODES; ++i) depth[i] = 0;
+    queue[tail++] = (uint8_t)adc;
+    depth[adc] = 1;
+    while (head < tail) {
+        const unsigned n = queue[head++];
+        const hda_widget *w = &c->w[n];
+        for (i = 0; i < w->nconn; ++i) {
+            const unsigned m = w->conn[i];
+            const hda_widget *s = &c->w[m];
+            if (!m || m >= HDA_MAX_NODES || !s->present || depth[m] || depth[n] >= HDA_MAX_DEPTH) continue;
+            depth[m] = (uint8_t)(depth[n] + 1);
+            parent[m] = (uint8_t)n;
+            pidx[m] = (uint8_t)i;
+            if (s->type == HDA_W_PIN) {
+                const uint32_t r = input_rank(s);
+                if (r < *best_rank) {
+                    unsigned k = depth[m], v = m;
+                    *best_rank = r;
+                    best->len = (uint8_t)k;
+                    while (k--) {
+                        best->nid[k] = (uint8_t)v;
+                        if (k) { best->idx[k - 1] = pidx[v]; v = parent[v]; }
+                    }
+                    best->idx[best->len - 1] = 0;
+                }
+            } else if ((s->type == HDA_W_MIXER || s->type == HDA_W_SELECTOR) && !on_output_route(out, m)) {
+                queue[tail++] = (uint8_t)m;
+            }
+        }
+    }
+}
+
+unsigned hda_codec_select_input(const hda_codec *c, const hda_route *out, hda_path *path)
+{
+    uint32_t rank = 0xffffffffu;
+    unsigned nid;
+    path->len = 0;
+    for (nid = 1; nid < HDA_MAX_NODES; ++nid) {
+        const hda_widget *w = &c->w[nid];
+        if (!w->present || w->type != HDA_W_INPUT || (w->wcap & HDA_WCAP_DIGITAL)) continue;
+        if (w->pcm && (!(w->pcm & HDA_PCM_48K) || !(w->pcm & HDA_PCM_16BIT))) continue;
+        find_input(c, nid, out, path, &rank);
+    }
+    return rank != 0xffffffffu;
+}
+
+int hda_codec_program_input(const hda_codec *c, const hda_path *path, unsigned stream_tag, unsigned format,
+                            hda_verb_fn verb, void *ctx)
+{
+    io_t io = { c, verb, ctx, 0 };
+    unsigned i, j;
+    const hda_widget *pin;
+    unsigned vref = 0;
+    if (path->len < 2) return -1;
+    set12(&io, c->afg, HDA_SET_POWER, 0);
+    for (i = 0; i < path->len; ++i)
+        if (c->w[path->nid[i]].wcap & HDA_WCAP_POWER) set12(&io, path->nid[i], HDA_SET_POWER, 0);
+    set4(&io, path->nid[0], HDA_SET_CONV_FMT, format);
+    set12(&io, path->nid[0], HDA_SET_STREAM, (stream_tag & 0xfu) << 4);
+    for (i = 0; i + 1 < path->len; ++i) {
+        const unsigned nid = path->nid[i];
+        const hda_widget *w = &c->w[nid];
+        if (w->type != HDA_W_MIXER && w->nconn > 1) set12(&io, nid, HDA_SET_CONN_SELECT, path->idx[i]);
+        if (w->wcap & HDA_WCAP_IN_AMP) {
+            if (w->type == HDA_W_MIXER)
+                for (j = 0; j < w->nconn; ++j)
+                    set4(&io, nid, HDA_SET_AMP, 0x7000u | (j << 8) | (j == path->idx[i] ? zero_db(w->in_amp) : 0x80u));
+            else
+                set4(&io, nid, HDA_SET_AMP, 0x7000u | ((unsigned)path->idx[i] << 8) | zero_db(w->in_amp));
+        }
+        if (i && (w->wcap & HDA_WCAP_OUT_AMP)) set4(&io, nid, HDA_SET_AMP, 0xb000u | zero_db(w->out_amp));
+    }
+    pin = &c->w[path->nid[path->len - 1]];
+    if (pin->wcap & HDA_WCAP_IN_AMP) set4(&io, path->nid[path->len - 1], HDA_SET_AMP, 0x7000u | zero_db(pin->in_amp));
+    if (HDA_CFG_DEVICE(pin->config) == HDA_DEV_MIC)         /* bias voltage for an electret microphone */
+        vref = (pin->pincap & HDA_PINCAP_VREF80) ? 4u : (pin->pincap & HDA_PINCAP_VREF50) ? 1u : 0u;
+    set12(&io, path->nid[path->len - 1], HDA_SET_PIN_CTL, 0x20u | vref);
+    return io.failed ? -1 : 0;
+}
+
+int hda_codec_stop_input(const hda_codec *c, const hda_path *path, hda_verb_fn verb, void *ctx)
+{
+    io_t io = { c, verb, ctx, 0 };
+    if (path->len < 2) return 0;
+    set12(&io, path->nid[0], HDA_SET_STREAM, 0);
+    set12(&io, path->nid[path->len - 1], HDA_SET_PIN_CTL, 0);
     return io.failed ? -1 : 0;
 }

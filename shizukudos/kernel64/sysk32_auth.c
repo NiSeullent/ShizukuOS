@@ -406,6 +406,12 @@ int shz_auth_saw_force_allowed(process_t *p) {
     return realm_active() && s.uid && s.roles==SHZ_ROLE_ADMIN &&
            s.integrity>=0x3000 && !s.flags;
 }
+int shz_auth_capture_allowed(process_t *p) {
+    /* Recording: any program that is not sandboxed or restricted. The audio service, which records on behalf of other
+     * programs, checks its senders the same way (SHZ_PORT_SENDER_SANDBOXED). */
+    if(!p||!p->used||p->terminated)return 0;
+    return !subject(p).flags && !is_logon_broker(p);
+}
 /* Installing, rolling back or confirming a system update changes what the next start runs: an elevated
  * administrator once accounts exist. */
 int shz_auth_update_allowed(process_t *p) {

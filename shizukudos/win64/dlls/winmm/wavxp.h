@@ -11,6 +11,8 @@
 #include "../../audio/shza_client.h"
 
 MMRESULT xp_open_error(void);                       /* why shza_open just failed, as an MMRESULT */
+/* The WAVEFORMATEX as the service's format (wavout.c); WAVERR_BADFORMAT when it cannot be played or recorded. */
+MMRESULT shz_wave_format(const WAVEFORMATEX *f, unsigned *format, unsigned *ch, unsigned *rate);
 /* Worker module lifetime. xp_modref takes one real loader reference on this image (GetModuleHandleExW, refcounted, not
  * pinned); a worker thread that runs this DLL's code owns exactly one and must end with xp_modexit(m), which is
  * FreeLibraryAndExitThread: the reference is dropped from kernel32 code, so the image can only be unmapped after the thread

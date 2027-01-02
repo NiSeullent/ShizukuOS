@@ -10,16 +10,16 @@
 #define H 640
 #define SIDE 176
 #define LEFT (SIDE + 20)
-#define APPS_SHOWN 7
+#define APPS_SHOWN 6
 
 enum {
     PAGE_VOLUME = 1, PAGE_EFFECTS, PAGE_CORRECTION, PAGE_SYNTH,
     ID_MUTE = 20, ID_ENABLE, ID_UPMIX, ID_MONO, ID_SPATIAL0, ID_SPATIAL1, ID_SPATIAL2, ID_IMPORT, ID_CLEAR, ID_DRUMS,
-    ID_OPEN, ID_PLAY, ID_STOP, ID_OCT_DOWN, ID_OCT_UP,
+    ID_OPEN, ID_PLAY, ID_STOP, ID_OCT_DOWN, ID_OCT_UP, ID_MIC_MUTE,
     ID_PRESET = 40, ID_OUTPUT = 60, ID_APPMUTE = 70, ID_FAMILY = 100, ID_INSTRUMENT = 120,
     /* sliders */
     SL_MASTER = 200, SL_BASS, SL_HARM, SL_TREBLE, SL_DIALOG, SL_LEVEL, SL_NIGHT, SL_AMOUNT, SL_BALANCE, SL_PREAMP,
-    SL_SYNTH, SL_SEEK, SL_EQ = 220, SL_APP = 240
+    SL_SYNTH, SL_SEEK, SL_MIC, SL_EQ = 220, SL_APP = 240
 };
 
 static const WCHAR *const families[16] = {
@@ -57,6 +57,8 @@ static DWORD last_apply;
 /* model */
 static uint32_t master, meter_l, meter_r;
 static BOOL muted;
+static uint32_t mic_level;
+static BOOL mic_present, mic_muted, mic_in_use;
 static shzsound_app apps[APPS_SHOWN];
 static uint32_t napps;
 static shzsound_output outputs[5];
@@ -97,6 +99,7 @@ static void refresh(void)
     present = ShzSoundPresent();
     if (!present) return;
     ShzSoundGetMaster(&master, &muted);
+    mic_present = ShzSoundGetMic(&mic_level, &mic_muted, &mic_in_use);
     napps = ShzSoundApps(apps, APPS_SHOWN);
     noutputs = ShzSoundOutputs(outputs, 5);
     if (dragging < SL_BASS || dragging >= SL_APP) { fx.size = sizeof fx; ShzSoundGetEffects(&fx); }
@@ -254,7 +257,7 @@ static void paint_volume(void)
     uint32_t i;
     int y;
     title(L"음량");
-    ak_card(&cv, LEFT, 60, W - LEFT - 20, 130, 12);
+    ak_card(&cv, LEFT, 60, W - LEFT - 20, 160, 12);
     label(LEFT + 16, 74, 100, L"출력 장치", 13, AK_MUTED);
     for (i = 0; i < noutputs && i < 3; ++i)
         toggle(ID_OUTPUT + i, LEFT + 110 + (int)i * 210, 70, 200, outputs[i].name, (int)outputs[i].selected);
@@ -264,10 +267,18 @@ static void paint_volume(void)
     meter(LEFT + 116, 154, W - LEFT - 170, meter_l);
     meter(LEFT + 116, 168, W - LEFT - 170, meter_r);
 
-    ak_card(&cv, LEFT, 204, W - LEFT - 20, H - 224, 12);
-    label(LEFT + 16, 216, 300, L"프로그램별 음량", 14, AK_TEXT);
-    if (!napps) label(LEFT + 16, 250, 500, L"지금 소리를 내는 프로그램이 없습니다.", 13, AK_MUTED);
-    for (i = 0, y = 244; i < napps; ++i, y += 54) {
+    if (mic_present) {
+        row_slider(SL_MIC, LEFT + 16, 186, W - LEFT - 140, mic_in_use ? L"마이크 (녹음 중)" : L"마이크",
+                   mic_level / 200.0f, (int)mic_level, L"%");
+        ak_button_add(&cv, &bs, W - 108, 183, 72, 30, ID_MIC_MUTE, mic_muted ? L"꺼짐" : L"끄기",
+                      mic_muted ? AK_DESTRUCTIVE : AK_NORMAL, 13);
+    } else
+        label(LEFT + 16, 188, 500, L"마이크가 없습니다.", 13, AK_MUTED);
+
+    ak_card(&cv, LEFT, 234, W - LEFT - 20, H - 254, 12);
+    label(LEFT + 16, 246, 300, L"프로그램별 음량", 14, AK_TEXT);
+    if (!napps) label(LEFT + 16, 280, 500, L"지금 소리를 내는 프로그램이 없습니다.", 13, AK_MUTED);
+    for (i = 0, y = 274; i < napps; ++i, y += 54) {
         int n;
         ak_copy(t, 40, apps[i].name);
         n = ak_len(t);
@@ -477,6 +488,7 @@ static void drag(int id, int x, int y, int done)
     if (v < 0) v = 0;
     if (v > 1) v = 1;
     if (id == SL_MASTER) { master = (uint32_t)(v * 100 + 0.5f); ShzSoundSetMaster(master, muted); }
+    else if (id == SL_MIC) { mic_level = (uint32_t)(v * 200 + 0.5f); ShzSoundSetMic(mic_level, mic_muted); }
     else if (id >= SL_APP && id < SL_APP + APPS_SHOWN) {
         const int a = id - SL_APP;
         apps[a].volume = (uint32_t)(v * 100 + 0.5f);
@@ -518,6 +530,7 @@ static void click(int id)
 {
     if (id >= PAGE_VOLUME && id <= PAGE_SYNTH) set_page(id);
     else if (id == ID_MUTE) { muted = !muted; ShzSoundSetMaster(master, muted); }
+    else if (id == ID_MIC_MUTE) { if (ShzSoundSetMic(mic_level, !mic_muted)) mic_muted = !mic_muted; }
     else if (id >= ID_OUTPUT && id < ID_OUTPUT + (int)noutputs) { ShzSoundSelectOutput(outputs[id - ID_OUTPUT].id); refresh(); }
     else if (id >= ID_APPMUTE && id < ID_APPMUTE + (int)napps) {
         shzsound_app *a = &apps[id - ID_APPMUTE];
