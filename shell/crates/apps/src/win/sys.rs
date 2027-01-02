@@ -4,6 +4,10 @@ use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 
+use windows_sys::Win32::Graphics::Gdi::{
+    CDS_UPDATEREGISTRY, ChangeDisplaySettingsW, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DM_DISPLAYORIENTATION, DM_PELSHEIGHT,
+    DM_PELSWIDTH, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW,
+};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetAdaptersInfo, GetNetworkParams, IP_ADAPTER_INDEX_MAP, IP_ADAPTER_INFO, IP_ADDR_STRING, IpRenewAddress,
 };
@@ -340,3 +344,39 @@ pub fn screen() -> (i32, i32) {
     // SAFETY: no arguments that can fail.
     unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
 }
+
+/// The desktop sizes the display offers the way it is turned now, and that turn in degrees.
+pub fn display_modes() -> (Vec<(u32, u32)>, u32) {
+    // SAFETY: a zeroed DEVMODEW with its size set is what the call fills in.
+    unsafe {
+        let mut mode: DEVMODEW = zeroed();
+        mode.dmSize = size_of::<DEVMODEW>() as u16;
+        let mut turn = 0;
+        if EnumDisplaySettingsW(null(), ENUM_CURRENT_SETTINGS, &mut mode) != 0 {
+            turn = mode.Anonymous1.Anonymous2.dmDisplayOrientation * 90;
+        }
+        let mut sizes = Vec::new();
+        for i in 0..64 {
+            if EnumDisplaySettingsW(null(), i, &mut mode) == 0 {
+                break;
+            }
+            sizes.push((mode.dmPelsWidth, mode.dmPelsHeight));
+        }
+        (sizes, turn)
+    }
+}
+
+/// Switches the screen and keeps it as the mode to come back to.
+pub fn set_display(width: u32, height: u32, degrees: u32) -> bool {
+    // SAFETY: as above; only the fields named in dmFields are read.
+    unsafe {
+        let mut mode: DEVMODEW = zeroed();
+        mode.dmSize = size_of::<DEVMODEW>() as u16;
+        mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYORIENTATION;
+        mode.dmPelsWidth = width;
+        mode.dmPelsHeight = height;
+        mode.Anonymous1.Anonymous2.dmDisplayOrientation = degrees / 90;
+        ChangeDisplaySettingsW(&mode, CDS_UPDATEREGISTRY) == DISP_CHANGE_SUCCESSFUL
+    }
+}
+

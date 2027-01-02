@@ -107,6 +107,18 @@ static inline void sa_irq_mask(unsigned irq)
 }
 static inline void sa_eoi_irq(unsigned irq) { if (irq >= 8) sa_outb(0xa0, 0x20); sa_outb(0x20, 0x20); }
 static inline unsigned sa_irq_vector(unsigned irq) { return sa_pic_base + irq; }
+/* A request line that drops before the 8259 is acknowledged is delivered as IRQ 7 (master) or IRQ 15 (slave) with nothing in
+ * service, masked or not. 1 = that is what this interrupt was: there is nothing to handle and that controller gets no EOI
+ * (for the slave, the master still has the cascade in service and gets its own). */
+static inline int sa_irq_spurious(unsigned irq)
+{
+    const uint16_t port = irq == 7 ? 0x20 : irq == 15 ? 0xa0 : 0;
+    if (!port) return 0;
+    sa_outb(port, 0x0b);                        /* OCW3: the next read returns the in-service register */
+    if (sa_inb(port) & 0x80) return 0;
+    if (irq == 15) sa_outb(0x20, 0x20);
+    return 1;
+}
 
 /* ---- CMOS RTC -> seconds since 1970 (32-bit arithmetic only) ---- */
 static inline uint8_t sa_cmos(uint8_t reg) { sa_outb(0x70, reg); return sa_inb(0x71); }

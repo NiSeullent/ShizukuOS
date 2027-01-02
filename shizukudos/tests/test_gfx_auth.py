@@ -67,8 +67,8 @@ def main():
     native=['-m64','-march=x86-64','-std=gnu11','-O2','-Wall','-Wextra','-Werror','-ffreestanding','-fno-builtin',
             '-fno-pic','-fno-pie','-mcmodel=kernel','-mno-red-zone','-mgeneral-regs-only','-fno-stack-protector',
             '-fno-asynchronous-unwind-tables','-fno-ident','-fno-common','-fwrapv','-fno-strict-aliasing']
-    gui=[HERE/'kernel64'/name for name in ('gfx_wm.c','gfx_msg.c','gfx_input.c','gfx_fx.c','gfx_glass.c','gfx_capture.c')]
-    sources=[HERE/'tests/test_gfx_auth.c',HERE/'accounts/account.c',HERE/'kernel64/gfx_fx.c',HERE/'kernel64/gfx_glass.c',HERE/'kernel64/gfx_capture.c']
+    gui=[HERE/'kernel64'/name for name in ('gfx_wm.c','gfx_msg.c','gfx_input.c','gfx_fx.c','gfx_glass.c','gfx_capture.c','gfx_mode.c','gfx_screenfx.c')]
+    sources=[HERE/'tests/test_gfx_auth.c',HERE/'accounts/account.c',HERE/'kernel64/gfx_fx.c',HERE/'kernel64/gfx_glass.c',HERE/'kernel64/gfx_capture.c',HERE/'kernel64/gfx_screenfx.c']
     def closure(phase):
         found=set(paths)
         for cc in tools.values():

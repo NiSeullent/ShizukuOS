@@ -74,7 +74,7 @@ impl Volume {
 #[cfg(windows)]
 pub use crate::win::bluetooth::{bluetooth, bluetooth_file, downloads, user_folders};
 #[cfg(windows)]
-pub use crate::win::sys::{about, account, adapters, run, renew, screen, set_volume, volume, volumes};
+pub use crate::win::sys::{about, account, adapters, display_modes, run, renew, screen, set_display, set_volume, volume, volumes};
 
 #[cfg(not(windows))]
 mod none {
@@ -108,6 +108,12 @@ mod none {
     }
     pub fn renew(_index: u32) -> Result<(), u32> {
         Err(50)
+    }
+    pub fn display_modes() -> (Vec<(u32, u32)>, u32) {
+        (Vec::new(), 0)
+    }
+    pub fn set_display(_width: u32, _height: u32, _degrees: u32) -> bool {
+        false
     }
     pub fn screen() -> (i32, i32) {
         (0, 0)
