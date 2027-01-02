@@ -321,3 +321,9 @@ DLLAPI ULONG WINAPI LsaNtStatusToWinError(NTSTATUS Status)
     if (((ULONG)Status & 0xFFFF0000u) == 0xC0020000u && (Status & 0xFFFF) >= 1 && (Status & 0xFFFF) <= 0x7F) return 1699 + (Status & 0xFFFF);
     return RtlNtStatusToDosError(Status);
 }
+
+DLLAPI PSID_IDENTIFIER_AUTHORITY WINAPI GetSidIdentifierAuthority(PSID sid)
+{
+    SetLastError(0);
+    return &((SID *)sid)->IdentifierAuthority;
+}

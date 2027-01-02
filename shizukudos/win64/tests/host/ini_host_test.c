@@ -49,8 +49,37 @@ static void list(const char *sec, unsigned size, const char *want, unsigned want
           sec ? sec : "(sections)", size, show(out, (unsigned)strlen(want)), r, want, want_ret);
 }
 
+static void write_case(const char *before, const char *sec, const char *key, const char *val, const char *want)
+{
+    ini_w out[256];
+    unsigned r, i;
+    char got[257];
+    set_text(before);
+    r = ini_set_string(text, text_n, W(sec), key ? W(key) : 0, val ? W(val) : 0, out, 256);
+    CHECK(r != INI_NO_ROOM, "write [%s] %s: no room", sec, key ? key : "(section)");
+    if (r == INI_NO_ROOM) return;
+    for (i = 0; i < r && i < 256; ++i) got[i] = (char)out[i];
+    got[i] = 0;
+    CHECK(!strcmp(got, want), "write [%s] %s=%s: got \"%s\", want \"%s\"", sec, key ? key : "-", val ? val : "-", got, want);
+}
+
+static void writes(void)
+{
+    ini_w out[8];
+    write_case("", "a", "k", "v", "[a]\r\nk=v\r\n");
+    write_case("[a]\r\nk=1\r\nz=2\r\n", "A", "K", "new", "[a]\r\nK=new\r\nz=2\r\n");
+    write_case("[a]\r\nk=1\r\nz=2\r\n", "a", "k", 0, "[a]\r\nz=2\r\n");
+    write_case("[a]\r\nk=1\r\n\r\n[b]\r\ny=1\r\n", "a", "n", "5", "[a]\r\nk=1\r\nn=5\r\n\r\n[b]\r\ny=1\r\n");
+    write_case("; c\r\n[a]\r\nk=1\r\n[b]\r\ny=1\r\n", "a", 0, 0, "; c\r\n[b]\r\ny=1\r\n");
+    write_case("[a]\r\nk=1", "b", "m", "2", "[a]\r\nk=1\r\n[b]\r\nm=2\r\n");
+    write_case("[a]\r\nk=1\r\n", "b", "m", 0, "[a]\r\nk=1\r\n");
+    set_text("[a]\r\nk=1\r\n");
+    CHECK(ini_set_string(text, text_n, W("a"), W("k"), W("long value"), out, 8) == INI_NO_ROOM, "a full buffer reports no room");
+}
+
 int main(void)
 {
+    writes();
     set_text("; leading comment\r\n"
              "orphan=outside any section\r\n"
              "[Settings]\r\n"

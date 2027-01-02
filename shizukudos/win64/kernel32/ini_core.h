@@ -22,4 +22,12 @@ typedef uint16_t ini_w;
 
 unsigned ini_get_string(const ini_w *text, unsigned n, const ini_w *section, const ini_w *key, const ini_w *def, ini_w *out,
                         unsigned size, int *found);
+
+/* ini_set_string(text, section, key, value, out, cap) writes the file's new text as WritePrivateProfileStringW changes it:
+ * key == NULL removes the section, value == NULL removes the key, otherwise the key is replaced, added at the end of its
+ * section or added with a new section at the end of the file. Every other line is kept. Returns the new length, or
+ * INI_NO_ROOM when it does not fit in cap. */
+#define INI_NO_ROOM 0xffffffffu
+unsigned ini_set_string(const ini_w *text, unsigned n, const ini_w *section, const ini_w *key, const ini_w *value, ini_w *out,
+                        unsigned cap);
 #endif
