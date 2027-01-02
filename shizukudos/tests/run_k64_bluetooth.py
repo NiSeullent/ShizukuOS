@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 """Bluetooth in the standalone Kernel64 under QEMU: an emulated USB adapter (usb-redir) whose controller and remote
-device are the simulator of tests/bt. Two boots:
+device are the simulator of tests/bt. Three boots:
 
   keyboard    btctl pairs it and waits for a key from it: xHCI class driver, syscall, shzlaunchd, BTHSVC,
               bluetoothapis, HID input.
   headphones  btctl pairs them and plays a tone with waveOut: the audio mixer, BTHSVC's SBC encoder and AVDTP. What
               the headphones received is decoded with the host's ffmpeg (if there is one) and must be that tone.
+  settings    the Bluetooth page of the Settings app, driven with the PS/2 keyboard: search, pair the keyboard,
+              disconnect. Checked by the commands that reach the controller; screenshots are kept for a person.
+              Needs SHZSHELL.EXE in the image.
 
 The controller and the devices are a model written from the specifications. No radio and no real adapter is used.
 
@@ -49,6 +52,7 @@ class Dongle(redir.Pad):
         self.bulk_wanted, self.bulk_ready = deque(), deque()
         self.events_early = deque()
         self.commands = self.acl_out = 0
+        self.opcodes = []
         threading.Thread(target=self.from_sim, daemon=True).start()
 
     def device_descriptor(self):
@@ -138,6 +142,7 @@ class Dongle(redir.Pad):
         endpoint, request, kind, _, value, index, length = struct.unpack_from('<BBBBHHH', payload)
         if kind == 0x20 and request == 0:                  # an HCI command
             self.commands += 1
+            self.opcodes.append(struct.unpack_from('<H', payload, 10)[0])
             self.send(redir.CONTROL, struct.pack('<BBBBHHH', endpoint, request, kind, redir.OK, value, index,
                                                  len(payload) - 10), ident)
             self.to_sim(1, payload[10:])
@@ -154,14 +159,13 @@ def build_sim(out):
     return exe
 
 
-def archive(out, address, what):
+def archive(out, autorun):
     raw = (shzlib.BUILD / 'win64/WIN64.IMG').read_bytes()
     entries = {}
     for i in range(struct.unpack_from('<I', raw, 8)[0]):
         name, off, size = struct.unpack_from('<120sQQ', raw, 16 + i * 136)
         entries[name.split(b'\0', 1)[0].decode('ascii')] = raw[off:off + size]
-    entries['\\SHZ\\BT.TXT'] = (f'image=C:\\SHZ\\SYS64\\BTCTL.EXE\r\ncmdline=btctl pair {address} {what}\r\n'
-                                f'cwd=C:\\SHZ\r\ntimeout=150\r\n').encode('ascii')
+    entries['\\SHZ\\BT.TXT'] = f'{autorun}cwd=C:\\SHZ\r\ntimeout=150\r\n'.encode('ascii')
     import importlib.util
     spec = importlib.util.spec_from_file_location('builder', HERE.parent / 'win64/build.py')
     builder = importlib.util.module_from_spec(spec)
@@ -187,35 +191,121 @@ def tone_in(sbc):
     return seconds, crossings / 2 / seconds if seconds else 0.0
 
 
+class Machine:
+    """One boot with the dongle plugged in: the simulator, the usb-redir device and QEMU."""
+
+    def __init__(self, args, simulator, out, autorun, keyboard):
+        out.mkdir(parents=True, exist_ok=True)
+        self.media = out / 'received.sbc'
+        self.media.unlink(missing_ok=True)
+        self.sim = subprocess.Popen([simulator] if keyboard else [simulator, self.media], stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, bufsize=0)
+        image = archive(out, autorun)
+        self.serial = out / 'serial.log'
+        self.serial.unlink(missing_ok=True)
+        self.sockets = Path(tempfile.mkdtemp(prefix='shzbt-'))
+        self.dongle = Dongle(self.sim)
+        self.dongle.serve(self.sockets / 'bt.sock')
+        kernel = shzlib.BUILD / 'kernel64s'
+        cmd = [args.qemu, '-machine', 'pc', '-accel', args.accel, '-cpu', 'max', '-m', '512', '-nodefaults',
+               '-display', 'none', '-vga', 'std', '-device', 'qemu-xhci,id=xhci',
+               '-chardev', f'socket,id=bt,path={self.sockets}/bt.sock', '-device', 'usb-redir,chardev=bt,bus=xhci.0',
+               '-kernel', str(kernel / 'boot.elf'), '-initrd', f"{kernel / 'KERNEL64S.BIN'},{image}",
+               '-append', 'shz.noapps shz.autorun=C:\\SHZ\\BT.TXT', '-serial', f'file:{self.serial}',
+               '-qmp', f'unix:{self.sockets}/qmp.sock,server=on,wait=off',
+               '-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04', '-no-reboot']
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.output = b''
+
+    def text(self):
+        return self.serial.read_text(errors='replace') if self.serial.exists() else ''
+
+    def wait(self, good, seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end and self.proc.poll() is None:
+            if good():
+                return True
+            time.sleep(0.3)
+        return bool(good())
+
+    def stop(self):
+        self.proc.kill()
+        self.output = self.proc.communicate()[0]
+        self.sim.kill()
+        self.sim.wait()
+        for f in self.sockets.iterdir():
+            f.unlink()
+        self.sockets.rmdir()
+
+
+def report(what, checks, m):
+    failed = 0
+    for name, good in checks:
+        failed += not good
+        print(f"{'PASS' if good else 'FAIL'}: {name}")
+    if failed and m.output:
+        print(m.output.decode(errors='replace')[-600:])
+    print(f'bluetooth {what}: {len(checks) - failed}/{len(checks)} checks, {m.dongle.commands} commands, '
+          f'{m.dongle.acl_out} ACL packets out, serial log {m.serial}')
+    return failed
+
+
+def settings(args, simulator):
+    out = args.out / 'settings'
+    m = Machine(args, simulator, out, 'image=C:\\SHZ\\SYS64\\SHZSHELL.EXE\r\n'
+                                      'cmdline=SHZSHELL.EXE --settings bluetooth\r\n', keyboard=True)
+    sent = m.dongle.opcodes
+    seen = {}
+    try:
+        qmp = qemu.QMP(m.sockets / 'qmp.sock')
+
+        def press(*keys):
+            for key in keys:
+                qmp.call('send-key', {'keys': [{'type': 'qcode', 'data': key}], 'hold-time': 40})
+                time.sleep(0.5)
+
+        def shot(name):
+            qmp.call('screendump', {'filename': str(out / f'{name}.png'), 'format': 'png'})
+
+        seen['service'] = m.wait(lambda: 'shzlaunchd: started shz.bluetooth' in m.text(), args.timeout)
+        time.sleep(10)
+        shot('1-opened')
+        # sidebar -> search field -> "Bluetooth" switch -> "visible" switch -> "search for devices"
+        press('tab', 'tab', 'tab', 'tab', 'ret')
+        seen['search'] = m.wait(lambda: 0x0401 in sent, 20)
+        time.sleep(4)
+        shot('2-found')
+        press('tab', 'ret')                               # "pair" of the one device found
+        seen['pair'] = m.wait(lambda: 0x0405 in sent and 0x0413 in sent, 40)
+        time.sleep(8)
+        shot('3-paired')
+        before = sent.count(0x0406)
+        # the pair button is gone, so focus is on the sidebar again: the third row is now "disconnect"
+        press('tab', 'tab', 'tab', 'tab', 'ret')
+        seen['disconnect'] = m.wait(lambda: sent.count(0x0406) > before, 20)
+        time.sleep(3)
+        shot('4-disconnected')
+        qmp.close()
+    finally:
+        m.stop()
+    return report('settings', [
+        ('opening the page started the service', seen.get('service', False)),
+        ('"search" on the page started an inquiry', seen.get('search', False)),
+        ('"pair" on the page paired the keyboard and encrypted the link', seen.get('pair', False)),
+        ('"disconnect" on the page closed the link', seen.get('disconnect', False)),
+        ('no kernel panic or exception', not re.search(r'PANIC|K64 EXCEPTION', m.text())),
+    ], m)
+
+
 def boot(args, simulator, what):
-    out = args.out / what
-    out.mkdir(parents=True, exist_ok=True)
-    media = out / 'received.sbc'
-    media.unlink(missing_ok=True)
     keyboard = what == 'keys'
-    sim = subprocess.Popen([simulator] if keyboard else [simulator, media], stdin=subprocess.PIPE,
-                           stdout=subprocess.PIPE, bufsize=0)
-    image = archive(out, KEYBOARD if keyboard else HEADPHONES, what)
-    serial = out / 'serial.log'
-    serial.unlink(missing_ok=True)
-    sockets = Path(tempfile.mkdtemp(prefix='shzbt-'))
-    dongle = Dongle(sim)
-    dongle.serve(sockets / 'bt.sock')
-    kernel = shzlib.BUILD / 'kernel64s'
-    cmd = [args.qemu, '-machine', 'pc', '-accel', args.accel, '-cpu', 'max', '-m', '512', '-nodefaults',
-           '-display', 'none', '-vga', 'std', '-device', 'qemu-xhci,id=xhci',
-           '-chardev', f'socket,id=bt,path={sockets}/bt.sock', '-device', 'usb-redir,chardev=bt,bus=xhci.0',
-           '-kernel', str(kernel / 'boot.elf'), '-initrd', f"{kernel / 'KERNEL64S.BIN'},{image}",
-           '-append', 'shz.noapps shz.autorun=C:\\SHZ\\BT.TXT', '-serial', f'file:{serial}',
-           '-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04', '-no-reboot']
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-
-    def text():
-        return serial.read_text(errors='replace') if serial.exists() else ''
-
+    address = KEYBOARD if keyboard else HEADPHONES
+    m = Machine(args, simulator, args.out / what,
+                f'image=C:\\SHZ\\SYS64\\BTCTL.EXE\r\ncmdline=btctl pair {address} {what}\r\n', keyboard)
+    dongle, media, text = m.dongle, m.media, m.text
     try:
         end = time.monotonic() + args.timeout
-        while time.monotonic() < end and proc.poll() is None:
+        while time.monotonic() < end and m.proc.poll() is None:
             log = text()
             if re.search(r'K64 autorun: result \S+ exit=', log):
                 break
@@ -226,13 +316,7 @@ def boot(args, simulator, what):
             time.sleep(0.3)
         time.sleep(1.0)
     finally:
-        proc.kill()
-        output = proc.communicate()[0]
-        sim.kill()
-        sim.wait()
-        for f in sockets.iterdir():
-            f.unlink()
-        sockets.rmdir()
+        m.stop()
 
     log = text()
     checks = [
@@ -257,15 +341,7 @@ def boot(args, simulator, what):
         ('btctl exited cleanly', re.search(r'K64 autorun: result \S+ exit=0+ faulted=0', log) is not None),
         ('no kernel panic or exception', not re.search(r'PANIC|K64 EXCEPTION', log)),
     ]
-    failed = 0
-    for name, good in checks:
-        failed += not good
-        print(f"{'PASS' if good else 'FAIL'}: {name}")
-    if failed and output:
-        print(output.decode(errors='replace')[-600:])
-    print(f'bluetooth {what}: {len(checks) - failed}/{len(checks)} checks, {dongle.commands} commands, '
-          f'{dongle.acl_out} ACL packets out, serial log {serial}')
-    return failed
+    return report(what, checks, m)
 
 
 def main():
@@ -273,16 +349,18 @@ def main():
     ap.add_argument('--qemu', default=qemu.DEFAULT_QEMU)
     ap.add_argument('--accel', choices=('kvm', 'tcg'), default='tcg')
     ap.add_argument('--timeout', type=int, default=240)
-    ap.add_argument('--device', choices=('keyboard', 'headphones', 'both'), default='both')
+    ap.add_argument('--device', choices=('keyboard', 'headphones', 'settings', 'both', 'all'), default='all')
     ap.add_argument('--out', type=Path, default=shzlib.BUILD / 'kernel64s' / 'bluetooth')
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     simulator = build_sim(args.out)
     failed = 0
-    if args.device != 'headphones':
+    if args.device in ('keyboard', 'both', 'all'):
         failed += boot(args, simulator, 'keys')
-    if args.device != 'keyboard':
+    if args.device in ('headphones', 'both', 'all'):
         failed += boot(args, simulator, 'tone')
+    if args.device in ('settings', 'all'):
+        failed += settings(args, simulator)
     return 1 if failed else 0
 
 
