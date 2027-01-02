@@ -2,14 +2,16 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Run a sound test in the standalone Kernel64 guest and measure what the emulated sound card actually played.
 
+For recording (--test wavein) the card's microphone is fed a tone through SDL's "disk" audio driver instead.
 QEMU's wav audio backend writes the device output to a file; the guest test reports through the serial console and this
 runner then checks levels, frequencies, lengths and dropouts in that file. Needs numpy, mtools, and a finished
 kbuild.py + win64/build.py. Evidence grade: GUEST_RUN (QEMU), never hardware.
 
-  python3 shizukudos/tests/run_k64_audio.py [--card ac97|hda] [--test mix|midi|api|winmm|wasapi|dsound|xaudio2|beep]
+  python3 shizukudos/tests/run_k64_audio.py [--card ac97|hda] [--test mix|midi|api|winmm|wasapi|dsound|xaudio2|beep|wavein]
 """
 import argparse
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -38,21 +40,37 @@ def make_disk(path, files):
         subprocess.run(["mcopy", "-i", str(path), str(tmp), "::" + name], check=True)
 
 
-def run_guest(out, image, card, timeout, extra=()):
+def microphone(out):
+    """What the emulated microphone hears: a 1 kHz tone of half full scale, two minutes of 48 kHz stereo s16."""
+    raw = out / "mic.raw"
+    wave48 = np.round(16384 * np.sin(2 * np.pi * np.arange(48000) / 48.0)).astype("<i2")
+    raw.write_bytes(np.repeat(wave48, 2).tobytes() * 120)
+    return raw
+
+
+def run_guest(out, image, card, timeout, extra=(), mic=None):
     k64 = BUILD / "kernel64s"
     control = f"image={image}\r\ntimeout={timeout}\r\n".encode()
     disk, wav, serial, qmp = out / "d.img", out / "played.wav", out / "serial.log", out / "qmp.sock"
     make_disk(disk, {"K64RUN.TXT": control})
     for p in (wav, serial, qmp):
         p.unlink(missing_ok=True)
+    if mic is None:
+        audiodev, devices, env = f"wav,id=snd0,path={wav},out.frequency=48000,out.channels=2,out.format=s16", CARDS[card], None
+    else:
+        audiodev = ("sdl,id=snd0,out.frequency=48000,out.channels=2,out.format=s16,"
+                    "in.frequency=48000,in.channels=2,in.format=s16")
+        devices = [d.replace("hda-output", "hda-duplex") for d in CARDS[card]]
+        env = dict(os.environ, SDL_AUDIODRIVER="disk", SDL_DISKAUDIOFILEIN=str(mic),
+                   SDL_DISKAUDIOFILE=str(out / "played.raw"))
     cmd = ["qemu-system-x86_64", "-machine", "pc", "-accel", "tcg", "-cpu", "max", "-m", "512", "-nodefaults",
            "-display", "none", "-no-reboot", "-kernel", str(k64 / "boot.elf"),
            "-initrd", f"{k64 / 'KERNEL64S.BIN'},{BUILD / 'win64' / 'WIN64.IMG'}", "-serial", f"file:{serial}",
            "-append", "shz.noapps shz.autorun=D:\\K64RUN.TXT", "-qmp", f"unix:{qmp},server=on,wait=off",
-           "-audiodev", f"wav,id=snd0,path={wav},out.frequency=48000,out.channels=2,out.format=s16", *CARDS[card],
+           "-audiodev", audiodev, *devices,
            "-device", "ich9-ahci,id=ahci", "-drive", f"file={disk},if=none,id=d,format=raw",
            "-device", "ide-hd,drive=d,bus=ahci.0", *extra]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
     deadline = time.time() + timeout + 120
     text = ""
     while time.time() < deadline and proc.poll() is None:
@@ -295,7 +313,8 @@ def analyse_beep(x, results, card="ac97"):
         check(results, f"{name}: its length", abs((b - a) - len(want)) / 48000 < 0.12, f"{(b - a) / 48000:.3f} s")
 
 
-TESTS = {"beep": ("C:\\SHZ\\TESTS\\T_U_BEEP.EXE", "t_u_beep", analyse_beep),
+TESTS = {"wavein": ("C:\\SHZ\\TESTS\\T_U_WAVEIN.EXE", "t_u_wavein", None),
+         "beep": ("C:\\SHZ\\TESTS\\T_U_BEEP.EXE", "t_u_beep", analyse_beep),
          "xaudio2": ("C:\\SHZ\\TESTS\\T_U_XAUDIO2.EXE", "t_u_xaudio2", analyse_xaudio2),
          "dsound": ("C:\\SHZ\\TESTS\\T_U_DSOUND.EXE", "t_u_dsound", analyse_dsound),
          "wasapi": ("C:\\SHZ\\TESTS\\T_U_WASAPI.EXE", "t_u_wasapi", analyse_wasapi),
@@ -315,7 +334,8 @@ def main():
     out = Path(args.out) / f"{args.test}-{args.card}"
     out.mkdir(parents=True, exist_ok=True)
     image, name, analyse = TESTS[args.test]
-    text, wav = run_guest(out, image, args.card, args.timeout)
+    mic = microphone(out) if args.test == "wavein" else None
+    text, wav = run_guest(out, image, args.card, args.timeout, mic=mic)
     results = []
     for line in text.splitlines():
         if line.startswith(("PASS:", "FAIL:")) or name in line or "K64 autorun: result" in line:
@@ -323,6 +343,9 @@ def main():
     check(results, "guest test passed", "result exited exit=0 " in text and "\nFAIL:" not in text and "PASS:" in text,
           "serial log")
     check(results, "no kernel panic", "PANIC" not in text, "serial log")
+    if args.test == "wavein":                       # the guest skips levels when it hears nothing: not here
+        for line in ("the tone at its level", "16 kHz stereo keeps the tone", "half level halves the tone"):
+            check(results, "measured: " + line, f"PASS: {line}" in text, "serial log")
     if analyse is None:
         pass
     elif wav.exists() and wav.stat().st_size > 44:

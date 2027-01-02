@@ -39,6 +39,18 @@ typedef struct audio_backend {
     uint32_t (*irq_count)(void);
 } audio_backend;
 
+/* Recording side, independent of the playback ring above: 48 kHz stereo signed 16-bit, polled. */
+typedef struct audio_capture_backend {
+    int (*probe)(void);                         /* lazy; 0 when a microphone or line input can be recorded */
+    int (*start)(void);                         /* 0 once the DMA engine runs */
+    /* Copies up to `frames` frames recorded since the last call; *lost is set when older audio was overwritten. */
+    uint32_t (*read)(int16_t *dst, uint32_t frames, uint32_t *lost);
+    int (*stop)(void);                          /* 0 only when the engine is proven inactive */
+} audio_capture_backend;
+
+const audio_capture_backend *audio_capture_get(void);       /* audio_ac97.c: AC97 first, else HD Audio; NULL: none */
+const audio_capture_backend *audio_hda_capture(void);       /* audio_hda.c; SHZ_STANDALONE only */
+
 /* Provided by audio_ac97.c, which prefers an AC97 function and otherwise takes the HD Audio one (NULL: no backend
  * compiled for this profile). Host tests supply a modelled device instead. */
 const audio_backend *audio_backend_get(void);

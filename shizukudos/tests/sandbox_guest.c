@@ -242,6 +242,17 @@ static void inside(void)
     check("network: off by default, no socket", !socket_opens());
     check("theme: the desktop's theme cannot be changed", recolour_desktop(0x10) == 0);
     check("clock: the time cannot be set", set_clock(36000000000ll) == 0);
+    {
+        DEVMODEW dm;
+        const int w = GetSystemMetrics(SM_CXSCREEN);
+        memset(&dm, 0, sizeof dm);
+        dm.dmSize = sizeof dm;
+        dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+        dm.dmPelsWidth = 800;
+        dm.dmPelsHeight = 600;
+        check("display: the resolution cannot be changed",
+              ChangeDisplaySettingsW(&dm, 0) != DISP_CHANGE_SUCCESSFUL && GetSystemMetrics(SM_CXSCREEN) == w && w != 800);
+    }
     {   /* patch my copy of the shared code, directly and through a kernel write; the host compares its own */
         BYTE *code = shared_code();
         DWORD old, n = 0;

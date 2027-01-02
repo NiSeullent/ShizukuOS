@@ -553,7 +553,47 @@ static void vg_present(int x, int y, int w, int h)
         kprintf("K64 virtio-gpu: present %d,%d %dx%d answered %x/%x\n", x, y, w, h, c[0].resp_type, c[1].resp_type);
 }
 
-const gfx_backend_t gfx_backend_virtio = { "virtio-gpu", SHZ_GPU_BACKEND_VIRTIO, vg_probe, vg_present };
+static int vg_mode_ok(uint32_t w, uint32_t h) { return w <= 2560 && h <= 2560 && (uint64_t)w * h <= 2560ull * 1600; }
+
+/* A new desktop resource of another size. On failure the old one is put back. */
+static int vg_set_mode(uint32_t w, uint32_t h, uint32_t *scan)
+{
+    vgpu_set_scanout_t so;
+    vgpu_resource_unref_t un;
+    uint32_t old_w, old_h, old_pitch;
+    uint32_t *old_back;
+    int32_t st;
+    mutex_lock(&vg.lock);
+    if (!vg.ok) {
+        mutex_unlock(&vg.lock);
+        return -1;
+    }
+    old_w = vg.width; old_h = vg.height; old_pitch = vg.pitch; old_back = vg.fb_back;
+    hdr(&so.hdr, VGPU_CMD_SET_SCANOUT, 0, 0);                      /* detach, then free the old resource */
+    memset(&so.r, 0, sizeof so.r);
+    so.scanout_id = 0;
+    so.resource_id = 0;
+    st = vg_simple(&so, sizeof so, 0, 0);
+    hdr(&un.hdr, VGPU_CMD_RESOURCE_UNREF, 0, 0);
+    un.resource_id = VG_FB_RES;
+    un.pad = 0;
+    if (!st) st = vg_simple(&un, sizeof un, 0, 0);
+    if (!st) {
+        vg.width = w; vg.height = h; vg.pitch = w * 4; vg.fb_back = scan;
+        st = vg_scanout_create();
+        if (st) {                                                   /* most likely the host refused the size */
+            hdr(&un.hdr, VGPU_CMD_RESOURCE_UNREF, 0, 0);
+            vg_simple(&un, sizeof un, 0, 0);
+            vg.width = old_w; vg.height = old_h; vg.pitch = old_pitch; vg.fb_back = old_back;
+            vg_scanout_create();
+        }
+    }
+    mutex_unlock(&vg.lock);
+    return st ? -1 : 0;
+}
+
+const gfx_backend_t gfx_backend_virtio = { "virtio-gpu", SHZ_GPU_BACKEND_VIRTIO, vg_probe, vg_present, vg_set_mode,
+                                             vg_mode_ok };
 
 /* ---------------------------------------------------------------- services for gpu_sys.c */
 int vg_active(void) { return vg.ok && g_fb.ready && g_fb.backend == &gfx_backend_virtio; }

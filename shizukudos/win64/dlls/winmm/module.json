@@ -1,5 +1,7 @@
 {
-  "libs": ["user32"],
+  "libs": [
+    "user32"
+  ],
   "sources": [
     "joy.c",
     "mci.c",
@@ -8,13 +10,14 @@
     "midi.c",
     "playsnd.c",
     "wavefile.c",
+    "wavein.c",
     "wavout.c",
     "wavxp.c",
     "winmm.c"
   ],
   "description": "Multimedia Audio API",
   "extra_sources": [
-    "shizukudos/win64/audio/shza_client.c",
+    "shizukudos/win64/audio/shza_capclient.c",
     "shizukudos/win64/midi/smf.c"
   ]
 }
