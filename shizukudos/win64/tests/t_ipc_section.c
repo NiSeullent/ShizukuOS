@@ -204,6 +204,44 @@ int main(int argc, char **argv)
     CHECK(DeleteFileW(path), "the mapped file can be deleted once its mapping is gone");
 
     /* leaks */
+    {                                                   /* SEC_IMAGE: this program's own file, laid out as an image */
+        WCHAR self[260];
+        const unsigned char *self_base = (const unsigned char *)GetModuleHandleW(0), *v;
+        const IMAGE_DOS_HEADER *dos;
+        const IMAGE_NT_HEADERS *nt, *loaded;
+        HANDLE exe, im;
+        LARGE_INTEGER zero, at;
+        zero.QuadPart = 0;
+        CHECK(GetModuleFileNameW(0, self, 260), "own path");
+        exe = CreateFileW(self, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+        CHECK(exe != INVALID_HANDLE_VALUE && SetFilePointer(exe, 7, 0, FILE_BEGIN) == 7, "open own image");
+        im = CreateFileMappingW(exe, 0, PAGE_READONLY | SEC_IMAGE, 0, 0, 0);
+        CHECK(im != 0, "SEC_IMAGE mapping (error %u)", (unsigned)GetLastError());
+        CHECK(SetFilePointerEx(exe, zero, &at, FILE_CURRENT) && at.QuadPart == 7, "...keeps the file pointer");
+        v = im ? MapViewOfFile(im, FILE_MAP_READ, 0, 0, 0) : 0;
+        CHECK(v != 0, "map it");
+        if (v) {
+            dos = (const IMAGE_DOS_HEADER *)v;
+            nt = (const IMAGE_NT_HEADERS *)(v + dos->e_lfanew);
+            loaded = (const IMAGE_NT_HEADERS *)(self_base + ((const IMAGE_DOS_HEADER *)self_base)->e_lfanew);
+            CHECK(dos->e_magic == IMAGE_DOS_SIGNATURE && nt->Signature == IMAGE_NT_SIGNATURE &&
+                  nt->FileHeader.Machine == loaded->FileHeader.Machine, "headers of the view");
+            {                                           /* .text sits at its VirtualAddress, as in the loaded image */
+                const IMAGE_SECTION_HEADER *sh = IMAGE_FIRST_SECTION(nt);
+                CHECK(!memcmp(v + sh->VirtualAddress, self_base + sh->VirtualAddress, 256), "first section at its RVA");
+            }
+            UnmapViewOfFile(v);
+        }
+        if (im) CloseHandle(im);
+        CloseHandle(exe);
+        exe = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+        CHECK(exe != INVALID_HANDLE_VALUE && WriteFile(exe, "not a program", 13, &n, 0), "a file that is no image");
+        CHECK(!CreateFileMappingW(exe, 0, PAGE_READONLY | SEC_IMAGE, 0, 0, 0) && GetLastError() == ERROR_BAD_EXE_FORMAT,
+              "SEC_IMAGE of it fails with ERROR_BAD_EXE_FORMAT (%u)", (unsigned)GetLastError());
+        CloseHandle(exe);
+        DeleteFileW(path);
+    }
+
     CHECK(kstats(&k1), "kernel statistics after");
     CHECK(k1.sections == k0.sections && k1.views == k0.views, "no section or view leaked (%llu/%llu -> %llu/%llu)",
           k0.sections, k0.views, k1.sections, k1.views);
