@@ -7,6 +7,7 @@
 #define _WINMM_
 #include <mmsystem.h>
 #include "midi.h"
+#include "midiport.h"
 #include "wavxp.h"
 
 #define RATE 48000u
@@ -383,7 +384,10 @@ static MMRESULT dev_close(const void *h, int stream_only)
 }
 
 /* ---------------------------------------------------------------- midiOut API */
-DLLAPI UINT WINAPI midiOutGetNumDevs(void) { return shz_midi_present() ? 1u : 0u; }
+/* Device ids: the synthesizer first (when there is one), then the USB output ports. */
+static uint32_t synth_count(void) { return shz_midi_present() ? 1u : 0u; }
+
+DLLAPI UINT WINAPI midiOutGetNumDevs(void) { return synth_count() + shz_port_out_count(); }
 
 static int known_handle(const void *h)
 {
@@ -401,8 +405,12 @@ static MMRESULT out_caps(UINT_PTR id, void *out, UINT cb, int wide)
     MIDIOUTCAPSA a;
     unsigned i;
     if (!out || !cb) return MMSYSERR_INVALPARAM;
-    if (!shz_midi_present()) return id == (UINT_PTR)MIDI_MAPPER ? MMSYSERR_NODRIVER : MMSYSERR_BADDEVICEID;
-    if (id != 0 && id != (UINT_PTR)MIDI_MAPPER && !known_handle((const void *)id)) return MMSYSERR_BADDEVICEID;
+    if (id > 0xff && shz_port_out_is((const void *)id)) return shz_port_out_caps(0, (const void *)id, out, cb, wide);
+    if (!known_handle((const void *)id)) {
+        const uint32_t synths = synth_count();
+        if (id == (UINT_PTR)MIDI_MAPPER) { if (!synths) return shz_port_out_count() ? shz_port_out_caps(0, 0, out, cb, wide) : MMSYSERR_NODRIVER; }
+        else if (id >= synths) return id - synths < 0x10000 ? shz_port_out_caps((uint32_t)(id - synths), 0, out, cb, wide) : MMSYSERR_BADDEVICEID;
+    }
     memset(&w, 0, sizeof w);
     memset(&a, 0, sizeof a);
     w.vDriverVersion = a.vDriverVersion = 0x0100;
@@ -423,17 +431,21 @@ DLLAPI MMRESULT WINAPI midiOutOpen(LPHMIDIOUT phmo, UINT id, DWORD_PTR cb, DWORD
     if (!phmo) return MMSYSERR_INVALPARAM;
     if (flags & ~(DWORD)(CALLBACK_TYPEMASK | MIDI_IO_STATUS)) return MMSYSERR_INVALFLAG;
     *phmo = 0;
-    if (!shz_midi_present()) return id == MIDI_MAPPER ? MIDIERR_NODEVICE : MMSYSERR_BADDEVICEID;
-    if (id != 0 && id != MIDI_MAPPER) return MMSYSERR_BADDEVICEID;
-    return dev_open(phmo, cb, inst, flags & CALLBACK_TYPEMASK, 0);
+    {
+        const uint32_t synths = synth_count();
+        if (synths && (id == 0 || id == MIDI_MAPPER)) return dev_open(phmo, cb, inst, flags & CALLBACK_TYPEMASK, 0);
+        if (!synths && id == MIDI_MAPPER)
+            return shz_port_out_count() ? shz_port_out_open(phmo, 0, cb, inst, flags & CALLBACK_TYPEMASK) : MIDIERR_NODEVICE;
+        return shz_port_out_open(phmo, id - synths, cb, inst, flags & CALLBACK_TYPEMASK);
+    }
 }
 
-DLLAPI MMRESULT WINAPI midiOutClose(HMIDIOUT h) { return dev_close(h, 0); }
+DLLAPI MMRESULT WINAPI midiOutClose(HMIDIOUT h) { return shz_port_out_is(h) ? shz_port_out_close(h) : dev_close(h, 0); }
 
 DLLAPI MMRESULT WINAPI midiOutShortMsg(HMIDIOUT h, DWORD msg)
 {
     midi_dev *d = acquire(h);
-    if (!d) return MMSYSERR_INVALHANDLE;
+    if (!d) return shz_port_out_is(h) ? shz_port_out_short(h, msg) : MMSYSERR_INVALHANDLE;
     if (msg & 0x80) d->running = (uint8_t)msg;
     else msg = d->running | msg << 8;           /* running status */
     if ((msg & 0xff) >= 0x80 && (msg & 0xff) < 0xf0) {
@@ -446,7 +458,7 @@ DLLAPI MMRESULT WINAPI midiOutShortMsg(HMIDIOUT h, DWORD msg)
 
 DLLAPI MMRESULT WINAPI midiOutPrepareHeader(HMIDIOUT h, LPMIDIHDR hdr, UINT cb)
 {
-    if (!known_handle(h)) return MMSYSERR_INVALHANDLE;
+    if (!known_handle(h) && !shz_port_out_is(h)) return MMSYSERR_INVALHANDLE;
     if (!hdr || cb < offsetof(MIDIHDR, dwOffset) || !hdr->lpData) return MMSYSERR_INVALPARAM;
     hdr->dwFlags = (hdr->dwFlags & ~(DWORD)MHDR_DONE) | MHDR_PREPARED;
     return MMSYSERR_NOERROR;
@@ -454,7 +466,7 @@ DLLAPI MMRESULT WINAPI midiOutPrepareHeader(HMIDIOUT h, LPMIDIHDR hdr, UINT cb)
 
 DLLAPI MMRESULT WINAPI midiOutUnprepareHeader(HMIDIOUT h, LPMIDIHDR hdr, UINT cb)
 {
-    if (!known_handle(h)) return MMSYSERR_INVALHANDLE;
+    if (!known_handle(h) && !shz_port_out_is(h)) return MMSYSERR_INVALHANDLE;
     if (!hdr || cb < offsetof(MIDIHDR, dwOffset)) return MMSYSERR_INVALPARAM;
     if (hdr->dwFlags & MHDR_INQUEUE) return MIDIERR_STILLPLAYING;
     hdr->dwFlags &= ~(DWORD)MHDR_PREPARED;
@@ -470,6 +482,7 @@ DLLAPI MMRESULT WINAPI midiOutLongMsg(HMIDIOUT h, LPMIDIHDR hdr, UINT cb)
     const BYTE *p;
     uint32_t n, i = 0;
     callee c;
+    if (shz_port_out_is(h)) return shz_port_out_long(h, hdr, cb);
     if (!hdr || cb < offsetof(MIDIHDR, dwOffset) || !hdr->lpData) return known_handle(h) ? MMSYSERR_INVALPARAM : MMSYSERR_INVALHANDLE;
     d = acquire(h);
     if (!d) return MMSYSERR_INVALHANDLE;
@@ -504,7 +517,7 @@ DLLAPI MMRESULT WINAPI midiOutLongMsg(HMIDIOUT h, LPMIDIHDR hdr, UINT cb)
 DLLAPI MMRESULT WINAPI midiOutReset(HMIDIOUT h)
 {
     midi_dev *d = acquire(h);
-    if (!d) return MMSYSERR_INVALHANDLE;
+    if (!d) return shz_port_out_is(h) ? shz_port_out_reset(h) : MMSYSERR_INVALHANDLE;
     while (d->count && d->npending < PENDING_MAX) finish_head(d);
     d->have_event = 0; d->countdown = 0; d->running = 0;
     shz_engine_notes_off(d->engine);
@@ -523,6 +536,7 @@ DLLAPI MMRESULT WINAPI midiOutSetVolume(HMIDIOUT h, DWORD volume)
         release(d);
         return MMSYSERR_NOERROR;
     }
+    if (shz_port_out_is(h)) return MMSYSERR_NOTSUPPORTED;
     if (!shz_midi_present() || ((UINT_PTR)h != 0 && (UINT_PTR)h != (UINT_PTR)MIDI_MAPPER)) return MMSYSERR_INVALHANDLE;
     g_volume = volume;                          /* by device id: this program's devices */
     return MMSYSERR_NOERROR;
@@ -534,6 +548,7 @@ DLLAPI MMRESULT WINAPI midiOutGetVolume(HMIDIOUT h, LPDWORD volume)
     if (!volume) return MMSYSERR_INVALPARAM;
     d = acquire(h);
     if (d) { *volume = d->engine->volume; release(d); return MMSYSERR_NOERROR; }
+    if (shz_port_out_is(h)) return MMSYSERR_NOTSUPPORTED;
     if (!shz_midi_present() || ((UINT_PTR)h != 0 && (UINT_PTR)h != (UINT_PTR)MIDI_MAPPER)) return MMSYSERR_INVALHANDLE;
     *volume = g_volume;
     return MMSYSERR_NOERROR;
@@ -542,6 +557,12 @@ DLLAPI MMRESULT WINAPI midiOutGetVolume(HMIDIOUT h, LPDWORD volume)
 DLLAPI MMRESULT WINAPI midiOutGetID(HMIDIOUT h, LPUINT id)
 {
     if (!id) return MMSYSERR_INVALPARAM;
+    if (shz_port_out_is(h)) {
+        uint32_t index = 0;
+        const MMRESULT mr = shz_port_out_index(h, &index);
+        if (!mr) *id = synth_count() + index;
+        return mr;
+    }
     if (!known_handle(h)) return MMSYSERR_INVALHANDLE;
     *id = 0;
     return MMSYSERR_NOERROR;
@@ -659,7 +680,7 @@ DLLAPI MMRESULT WINAPI midiStreamPosition(HMIDISTRM h, LPMMTIME t, UINT cb)
     return MMSYSERR_NOERROR;
 }
 
-void shz_midi_attach(void) { InitializeCriticalSection(&g_ml); }
+void shz_midi_attach(void) { InitializeCriticalSection(&g_ml); shz_midiport_attach(); }
 
 /* FreeLibrary: every open device has a render thread holding a loader reference, so none can be open here. */
 void shz_midi_detach(void) { }
