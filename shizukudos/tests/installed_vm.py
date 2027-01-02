@@ -12,6 +12,7 @@ SCRIPT lines: wait SECS | waitlog REGEX [SECS] | type TEXT | key K[+K] | hold K 
 down | up (left button, for drags) | quit
 First boot: waitlog SHZ-FIRSTBOOT operation=1, type USER, key tab, type PASSWORD, key tab, type PASSWORD, key ret,
 waitlog SHZ-FIRSTBOOT operation=3, wait, key ret, waitlog SHZ-SHELL READY. Later boots: key tab, type PASSWORD, key ret.
+QEMU and QEMU_ARGS override the program and add options (ShizukuVM needs QEMU 9.2+ and `-cpu max`).
 TCG only here; QEMU screenshots and the serial log are written to OUTDIR.
 """
 import json
@@ -39,7 +40,7 @@ serial, sock = f"{out}/serial.log", f"{out}/qmp.sock"
 for p in (serial, sock):
     if os.path.exists(p): os.remove(p)
 append = os.environ.get("APPEND", "shz.desktop")
-cmd = ["qemu-system-x86_64", "-accel", "tcg", "-m", os.environ.get("MEM", "1024"), "-vga", "std", "-display", "none",
+cmd = [os.environ.get("QEMU", "qemu-system-x86_64"), *os.environ.get("QEMU_ARGS", "").split(), "-accel", "tcg", "-m", os.environ.get("MEM", "1024"), "-vga", "std", "-display", "none",
        "-kernel", f"{ROOT}/kernel64s/boot.elf", "-initrd", f"{ROOT}/kernel64s/KERNEL64S.BIN,{ROOT}/win64/WIN64.IMG",
        "-append", append, "-serial", f"file:{serial}", "-qmp", f"unix:{sock},server=on,wait=off", "-no-reboot",
        "-device", "ich9-ahci,id=ahci", "-drive", f"file={disk},format=raw,if=none,id=d0", "-device", "ide-hd,drive=d0,bus=ahci.0"]
