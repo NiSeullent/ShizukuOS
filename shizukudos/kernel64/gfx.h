@@ -36,6 +36,7 @@ struct gfx_fb {
     uint64_t lfb_pa;
     volatile uint32_t *lfb;                         /* uncached mapping of the linear framebuffer (BGA only) */
     uint32_t *back;                                 /* kernel back buffer, width*height dwords, 0x00RRGGBB */
+    void (*present_filtered)(int x, int y, int w, int h);  /* set while screen effects are on (gfx_screenfx.c) */
     const gfx_backend_t *backend;
     uint64_t stat_presents, stat_present_pixels;
     /* width x height is the DESKTOP (logical). The panel shows `scan`, phys_w x phys_h: the back buffer itself, or a
@@ -51,6 +52,7 @@ extern const gfx_backend_t gfx_backend_gop;         /* gfx_gop.c: the UEFI boot 
 
 int gfx_fb_init(void);                              /* idempotent; 0 = display ready, else an NTSTATUS */
 void gfx_fb_present(int x, int y, int w, int h);    /* copy a back-buffer rectangle to the framebuffer (clipped) */
+void gfx_fb_show(int x, int y, int w, int h);       /* the same without screen effects; the rectangle must be clipped */
 void gfx_fb_test_pattern(void);
 /* Panel pixel (touch screen, absolute pointer) to desktop pixel, undoing rotation and scaling. */
 void gfx_fb_from_physical(int32_t *x, int32_t *y);
@@ -278,6 +280,12 @@ void gin_pointer_erase(uint32_t *row, int y, int left, int right);
 void gin_windows_changed(void);                     /* lock held: the window under the pointer may have changed */
 void gin_theme_pointer(uint32_t style, uint32_t size, uint32_t accent);   /* lock held: the built-in arrow */
 void gin_tick(void);                                /* gfxd, lock held: mouse-hover tracking */
+void gin_access_reset(void);                        /* sign-out: keyboard, mouse and screen settings to defaults */
+/* gfx_screenfx.c, gfx_lock held: magnification and colour effects on the way to the display. */
+void gfx_screenfx_get(shz_screenfx_t *out);
+void gfx_screenfx_apply_zoom(uint32_t zoom, int32_t focus_x, int32_t focus_y);
+int gfx_screenfx_apply_color(const int32_t color[3][4]);
+int gfx_screenfx_refresh_needed(void);              /* the whole screen has to be presented again */
 int32_t gfx_syscall_input(process_t *cur, uint64_t arg);
 void gin_queue_gone(gqueue_t *q);                   /* lock held: the queue's thread is gone (hot keys) */
 void gin_window_gone(uint64_t hwnd);                /* lock held: hot keys registered for the window */

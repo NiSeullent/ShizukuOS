@@ -409,7 +409,25 @@ enum {
                                            buf (16 bytes) = the kbd and mouse target hwnds */
     SHZ_IN_PADGET,                      /* a = game controller slot 0..SHZ_PADS-1 -> buf = shz_pad_t */
     SHZ_IN_PADRUMBLE,                   /* a = slot, b = low-frequency motor 0..65535, c = high-frequency motor */
+    SHZ_IN_SYSPARAM,                    /* a = SHZ_PARAM_*, b = value, c = 1 set / 0 read -> out0 = the value before */
+    SHZ_IN_SCREENFX,                    /* c = SHZ_SFX_GET/SET_ZOOM/SET_COLOR; buf = shz_screenfx_t */
 };
+/* Keyboard and mouse settings for the whole desktop (in the ranges Windows uses). They last until sign-out. */
+#define SHZ_PARAM_KEY_DELAY 1           /* 0..3: 250, 500, 750, 1000 ms before a held key repeats */
+#define SHZ_PARAM_KEY_SPEED 2           /* 0..31: about 2.5 .. 30 repeats a second */
+#define SHZ_PARAM_MOUSE_SPEED 3         /* 1..20, 10 = one to one */
+#define SHZ_PARAM_SWAP_BUTTONS 4        /* 0/1: left-handed buttons */
+#define SHZ_PARAM_STICKY_KEYS 5         /* 0/1: Shift, Ctrl, Alt and Win latch (press twice to lock) */
+/* Screen effects, applied to what is shown (screen captures stay unfiltered). */
+#define SHZ_SFX_GET 0
+#define SHZ_SFX_SET_ZOOM 1
+#define SHZ_SFX_SET_COLOR 2
+#define SHZ_SFX_FOLLOW (-2147483647 - 1)    /* focus_x/focus_y: the view follows the pointer */
+typedef struct {
+    uint32_t zoom;                      /* 16.16, 0x10000 = none, at most 16x */
+    int32_t focus_x, focus_y;           /* left top of the magnified source rectangle, or SHZ_SFX_FOLLOW */
+    int32_t color[3][4];                /* out[i] = (color[i][0]*r + [i][1]*g + [i][2]*b) / 65536 + [i][3] */
+} shz_screenfx_t;
 /* Game controllers, whatever the transport, in XInput's layout: `buttons` are XINPUT_GAMEPAD_* bits (0x0400 is the guide
  * button), sticks are positive right and up, triggers run 0..255. A process that may not read input (no foreground
  * window on the desktop) is given the connected controllers at rest. */

@@ -1,18 +1,20 @@
 //! The system services Files leans on: the clipboard (CF_HDROP, as other
 //! programs read it) and starting the program that opens a file.
 
+use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{CloseHandle, GlobalFree, HWND};
+use windows_sys::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
     RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows_sys::Win32::System::Threading::{CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW};
-use windows_sys::Win32::UI::Shell::{FOLDERID_Profile, SHGetKnownFolderPath};
+use windows_sys::Win32::UI::Shell::{FOLDERID_Profile, SHGetKnownFolderPath, ShellExecuteW};
 use windows_sys::core::GUID;
 
 use super::{CoTaskMemFree, wide};
@@ -252,6 +254,10 @@ fn association(ext: &str) -> Option<(&'static str, &'static str)> {
 pub fn open(path: &Path) -> Result<(), String> {
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let folder = path.parent();
+    if ext == "lnk" {
+        // shell32 follows the link: its target, arguments and working folder.
+        return shell_execute(path);
+    }
     let result = if ext == "exe" {
         start(path, "", folder)
     } else {
@@ -265,6 +271,70 @@ pub fn open(path: &Path) -> Result<(), String> {
         start(&program, &format!("{before}{}", quote(&path.to_string_lossy())), folder)
     };
     result.map_err(|e| format!("열지 못했습니다. ({e})"))
+}
+
+fn shell_execute(path: &Path) -> Result<(), String> {
+    let file = wide(&path.to_string_lossy());
+    let dir = path.parent().map(|p| wide(&p.to_string_lossy()));
+    // SAFETY: NUL-terminated strings that outlive the call.
+    let r = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            null(),
+            file.as_ptr(),
+            null(),
+            dir.as_ref().map_or(null(), |d| d.as_ptr()),
+            1,
+        )
+    };
+    if r as usize > 32 { Ok(()) } else { Err(format!("바로 가기를 열지 못했습니다. ({})", r as usize)) }
+}
+
+/// Writes a .lnk to `target` through shell32's ShellLink object (IShellLinkW + IPersistFile).
+pub fn create_shortcut(link: &Path, target: &Path) -> Result<(), String> {
+    const CLSID_SHELL_LINK: GUID = GUID::from_u128(0x00021401_0000_0000_c000_000000000046);
+    const IID_SHELL_LINK_W: GUID = GUID::from_u128(0x000214f9_0000_0000_c000_000000000046);
+    const IID_PERSIST_FILE: GUID = GUID::from_u128(0x0000010b_0000_0000_c000_000000000046);
+    type SetStr = unsafe extern "system" fn(*mut c_void, *const u16) -> i32;
+    type Query = unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32;
+    type Save = unsafe extern "system" fn(*mut c_void, *const u16, i32) -> i32;
+    type Release = unsafe extern "system" fn(*mut c_void) -> u32;
+    // The vtable entry `i` of a COM object.
+    unsafe fn method<F: Copy>(object: *mut c_void, i: usize) -> F {
+        // SAFETY: the caller passes a live object and an index within its interface.
+        unsafe { std::mem::transmute_copy(&*(*(object as *const *const *const c_void)).add(i)) }
+    }
+    let target = std::path::absolute(target).map_err(|e| e.to_string())?;
+    let to = wide(&target.to_string_lossy());
+    let dir = target.parent().map(|p| wide(&p.to_string_lossy()));
+    let file = wide(&link.to_string_lossy());
+    // SAFETY: standard COM calls on the objects just created, released below.
+    unsafe {
+        let init = CoInitializeEx(null(), 2);
+        let mut sl: *mut c_void = null_mut();
+        let mut hr = CoCreateInstance(&CLSID_SHELL_LINK, null_mut(), 1, &IID_SHELL_LINK_W, &mut sl);
+        if hr >= 0 {
+            hr = method::<SetStr>(sl, 20)(sl, to.as_ptr());
+            if hr >= 0 && target.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+                if let Some(d) = &dir {
+                    hr = method::<SetStr>(sl, 9)(sl, d.as_ptr());
+                }
+            }
+            let mut pf: *mut c_void = null_mut();
+            if hr >= 0 {
+                hr = method::<Query>(sl, 0)(sl, &IID_PERSIST_FILE, &mut pf);
+            }
+            if hr >= 0 {
+                hr = method::<Save>(pf, 6)(pf, file.as_ptr(), 1);
+                method::<Release>(pf, 2)(pf);
+            }
+            method::<Release>(sl, 2)(sl);
+        }
+        if init >= 0 {
+            CoUninitialize();
+        }
+        if hr >= 0 { Ok(()) } else { Err(format!("오류 0x{:08X}", hr as u32)) }
+    }
 }
 
 /// Another Files window on `folder`.

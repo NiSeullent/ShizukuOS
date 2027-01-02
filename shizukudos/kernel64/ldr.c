@@ -1362,7 +1362,8 @@ static void tls_extend_threads(process_t *p, unsigned old_slots)
 /* ---------------------------------------------------------------- process parameters */
 static const char *const default_env[] = {
     "SystemRoot=C:\\SHZ", "SystemDrive=C:", "PATH=C:\\SHZ\\SYS64", "TEMP=C:\\TEMP", "TMP=C:\\TEMP",
-    "COMPUTERNAME=SHZ-K64", "OS=Windows_NT", "PROCESSOR_ARCHITECTURE=AMD64", "NUMBER_OF_PROCESSORS=1", 0
+    "COMPUTERNAME=SHZ-K64", "OS=Windows_NT", "PROCESSOR_ARCHITECTURE=AMD64", "NUMBER_OF_PROCESSORS=1",
+    "ComSpec=C:\\SHZ\\SYS64\\CMD.EXE", 0
 };
 
 static uint64_t put_wstr(process_t *p, uint64_t at, const char *s, uint16_t *len_bytes)
