@@ -16,6 +16,9 @@
  * StrFormatByteSize*, wnsprintf*, all ANSI (A) variants.
  */
 #include "nt.h"
+#include <wingdi.h>
+#include <winnls.h>
+#include <shtypes.h>
 #include <string.h>
 #include "shz_wupper.h"
 
@@ -675,4 +678,188 @@ DLLAPI HRESULT WINAPI QISearch(void *that, const shz_qitab *tab, REFIID riid, vo
         }
     }
     return E_NOINTERFACE;
+}
+
+/* ---------------------------------------------------------------- more path and colour helpers */
+DLLAPI BOOL WINAPI PathFileExistsA(LPCSTR path) { return path && GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES; }
+
+DLLAPI int WINAPI PathGetDriveNumberW(LPCWSTR path)
+{
+    if (!path || !path[0] || path[1] != ':') return -1;
+    if (path[0] >= 'a' && path[0] <= 'z') return path[0] - 'a';
+    if (path[0] >= 'A' && path[0] <= 'Z') return path[0] - 'A';
+    return -1;
+}
+
+DLLAPI BOOL WINAPI PathIsNetworkPathW(LPCWSTR path)
+{
+    const int drive = path ? PathGetDriveNumberW(path) : -1;
+    if (!path) return FALSE;
+    if (path[0] == '\\' && path[1] == '\\') return TRUE;
+    if (drive >= 0) {
+        const WCHAR root[4] = { (WCHAR)('A' + drive), ':', '\\', 0 };
+        return GetDriveTypeW(root) == DRIVE_REMOTE;
+    }
+    return FALSE;
+}
+
+/* The path cut to at most max - 1 characters: "start of directory...\name". */
+DLLAPI BOOL WINAPI PathCompactPathExW(LPWSTR out, LPCWSTR path, UINT max, DWORD flags)
+{
+    static const WCHAR dots[] = { '.', '.', '.' };
+    size_t len = 0, name = 0, i, tail, head, at = 0;
+    (void)flags;
+    if (!out || !max) return FALSE;
+    if (!path) { out[0] = 0; return FALSE; }
+    while (path[len]) { if (path[len] == '\\' && path[len + 1]) name = len; ++len; }
+    if (len < max) { memcpy(out, path, (len + 1) * sizeof *out); return TRUE; }
+    if (max <= 4) {
+        for (i = 0; i + 1 < max; ++i) out[i] = '.';
+        out[i] = 0;
+        return TRUE;
+    }
+    tail = len - name;                                       /* "\\name" (or the whole path without a directory) */
+    if (!name || tail + 3 >= max - 1) {                      /* the name alone does not fit: cut its end */
+        if (name) {
+            memcpy(out, dots, sizeof dots); at = 3;
+            for (i = name; at + 3 < max - 1 && i < len; ++i) out[at++] = path[i];
+            memcpy(out + at, dots, sizeof dots); at += 3;
+        } else {
+            for (i = 0; at < max - 4; ++i) out[at++] = path[i];
+            memcpy(out + at, dots, sizeof dots); at += 3;
+        }
+        out[at] = 0;
+        return TRUE;
+    }
+    head = max - 1 - 3 - tail;
+    memcpy(out, path, head * sizeof *out); at = head;
+    memcpy(out + at, dots, sizeof dots); at += 3;
+    memcpy(out + at, path + name, tail * sizeof *out); at += tail;
+    out[at] = 0;
+    return TRUE;
+}
+
+/* Hue, luminance and saturation on the Windows 0..240 scale (hue 160 for greys). */
+DLLAPI void WINAPI ColorRGBToHLS(COLORREF rgb, LPWORD hue, LPWORD lum, LPWORD sat)
+{
+    const int r = GetRValue(rgb), g = GetGValue(rgb), b = GetBValue(rgb);
+    const int hi = r > g ? (r > b ? r : b) : (g > b ? g : b), lo = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    const int sum = hi + lo, diff = hi - lo, l = (sum * 240 + 255) / 510;
+    int h = 160, s = 0;
+    if (diff) {
+        s = l <= 120 ? (diff * 240 + sum / 2) / sum : (diff * 240 + (510 - sum) / 2) / (510 - sum);
+        {
+            const int rn = ((hi - r) * 40 + diff / 2) / diff, gn = ((hi - g) * 40 + diff / 2) / diff,
+                      bn = ((hi - b) * 40 + diff / 2) / diff;
+            h = r == hi ? bn - gn : g == hi ? 80 + rn - bn : 160 + gn - rn;
+            if (h < 0) h += 240;
+            if (h >= 240) h -= 240;
+        }
+    }
+    if (hue) *hue = (WORD)h;
+    if (lum) *lum = (WORD)l;
+    if (sat) *sat = (WORD)s;
+}
+
+static int hls_channel(int m1, int m2, int h)
+{
+    if (h < 0) h += 240;
+    if (h >= 240) h -= 240;
+    if (h < 40) return m1 + ((m2 - m1) * h + 20) / 40;
+    if (h < 120) return m2;
+    if (h < 160) return m1 + ((m2 - m1) * (160 - h) + 20) / 40;
+    return m1;
+}
+
+DLLAPI COLORREF WINAPI ColorHLSToRGB(WORD hue, WORD lum, WORD sat)
+{
+    int m1, m2, r, g, b;
+    if (lum > 240) lum = 240;
+    if (sat > 240) sat = 240;
+    if (!sat) { const int v = lum * 255 / 240; return RGB(v, v, v); }
+    m2 = lum <= 120 ? (lum * (240 + sat) + 120) / 240 : lum + sat - (lum * sat + 120) / 240;
+    m1 = 2 * lum - m2;
+    r = (hls_channel(m1, m2, hue + 80) * 255 + 120) / 240;
+    g = (hls_channel(m1, m2, hue) * 255 + 120) / 240;
+    b = (hls_channel(m1, m2, hue - 80) * 255 + 120) / 240;
+    return RGB(r > 255 ? 255 : r, g > 255 ? 255 : g, b > 255 ? 255 : b);
+}
+
+/* Lighter (n > 0) or darker by n thousandths of the way to white/black (scale) or of the whole range. */
+DLLAPI COLORREF WINAPI ColorAdjustLuma(COLORREF rgb, int n, BOOL scale)
+{
+    WORD h, l, s;
+    int v;
+    if (!n) return rgb;
+    ColorRGBToHLS(rgb, &h, &l, &s);
+    if (scale) v = n > 0 ? l + (int)(((long)(240 - l) * n) / 1000) : (int)(((long)l * (1000 + n)) / 1000);
+    else v = l + (int)(((long)n * 240) / 1000);
+    return ColorHLSToRGB(h, (WORD)(v < 0 ? 0 : v > 240 ? 240 : v), s);
+}
+
+/* No file associations are registered in the registry in the form this reads: nothing is found. */
+DLLAPI HRESULT WINAPI AssocQueryStringW(DWORD flags, int str, LPCWSTR assoc, LPCWSTR extra, LPWSTR out, DWORD *size)
+{
+    (void)flags; (void)str; (void)extra;
+    if (!assoc || !size) return E_INVALIDARG;
+    if (out && *size) out[0] = 0;
+    return HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION);
+}
+
+/* ---------------------------------------------------------------- ANSI helpers (the ANSI code page here is UTF-8, so
+ * no byte of a multi-byte character equals a separator or a dot) */
+DLLAPI LPSTR WINAPI PathFindFileNameA(LPCSTR path)
+{
+    const char *last = path;
+    while (path && *path) {
+        if ((*path == '\\' || *path == '/' || *path == ':') && path[1] && path[1] != '\\' && path[1] != '/') last = path + 1;
+        ++path;
+    }
+    return (LPSTR)last;
+}
+
+DLLAPI LPSTR WINAPI PathFindExtensionA(LPCSTR path)
+{
+    const char *last_dot = 0;
+    if (path) {
+        while (*path) {
+            if (*path == '\\' || *path == ' ') last_dot = 0;
+            else if (*path == '.') last_dot = path;
+            ++path;
+        }
+    }
+    return (LPSTR)(last_dot ? last_dot : path);
+}
+
+DLLAPI LPWSTR WINAPI PathFindNextComponentW(LPCWSTR path)
+{
+    if (!path || !*path) return 0;
+    while (*path && *path != '\\') ++path;
+    if (*path == '\\') {
+        ++path;
+        if (*path == '\\') ++path;                                       /* "\\server": skip both */
+    }
+    return (LPWSTR)path;
+}
+
+/* STRRET strings come from the COM task allocator, which is the process heap here (see ole32/memory.c). */
+DLLAPI HRESULT WINAPI StrRetToBufW(STRRET *ret, LPCITEMIDLIST item, LPWSTR out, UINT len)
+{
+    UINT i = 0;
+    if (!ret || !out || !len) return E_INVALIDARG;
+    out[0] = 0;
+    if (ret->uType == STRRET_WSTR) {
+        if (!ret->pOleStr) return E_FAIL;
+        while (ret->pOleStr[i] && i + 1 < len) { out[i] = ret->pOleStr[i]; ++i; }
+        out[i] = 0;
+        HeapFree(GetProcessHeap(), 0, ret->pOleStr);
+        ret->pOleStr = 0;
+        return S_OK;
+    }
+    if (ret->uType == STRRET_CSTR || (ret->uType == STRRET_OFFSET && item)) {
+        const char *s = ret->uType == STRRET_CSTR ? ret->cStr : (const char *)item + ret->uOffset;
+        if (!MultiByteToWideChar(CP_ACP, 0, s, -1, out, (int)len)) out[len - 1] = 0;
+        return S_OK;
+    }
+    return E_FAIL;
 }

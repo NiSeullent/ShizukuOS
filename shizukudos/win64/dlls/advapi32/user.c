@@ -41,3 +41,26 @@ DLLAPI BOOL WINAPI GetUserNameA(LPSTR lpBuffer, LPDWORD pcbBuffer)
     *pcbBuffer = need;
     return TRUE;
 }
+
+/* IsTextUnicode: the byte-order mark and UTF-16 statistics tests. *flags selects the tests and receives those that hold. */
+DLLAPI BOOL WINAPI IsTextUnicode(const void *buf, int len, LPINT flags)
+{
+    const unsigned char *p = buf;
+    int ask = flags ? *flags : 0xffff, found = 0, i, n, zero_hi = 0, zero_lo = 0;
+    if (!buf || len < 2) { if (flags) *flags = 0; return FALSE; }
+    n = len / 2;
+    if (p[0] == 0xff && p[1] == 0xfe) found |= 0x0008;               /* IS_TEXT_UNICODE_SIGNATURE */
+    if (p[0] == 0xfe && p[1] == 0xff) found |= 0x0080;               /* IS_TEXT_UNICODE_REVERSE_SIGNATURE */
+    for (i = 0; i < n && i < 256; ++i) {
+        if (!p[2 * i + 1] && p[2 * i]) ++zero_hi;
+        if (!p[2 * i] && p[2 * i + 1]) ++zero_lo;
+        if (!p[2 * i] && !p[2 * i + 1]) found |= 0x1000;             /* IS_TEXT_UNICODE_NULL_BYTES */
+    }
+    if (zero_hi > i / 2) found |= 0x0002;                            /* IS_TEXT_UNICODE_STATISTICS */
+    if (zero_lo > i / 2) found |= 0x0020;                            /* IS_TEXT_UNICODE_REVERSE_STATISTICS */
+    if (len & 1) found |= 0x0200;                                    /* IS_TEXT_UNICODE_ODD_LENGTH */
+    found &= ask;
+    if (flags) *flags = found;
+    if (found & (0x0080 | 0x0020 | 0x0200)) return FALSE;            /* reversed or not whole code units */
+    return (found & (0x0008 | 0x0002)) != 0;
+}

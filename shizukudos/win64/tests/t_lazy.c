@@ -19,6 +19,7 @@ typedef unsigned long long (*page_hash_fn)(unsigned long long);
 typedef unsigned long long (*blob_pages_fn)(void);
 typedef int (*check_relocs_fn)(void);
 typedef const void *(*blob_address_fn)(void);
+typedef unsigned char *(*scratch_address_fn)(void);
 
 /* Valid pages in [base, base + pages * 4096) according to the kernel's working-set query. */
 static long long resident(const unsigned char *base, unsigned long long pages)
@@ -104,6 +105,17 @@ static void run_dll(const wchar_t *path, const char *name, int expect_relocated,
     U_CHECKF("touched pages became resident, the rest did not", r2 >= r1 && r2 - r1 <= (long long)touches + 16 && r2 < (long long)img / 4,
              "%s: %lld -> %lld of %llu", name, r1, r2, img);
     U_CHECKF("relocations applied (256 table pointers + the page-straddling pointer)", check_relocs() == 1256, "%s: %d", name, check_relocs());
+    {
+        /* The kernel itself writes into an image page nobody has touched yet: ReadFile into a global buffer. */
+        const scratch_address_fn scratch_address = (scratch_address_fn)GetProcAddress(h, "scratch_address");
+        unsigned char *scratch = scratch_address ? scratch_address() : NULL;
+        const HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        DWORD got = 0;
+        const BOOL read = scratch && f != INVALID_HANDLE_VALUE && ReadFile(f, scratch, 4096, &got, NULL);
+        U_CHECKF("ReadFile into an untouched page of a lazily mapped image", read && got == 4096 && scratch[0] == 'M' && scratch[1] == 'Z',
+                 "%s: ok %d error %lu got %lu", name, read, GetLastError(), got);
+        if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    }
 }
 
 int main(void)

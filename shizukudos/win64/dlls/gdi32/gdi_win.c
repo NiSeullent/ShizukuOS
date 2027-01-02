@@ -68,7 +68,11 @@ static backing_t *backing_attach(HWND hwnd, int cx, int cy)
 
 bitmap_t *gdi_dc_target(dc_t *dc)
 {
-    if (dc->memdc) return gdi_obj_get((HGDIOBJ)dc->hbmp, OBJ_BITMAP, 0);
+    if (dc->memdc) {
+        bitmap_t *b = gdi_obj_get((HGDIOBJ)dc->hbmp, OBJ_BITMAP, 0);
+        if (b && b->app) gdi_dib_load(b);                   /* the application may have written its pixels */
+        return b;
+    }
     if (!dc->bk) dc->bk = backing_attach(dc->hwnd, dc->wcx, dc->wcy);
     return dc->bk ? &dc->bk->bmp : 0;
 }

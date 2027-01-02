@@ -29,8 +29,13 @@ int main(void)
     description_a = (metadata_a_fn)GetProcAddress(module, "ImmGetDescriptionA");
     CHECK(file_w && file_a && description_w && description_a, "four real input-layout metadata exports resolve");
     if (!file_w || !file_a || !description_w || !description_a) return 1;
-    CHECK(!GetProcAddress(module, "ImmSetOpenStatus") && !GetProcAddress(module, "ImmCreateContext"),
-          "unimplemented IME engine and context operations are absent");
+    {
+        /* there is no IME engine: no context is ever handed out, and requests to change one fail */
+        BOOL (WINAPI *set_open)(HIMC, BOOL) = (void *)GetProcAddress(module, "ImmSetOpenStatus");
+        HIMC (WINAPI *get_context)(HWND) = (void *)GetProcAddress(module, "ImmGetContext");
+        CHECK(!GetProcAddress(module, "ImmCreateContext") && get_context && !get_context(NULL) && set_open && !set_open(NULL, TRUE),
+              "no IME engine: contexts are never created and requests to change one fail");
+    }
     CHECK(layout && GetKeyboardLayoutNameW(before_name), "genuine current keyboard layout is available");
     n = file_w(layout, NULL, 0);
     CHECK(n == 0, "current US layout has no registered IME filename");
