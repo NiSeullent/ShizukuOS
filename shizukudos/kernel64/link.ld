@@ -20,7 +20,7 @@ SECTIONS
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
 }
 /* The loaders (Supervisor kdom.c, UEFI boot manager loader.c, Multiboot stub boot32.c) zero guest-physical [1 MiB, 6 MiB)
- * for the image and its bss and accept at most 5 MiB of file; mem.c puts the kernel heap at 6 MiB. 0x600000 is
+ * for the image and its bss and accept at most 3 MiB of file; mem.c puts the kernel heap at 6 MiB. 0x600000 is
  * standalone/memholes.h SHZ_K64_KERNEL_END == SHZ_K64_HEAP_GPA (test_memplan.py checks the literal): an image whose bss
  * ran past it would overlap the heap. Never relax this without moving the heap and every loader with it. */
 ASSERT(__bss_end - 0xFFFFFFFF80000000 <= 0x600000, "Kernel64 image + bss must end below 6 MiB (heap starts at 6 MiB)")

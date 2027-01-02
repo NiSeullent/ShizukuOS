@@ -564,7 +564,7 @@ static const char g_private_native_profile[] __attribute__((used)) =
 #endif
 #define K64_KERNEL_PA ((uint64_t)SHZ_K64_KERNEL_GPA)
 #define K64_KERNEL_WINDOW ((uint64_t)SHZ_K64_KERNEL_WINDOW)  /* zeroed [1 MiB, 6 MiB): image + bss, as boot32.c */
-#define K64_KERNEL_MAX ((uint64_t)SHZ_K64_KERNEL_FILE_MAX)   /* image file limit (5 MiB), as boot32.c */
+#define K64_KERNEL_MAX ((uint64_t)SHZ_K64_KERNEL_FILE_MAX)   /* image file limit (3 MiB), as boot32.c */
 _Static_assert(K64_KERNEL_PA + K64_KERNEL_WINDOW == SHZ_K64_HEAP_GPA && K64_KERNEL_MAX <= K64_KERNEL_WINDOW &&
                !(K64_KERNEL_WINDOW & 0xfffull), "Kernel64 direct boot uses the memholes.h kernel window");
 #define K64_INITRD_PA 0x2000000ull
@@ -862,7 +862,7 @@ static EFI_STATUS k64_prepare(EFI_HANDLE image, EFI_BOOT_SERVICES *bs, const k64
         root->close(root);
         say("REFUSED: \\SHZDOS\\KERNEL64S.BIN is ");
         say_dec(g_k64.ksize);
-        say(" bytes; the kernel image (file + bss) must fit [1 MiB, 6 MiB), at most 5 MiB of file.\n"
+        say(" bytes; the kernel image (file + bss) must fit [1 MiB, 6 MiB), at most 3 MiB of file.\n"
             "Nothing was started. Returning to firmware.\n");
         return EFI_LOAD_ERROR;
     }

@@ -36,7 +36,8 @@
 #define SHZ_K64_KERNEL_GPA 0x100000u    /* kernel image + bss: [1 MiB, 6 MiB); every loader zeroes all of it */
 #define SHZ_K64_KERNEL_END 0x600000u
 #define SHZ_K64_KERNEL_WINDOW (SHZ_K64_KERNEL_END - SHZ_K64_KERNEL_GPA)
-#define SHZ_K64_KERNEL_FILE_MAX SHZ_K64_KERNEL_WINDOW  /* KERNEL64*.BIN bytes; link.ld bounds file + bss */
+#define SHZ_K64_KERNEL_FILE_MAX 0x300000u       /* KERNEL64*.BIN bytes (== abi/shz_slot.h: installed update slots are
+                                                   preallocated at it); link.ld bounds file + bss */
 #define SHZ_K64_HEAP_GPA SHZ_K64_KERNEL_END              /* heap: [6 MiB, 17 MiB) */
 #define SHZ_K64_PMM_GPA 0x1100000u      /* page allocator from 17 MiB */
 #define SHZ_K64_HEAP_BYTES (SHZ_K64_PMM_GPA - SHZ_K64_HEAP_GPA)   /* 11 MiB */

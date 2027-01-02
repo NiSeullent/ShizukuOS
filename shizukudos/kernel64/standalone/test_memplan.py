@@ -166,7 +166,7 @@ def layout_contract(exe: Path) -> list[str]:
     import re
     got = json.loads(subprocess.run([str(exe), "layout"], capture_output=True, text=True, check=True).stdout)
     bad = []
-    want = {"kernel_gpa": MIB, "kernel_end": 6 * MIB, "file_max": 5 * MIB, "heap_gpa": 6 * MIB,
+    want = {"kernel_gpa": MIB, "kernel_end": 6 * MIB, "file_max": 3 * MIB, "heap_gpa": 6 * MIB,
             "heap_bytes": 11 * MIB, "pmm_gpa": 17 * MIB, "keep": 8 * MIB}
     bad += [f"{k} {got[k]:#x} != {v:#x}" for k, v in want.items() if got[k] != v]
     link = (HERE.parent / "link.ld").read_text()
