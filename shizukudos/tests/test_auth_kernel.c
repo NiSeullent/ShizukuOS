@@ -31,6 +31,9 @@ void mutex_lock(kmutex_t *m){(void)m;}
 void mutex_unlock(kmutex_t *m){(void)m;}
 void krandom_get(void *b,size_t n){static unsigned seed=0;uint8_t *p=b;while(n--)*p++=(uint8_t)++seed;}
 uint64_t ticks_now(void){return 1000;}
+int32_t k64_lock_engage(const shz_subject *who,const char *name){(void)who;(void)name;return 0;}
+void k64_lock_release(void){}
+uint32_t k64_lock_pid(void){return 0;}
 int copy_from_user(process_t *p,void *d,uint64_t s,uint64_t n){(void)p;if(!s)return -1;memcpy(d,(void *)(uintptr_t)s,input_fault?n/2:n);return input_fault?-1:0;}
 int copy_to_user(process_t *p,uint64_t d,const void *s,uint64_t n){(void)p;if(!d||output_fault)return -1;memcpy((void *)(uintptr_t)d,s,n);return 0;}
 /* Storage and first-boot boundaries: this realm is volatile (no store attached). */
