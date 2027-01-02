@@ -5,8 +5,8 @@
  *
  * waveOut* (wavout.c) and PlaySound/sndPlaySound (playsnd.c) are real consumers of the ShizukuOS Core audio service
  * (NtShzSound, shizukudos/abi/shz_audio.h): waveOutGetNumDevs is 1 only while Core reports an initialised audio function and 0
- * otherwise (then device id 0 is MMSYSERR_BADDEVICEID and the mapper MMSYSERR_NODRIVER). waveIn and all MIDI remain absent:
- * *GetNumDevs is 0, opening fails as documented and handle calls find no open device (MMSYSERR_INVALHANDLE). The mixer* and aux*
+ * otherwise (then device id 0 is MMSYSERR_BADDEVICEID and the mapper MMSYSERR_NODRIVER). midiOut is the software
+ * synthesizer (midi.c) and the ports of USB MIDI devices, midiIn those devices' input (midiport.c). The mixer* and aux*
  * families are not exported; joy* is in joy.c.
  *
  * Time base: kernel32 GetTickCount64 (the Kernel64 1 kHz system tick). Kernel64 already ticks at 1 ms, so the
@@ -219,60 +219,7 @@ DLLAPI MMRESULT WINAPI timeKillEvent(UINT id)
     return t ? TIMERR_NOERROR : MMSYSERR_INVALPARAM;         /* documented: MMSYSERR_INVALPARAM if the event does not exist */
 }
 
-/* ---------------------------------------------------------------- wave / MIDI devices */
-/* MIDI input and wave input devices: none (no USB MIDI or capture driver exists). MIDI output is midi.c, wave output
- * wavout.c. An open input device would be recorded here with its kind; a handle is valid only if it is in this table. */
-enum { DEV_WAVEOUT = 1, DEV_WAVEIN, DEV_MIDIIN = 4 };
-static struct { HANDLE h; int kind; } g_open[16];
-static const UINT g_num_devs[5] = { 0, 0, 0, 0, 0 };          /* per kind: installed devices (none) */
-
-static int open_handle(HANDLE h, int kind)
-{
-    unsigned i;
-    if (!h) return 0;
-    for (i = 0; i < sizeof g_open / sizeof g_open[0]; ++i)
-        if (g_open[i].h == h && g_open[i].kind == kind) return 1;
-    return 0;
-}
-
-#define CALLBACK_TYPES (CALLBACK_WINDOW | CALLBACK_TASK | CALLBACK_FUNCTION | CALLBACK_EVENT)
-
-DLLAPI UINT WINAPI midiInGetNumDevs(void) { return g_num_devs[DEV_MIDIIN]; }
-
-static MMRESULT header_op(HANDLE h, int kind, const void *hdr, UINT cb, UINT need)
-{
-    if (!open_handle(h, kind)) return MMSYSERR_INVALHANDLE;
-    if (!hdr || cb < need) return MMSYSERR_INVALPARAM;
-    return MMSYSERR_ERROR;                                    /* unreachable: no MIDI device is ever open */
-}
-
-/* waveOut*, waveIn* and PlaySound live in wavout.c, wavein.c and playsnd.c: real audio service consumers. */
-
-DLLAPI MMRESULT WINAPI midiInOpen(LPHMIDIIN phmi, UINT id, DWORD_PTR cb, DWORD_PTR inst, DWORD flags)
-{
-    (void)cb; (void)inst;
-    if (!phmi) return MMSYSERR_INVALPARAM;
-    if (flags & ~(DWORD)(CALLBACK_TYPES | MIDI_IO_STATUS)) return MMSYSERR_INVALFLAG;
-    *phmi = 0;
-    return id < g_num_devs[DEV_MIDIIN] ? MMSYSERR_ERROR : MMSYSERR_BADDEVICEID;      /* MIDI input has no mapper */
-}
-
-static MMRESULT devcaps(UINT_PTR id, int kind, const void *caps, UINT cb)
-{
-    if (!caps || !cb) return MMSYSERR_INVALPARAM;
-    if (id < g_num_devs[kind]) return MMSYSERR_ERROR;
-    return open_handle((HANDLE)id, kind) ? MMSYSERR_ERROR : MMSYSERR_BADDEVICEID;    /* an id may also be an open handle */
-}
-
-DLLAPI MMRESULT WINAPI midiInGetDevCapsW(UINT_PTR id, LPMIDIINCAPSW caps, UINT cb) { return devcaps(id, DEV_MIDIIN, caps, cb); }
-
-
-DLLAPI MMRESULT WINAPI midiInClose(HMIDIIN h) { return open_handle(h, DEV_MIDIIN) ? MMSYSERR_ERROR : MMSYSERR_INVALHANDLE; }
-DLLAPI MMRESULT WINAPI midiInReset(HMIDIIN h) { return open_handle(h, DEV_MIDIIN) ? MMSYSERR_ERROR : MMSYSERR_INVALHANDLE; }
-DLLAPI MMRESULT WINAPI midiInStart(HMIDIIN h) { return open_handle(h, DEV_MIDIIN) ? MMSYSERR_ERROR : MMSYSERR_INVALHANDLE; }
-DLLAPI MMRESULT WINAPI midiInAddBuffer(HMIDIIN h, LPMIDIHDR hdr, UINT cb) { return header_op(h, DEV_MIDIIN, hdr, cb, sizeof(MIDIHDR)); }
-DLLAPI MMRESULT WINAPI midiInPrepareHeader(HMIDIIN h, LPMIDIHDR hdr, UINT cb) { return header_op(h, DEV_MIDIIN, hdr, cb, sizeof(MIDIHDR)); }
-DLLAPI MMRESULT WINAPI midiInUnprepareHeader(HMIDIIN h, LPMIDIHDR hdr, UINT cb) { return header_op(h, DEV_MIDIIN, hdr, cb, sizeof(MIDIHDR)); }
+/* waveOut*, waveIn*, PlaySound and MIDI live in wavout.c, wavein.c, playsnd.c, midi.c and midiport.c. */
 
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID res)
 {
