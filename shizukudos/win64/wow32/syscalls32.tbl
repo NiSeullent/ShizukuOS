@@ -213,3 +213,5 @@ NtLoadDriver us
 NtDeviceIoControlFile h h v v v v v v v v
 NtUnloadDriver us
 NtShzDriverQuery v v v
+NtShzFirewall v v v v
+NtShzUpdate v q v q

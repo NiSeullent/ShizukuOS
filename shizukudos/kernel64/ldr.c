@@ -1642,9 +1642,12 @@ static int32_t ldr_create_process_body(process_t *parent, const char *image_path
         p->name[k] = 0;
     }
     (void)parent;                                   /* parent_pid and the console sink: ldr_create_process_ex */
-    if (wow_image_is_x86(node)) {                   /* a 32-bit program: 32-bit ntdll, PEB, TEB, user range */
-        p->wow = 1;
-        p->user_top = WOW_USER_TOP;
+    {
+        FS_LOCKED();                                /* look up again: the probe reads the file's bytes */
+        if (wow_image_is_x86(fs_lookup(image_path))) {      /* a 32-bit program: 32-bit ntdll, PEB, TEB, user range */
+            p->wow = 1;
+            p->user_top = WOW_USER_TOP;
+        }
     }
     dir_of(image_path, c->app_dir, sizeof c->app_dir);          /* application directory: the executable's */
     scopy(c->cwd, sizeof c->cwd, cwd);
