@@ -8,10 +8,11 @@ gives first boot, and the same image boots to the sign-in screen afterwards. Nee
   installed_vm.py mkdisk DISK
   installed_vm.py run DISK OUTDIR SCRIPT
 
-SCRIPT lines: wait SECS | waitlog REGEX [SECS] | type TEXT | key K[+K] | shot NAME | move X Y | rel DX DY | click [right] |
+SCRIPT lines: wait SECS | waitlog REGEX [SECS] | type TEXT | key K[+K] | hold K MS | shot NAME | move X Y | rel DX DY | click [right] |
 down | up (left button, for drags) | quit
 First boot: waitlog SHZ-FIRSTBOOT operation=1, type USER, key tab, type PASSWORD, key tab, type PASSWORD, key ret,
 waitlog SHZ-FIRSTBOOT operation=3, wait, key ret, waitlog SHZ-SHELL READY. Later boots: key tab, type PASSWORD, key ret.
+QEMU and QEMU_ARGS override the program and add options (ShizukuVM needs QEMU 9.2+ and `-cpu max`).
 TCG only here; QEMU screenshots and the serial log are written to OUTDIR.
 """
 import json
@@ -39,7 +40,7 @@ serial, sock = f"{out}/serial.log", f"{out}/qmp.sock"
 for p in (serial, sock):
     if os.path.exists(p): os.remove(p)
 append = os.environ.get("APPEND", "shz.desktop")
-cmd = ["qemu-system-x86_64", "-accel", "tcg", "-m", os.environ.get("MEM", "1024"), "-vga", "std", "-display", "none",
+cmd = [os.environ.get("QEMU", "qemu-system-x86_64"), *os.environ.get("QEMU_ARGS", "").split(), "-accel", "tcg", "-m", os.environ.get("MEM", "1024"), "-vga", "std", "-display", "none",
        "-kernel", f"{ROOT}/kernel64s/boot.elf", "-initrd", f"{ROOT}/kernel64s/KERNEL64S.BIN,{ROOT}/win64/WIN64.IMG",
        "-append", append, "-serial", f"file:{serial}", "-qmp", f"unix:{sock},server=on,wait=off", "-no-reboot",
        "-device", "ich9-ahci,id=ahci", "-drive", f"file={disk},format=raw,if=none,id=d0", "-device", "ide-hd,drive=d0,bus=ahci.0"]
@@ -58,7 +59,8 @@ def call(c, a=None):
             return r
 call("qmp_capabilities")
 NAMES = {" ": "spc", "-": "minus", "_": "shift+minus", ".": "dot", "\\": "backslash", "/": "slash", ":": "shift+semicolon",
-         ";": "semicolon", "\n": "ret", ",": "comma", "=": "equal"}
+         ";": "semicolon", "\n": "ret", ",": "comma", "=": "equal", ">": "shift+dot", "<": "shift+comma", "|": "shift+backslash",
+         "\"": "shift+apostrophe", "'": "apostrophe", "%": "shift+5", "*": "shift+8", "?": "shift+slash", "@": "shift+2"}
 def key(combo):
     call("send-key", {"keys": [{"type": "qcode", "data": k} for k in combo.split("+")], "hold-time": 40})
     time.sleep(float(os.environ.get("KEYGAP", "0.25")))
@@ -88,6 +90,10 @@ try:
             if rc: break
         elif op == "type": typ(arg)
         elif op == "key": key(arg)
+        elif op == "hold":
+            k, ms = arg.split()
+            call("send-key", {"keys": [{"type": "qcode", "data": x} for x in k.split("+")], "hold-time": int(ms)})
+            time.sleep(int(ms) / 1000 + 0.3)
         elif op == "shot":
             call("screendump", {"filename": f"{out}/{arg}.png", "format": "png"}); time.sleep(0.5)
         elif op == "move":

@@ -1,6 +1,7 @@
 # Bluetooth host tests
 
-No framework and no hardware: `sim.c` is a controller with a classic keyboard and a low energy mouse.
+No framework and no hardware: `sim.c` is a controller with a classic keyboard and a low energy mouse, or with a pair of
+headphones and their buttons.
 
     cd shizukudos/tests/bt
     gcc -std=gnu11 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \

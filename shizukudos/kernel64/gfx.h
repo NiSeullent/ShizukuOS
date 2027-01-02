@@ -17,13 +17,17 @@
 /* ---- gfx_fb.c ---- */
 typedef struct gfx_fb gfx_fb_t;
 /* A display backend. gfx_fb_init() tries them in a fixed order (gfx_fb.c) with g_fb already describing the mode and the
- * back buffer; `probe` returns 0 when its device drives the screen from then on, and `present` makes a back-buffer
- * rectangle (already clipped, non-empty) visible. */
+ * back buffer; `probe` returns 0 when its device drives the screen from then on, and `present` makes a rectangle of
+ * g_fb.scan (panel pixels, g_fb.phys_w per row; already clipped, non-empty) visible. Runtime modes: `set_mode` switches
+ * the panel to w x h showing `scan` (w*h dwords) from now on and returns 0, or leaves the old mode in place; `mode_ok`
+ * says whether it can show a w x h picture. Both are NULL where the panel's mode is fixed: gfx_fb.c then scales into it. */
 typedef struct {
     const char *name;
     uint32_t id;                                    /* SHZ_GPU_BACKEND_* (shzgpu.h) */
     int (*probe)(gfx_fb_t *fb);
     void (*present)(int x, int y, int w, int h);
+    int (*set_mode)(uint32_t w, uint32_t h, uint32_t *scan);
+    int (*mode_ok)(uint32_t w, uint32_t h);
 } gfx_backend_t;
 struct gfx_fb {
     int ready;
@@ -32,8 +36,15 @@ struct gfx_fb {
     uint64_t lfb_pa;
     volatile uint32_t *lfb;                         /* uncached mapping of the linear framebuffer (BGA only) */
     uint32_t *back;                                 /* kernel back buffer, width*height dwords, 0x00RRGGBB */
+    void (*present_filtered)(int x, int y, int w, int h);  /* set while screen effects are on (gfx_screenfx.c) */
     const gfx_backend_t *backend;
     uint64_t stat_presents, stat_present_pixels;
+    /* width x height is the DESKTOP (logical). The panel shows `scan`, phys_w x phys_h: the back buffer itself, or a
+     * rotated and/or scaled copy of it placed in the view rectangle (letterbox). rotate: 0..3 = DMDO_DEFAULT/90/180/270,
+     * the image turned that many quarter turns clockwise on the panel. */
+    uint32_t *scan;
+    uint32_t phys_w, phys_h, rotate;
+    int32_t view_x, view_y, view_w, view_h;
 };
 extern gfx_fb_t g_fb;
 extern const gfx_backend_t gfx_backend_virtio;      /* gfx_virtio.c */
@@ -41,7 +52,18 @@ extern const gfx_backend_t gfx_backend_gop;         /* gfx_gop.c: the UEFI boot 
 
 int gfx_fb_init(void);                              /* idempotent; 0 = display ready, else an NTSTATUS */
 void gfx_fb_present(int x, int y, int w, int h);    /* copy a back-buffer rectangle to the framebuffer (clipped) */
+void gfx_fb_show(int x, int y, int w, int h);       /* the same without screen effects; the rectangle must be clipped */
 void gfx_fb_test_pattern(void);
+/* Panel pixel (touch screen, absolute pointer) to desktop pixel, undoing rotation and scaling. */
+void gfx_fb_from_physical(int32_t *x, int32_t *y);
+int gfx_fb_mode_ok(uint32_t w, uint32_t h, uint32_t rotate);
+/* gfx_lock held. Change the desktop to w x h turned `rotate`: new buffers, hardware mode, whole screen presented. */
+int32_t gfx_fb_set_mode(uint32_t w, uint32_t h, uint32_t rotate);
+/* Runtime display modes (gfx_mode.c) and what the window system does when the desktop size changed. */
+int32_t gfx_mode_syscall(process_t *cur, uint64_t uarg, uint64_t op);
+void gfx_mode_tick(void);                           /* gfx_lock held: a mode whose owner ended is undone */
+void wm_screen_resized(uint32_t old_w, uint32_t old_h);     /* gfx_lock held (gfx_wm.c) */
+void gin_screen_resized(void);                              /* gfx_lock held (gfx_input.c) */
 int gfx_caption_cache_init(void);                   /* boot-only: validated immutable RAM archive cache, no paint-time load */
 /* Page-granular kernel allocator for large pixel buffers (the 4 MiB kernel heap is too small): physical pages from the
  * PMM mapped contiguously at a reserved kernel address range. Zeroed. */
@@ -258,6 +280,12 @@ void gin_pointer_erase(uint32_t *row, int y, int left, int right);
 void gin_windows_changed(void);                     /* lock held: the window under the pointer may have changed */
 void gin_theme_pointer(uint32_t style, uint32_t size, uint32_t accent);   /* lock held: the built-in arrow */
 void gin_tick(void);                                /* gfxd, lock held: mouse-hover tracking */
+void gin_access_reset(void);                        /* sign-out: keyboard, mouse and screen settings to defaults */
+/* gfx_screenfx.c, gfx_lock held: magnification and colour effects on the way to the display. */
+void gfx_screenfx_get(shz_screenfx_t *out);
+void gfx_screenfx_apply_zoom(uint32_t zoom, int32_t focus_x, int32_t focus_y);
+int gfx_screenfx_apply_color(const int32_t color[3][4]);
+int gfx_screenfx_refresh_needed(void);              /* the whole screen has to be presented again */
 int32_t gfx_syscall_input(process_t *cur, uint64_t arg);
 void gin_queue_gone(gqueue_t *q);                   /* lock held: the queue's thread is gone (hot keys) */
 void gin_window_gone(uint64_t hwnd);                /* lock held: hot keys registered for the window */

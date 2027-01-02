@@ -159,6 +159,9 @@ uint64_t gfx_pages_in_use(void)
 
 /* ---------------------------------------------------------------- Bochs VBE backend */
 #ifdef SHZ_STANDALONE
+#define BGA_MAP_MAX (32ull << 20)
+static uint64_t bga_mapped;
+static int bga_program(uint32_t w, uint32_t h);
 static void bga_write(uint16_t idx, uint16_t v) { k_outw(BGA_PORT_INDEX, idx); k_outw(BGA_PORT_DATA, v); }
 static uint16_t bga_read(uint16_t idx) { k_outw(BGA_PORT_INDEX, idx); return k_inw(BGA_PORT_DATA); }
 
@@ -166,7 +169,7 @@ static int bga_probe(gfx_fb_t *fb)
 {
     pci_dev_t dev;
     uint64_t bar_size = 0, bar;
-    int is_io = 0;
+    int is_io = 0, i;
     uint32_t w, h;
     k64_boot_fb_t boot;
     if (pci_find(0x1234, 0x1111, &dev) || dev.class_code != 0x03) return -1;
@@ -186,19 +189,16 @@ static int bga_probe(gfx_fb_t *fb)
         kprintf("K64 gfx: BGA revision %x too old\n", fb->bga_version);
         return -1;
     }
-    bga_write(BGA_INDEX_ENABLE, 0);
-    bga_write(BGA_INDEX_XRES, (uint16_t)fb->width);
-    bga_write(BGA_INDEX_YRES, (uint16_t)fb->height);
-    bga_write(BGA_INDEX_BPP, 32);
-    bga_write(BGA_INDEX_ENABLE, BGA_ENABLED | BGA_LFB_ENABLED);
+    i = bga_program(fb->width, fb->height);
     w = bga_read(BGA_INDEX_XRES);
     h = bga_read(BGA_INDEX_YRES);
-    if (w != fb->width || h != fb->height || bga_read(BGA_INDEX_BPP) != 32 || !(bga_read(BGA_INDEX_ENABLE) & BGA_LFB_ENABLED)) {
+    if (i) {
         kprintf("K64 gfx: BGA refused %ux%ux32 (got %ux%u bpp %u)\n", fb->width, fb->height, w, h, bga_read(BGA_INDEX_BPP));
         return -1;
     }
     fb->lfb_pa = bar;
-    fb->lfb = mmio_map(bar, (uint64_t)fb->pitch * h);
+    bga_mapped = bar_size < BGA_MAP_MAX ? bar_size : BGA_MAP_MAX;   /* room for later, larger modes */
+    fb->lfb = mmio_map(bar, bga_mapped);
     if (!fb->lfb) {
         kprintf("K64 gfx: cannot map the BGA framebuffer\n");
         return -1;
@@ -213,14 +213,44 @@ static void bga_present(int x, int y, int w, int h)
 {
     int row;
     for (row = y; row < y + h; ++row) {
-        const uint32_t *src = g_fb.back + (uint64_t)row * g_fb.width + x;
-        volatile uint32_t *dst = g_fb.lfb + (uint64_t)row * g_fb.width + x;
+        const uint32_t *src = g_fb.scan + (uint64_t)row * g_fb.phys_w + x;
+        volatile uint32_t *dst = g_fb.lfb + (uint64_t)row * g_fb.phys_w + x;
         uint64_t n = (uint64_t)w;
         __asm__ volatile("rep movsl" : "+D"(dst), "+S"(src), "+c"(n) :: "memory");
     }
 }
 
-static const gfx_backend_t gfx_backend_bga = { "Bochs VBE", SHZ_GPU_BACKEND_BGA, bga_probe, bga_present };
+/* The dispi interface takes any size whose width is a multiple of 8 and whose pixels fit the mapped video memory. */
+static int bga_mode_ok(uint32_t w, uint32_t h)
+{
+    return !(w & 7) && w <= 2560 && h <= 2560 && (uint64_t)w * h * 4 <= bga_mapped;
+}
+
+static int bga_program(uint32_t w, uint32_t h)
+{
+    bga_write(BGA_INDEX_ENABLE, 0);
+    bga_write(BGA_INDEX_XRES, (uint16_t)w);
+    bga_write(BGA_INDEX_YRES, (uint16_t)h);
+    bga_write(BGA_INDEX_BPP, 32);
+    bga_write(BGA_INDEX_ENABLE, BGA_ENABLED | BGA_LFB_ENABLED);
+    return bga_read(BGA_INDEX_XRES) == w && bga_read(BGA_INDEX_YRES) == h && bga_read(BGA_INDEX_BPP) == 32 &&
+           (bga_read(BGA_INDEX_ENABLE) & BGA_LFB_ENABLED) ? 0 : -1;
+}
+
+static int bga_set_mode(uint32_t w, uint32_t h, uint32_t *scan)
+{
+    (void)scan;                                         /* presented from g_fb.scan */
+    if (bga_program(w, h)) {
+        kprintf("K64 gfx: BGA refused %ux%u\n", w, h);
+        bga_program(g_fb.phys_w, g_fb.phys_h);
+        return -1;
+    }
+    ds_native_bind(g_fb.lfb, w, h, w * 4, (size_t)w * 4 * h, 0);
+    return 0;
+}
+
+static const gfx_backend_t gfx_backend_bga = { "Bochs VBE", SHZ_GPU_BACKEND_BGA, bga_probe, bga_present, bga_set_mode,
+                                               bga_mode_ok };
 #endif
 
 /* THE backend hook: display drivers in the order they are tried. The paravirtual virtio-gpu (gfx_virtio.c) comes first;
@@ -290,6 +320,13 @@ int gfx_fb_init(void)
 #endif
         goto out;
     }
+    g_fb.scan = g_fb.back;
+    g_fb.phys_w = (uint32_t)g_fb.width;
+    g_fb.phys_h = (uint32_t)g_fb.height;
+    g_fb.rotate = 0;
+    g_fb.view_x = g_fb.view_y = 0;
+    g_fb.view_w = (int32_t)g_fb.width;
+    g_fb.view_h = (int32_t)g_fb.height;
     g_fb.ready = 1;
     init_state = 1;
     kprintf("K64 gfx: display backend %s, %ux%ux32, back buffer %llu KiB\n", g_fb.backend->name, g_fb.width, g_fb.height,
@@ -298,6 +335,136 @@ int gfx_fb_init(void)
 out:
     mutex_unlock(&init_lock);
     return init_state > 0 ? 0 : init_status;
+}
+
+/* ---------------------------------------------------------------- rotation and scaling */
+static int transformed(void) { return g_fb.scan && g_fb.scan != g_fb.back; }
+
+/* Redo, in the scan buffer, what the desktop rectangle (already clipped) covers; returns it as a panel rectangle. */
+static void scan_rect(int *px, int *py, int *pw, int *ph)
+{
+    const int32_t W = (int32_t)g_fb.width, H = (int32_t)g_fb.height;
+    const int32_t rw = g_fb.rotate & 1 ? H : W, rh = g_fb.rotate & 1 ? W : H;      /* the turned desktop */
+    const int32_t x0 = *px, y0 = *py, x1 = x0 + *pw, y1 = y0 + *ph;
+    int32_t a0, a1, b0, b1, left, right, top, bottom, x, y;
+    switch (g_fb.rotate) {
+    case 1: a0 = H - y1; a1 = H - y0; b0 = x0; b1 = x1; break;
+    case 2: a0 = W - x1; a1 = W - x0; b0 = H - y1; b1 = H - y0; break;
+    case 3: a0 = y0; a1 = y1; b0 = W - x1; b1 = W - x0; break;
+    default: a0 = x0; a1 = x1; b0 = y0; b1 = y1; break;
+    }
+    left = g_fb.view_x + (int32_t)((int64_t)a0 * g_fb.view_w / rw);
+    right = g_fb.view_x + (int32_t)(((int64_t)a1 * g_fb.view_w + rw - 1) / rw);
+    top = g_fb.view_y + (int32_t)((int64_t)b0 * g_fb.view_h / rh);
+    bottom = g_fb.view_y + (int32_t)(((int64_t)b1 * g_fb.view_h + rh - 1) / rh);
+    for (y = top; y < bottom; ++y) {
+        const int32_t b = (int32_t)((int64_t)(y - g_fb.view_y) * rh / g_fb.view_h);
+        uint32_t *dst = g_fb.scan + (uint64_t)y * g_fb.phys_w + left;
+        int64_t start, step;                        /* desktop index of turned pixel (a, b) = start + a * step */
+        switch (g_fb.rotate) {
+        case 1: start = (int64_t)(H - 1) * W + b; step = -W; break;
+        case 2: start = (int64_t)(H - 1 - b) * W + (W - 1); step = -1; break;
+        case 3: start = W - 1 - b; step = W; break;
+        default: start = (int64_t)b * W; step = 1; break;
+        }
+        if (g_fb.view_w == rw)
+            for (x = left; x < right; ++x) *dst++ = g_fb.back[start + (x - g_fb.view_x) * step];
+        else
+            for (x = left; x < right; ++x)
+                *dst++ = g_fb.back[start + (int64_t)(x - g_fb.view_x) * rw / g_fb.view_w * step];
+    }
+    *px = left; *py = top; *pw = right - left; *ph = bottom - top;
+}
+
+void gfx_fb_from_physical(int32_t *x, int32_t *y)
+{
+    const int32_t W = (int32_t)g_fb.width, H = (int32_t)g_fb.height;
+    const int32_t rw = g_fb.rotate & 1 ? H : W, rh = g_fb.rotate & 1 ? W : H;
+    int64_t a, b;
+    if (!g_fb.ready || !transformed()) return;
+    a = (int64_t)(*x - g_fb.view_x) * rw / g_fb.view_w;
+    b = (int64_t)(*y - g_fb.view_y) * rh / g_fb.view_h;
+    a = a < 0 ? 0 : a >= rw ? rw - 1 : a;
+    b = b < 0 ? 0 : b >= rh ? rh - 1 : b;
+    switch (g_fb.rotate) {
+    case 1: *x = (int32_t)b; *y = (int32_t)(H - 1 - a); break;
+    case 2: *x = (int32_t)(W - 1 - a); *y = (int32_t)(H - 1 - b); break;
+    case 3: *x = (int32_t)(W - 1 - b); *y = (int32_t)a; break;
+    default: *x = (int32_t)a; *y = (int32_t)b; break;
+    }
+}
+
+int gfx_fb_mode_ok(uint32_t w, uint32_t h, uint32_t rotate)
+{
+    const uint32_t rw = rotate & 1 ? h : w, rh = rotate & 1 ? w : h;
+    if (!g_fb.ready || g_fb.backend->id == SHZ_GPU_BACKEND_NONE || rotate > 3) return 0;
+    if (w < 480 || h < 480 || w > 2560 || h > 2560) return 0;
+    if (g_fb.backend->set_mode) return g_fb.backend->mode_ok(rw, rh);
+    return rw <= g_fb.phys_w && rh <= g_fb.phys_h;              /* a fixed panel: shown scaled up, never down */
+}
+
+int32_t gfx_fb_set_mode(uint32_t w, uint32_t h, uint32_t rotate)
+{
+    const uint32_t rw = rotate & 1 ? h : w, rh = rotate & 1 ? w : h;
+    uint32_t pw, ph, *back, *scan, *old_back, *old_scan;
+    uint64_t back_bytes, scan_bytes, old_back_bytes, old_scan_bytes, i;
+    int x = 0, y = 0, cw = (int)w, ch = (int)h;
+    if (!g_fb.ready) return STATUS_NO_SUCH_DEVICE;
+    if (!gfx_fb_mode_ok(w, h, rotate)) return STATUS_NOT_SUPPORTED;
+    if (w == g_fb.width && h == g_fb.height && rotate == g_fb.rotate) return STATUS_SUCCESS;
+    pw = g_fb.backend->set_mode ? rw : g_fb.phys_w;
+    ph = g_fb.backend->set_mode ? rh : g_fb.phys_h;
+    back_bytes = (uint64_t)w * h * 4;
+    scan_bytes = (uint64_t)pw * ph * 4;
+    back = gfx_pages_alloc(back_bytes);
+    if (!back) return STATUS_NO_MEMORY;
+    scan = !rotate && pw == w && ph == h ? back : gfx_pages_alloc(scan_bytes);     /* zeroed: black borders */
+    if (!scan) {
+        gfx_pages_free(back, back_bytes);
+        return STATUS_NO_MEMORY;
+    }
+    for (i = 0; i < (uint64_t)w * h; ++i) back[i] = SHZ_DESKTOP_RGB;
+    if (g_fb.backend->set_mode && g_fb.backend->set_mode(pw, ph, scan)) {
+        if (scan != back) gfx_pages_free(scan, scan_bytes);
+        gfx_pages_free(back, back_bytes);
+        return STATUS_UNSUCCESSFUL;
+    }
+    old_back = g_fb.back;
+    old_scan = g_fb.scan;
+    old_back_bytes = (uint64_t)g_fb.width * g_fb.height * 4;
+    old_scan_bytes = (uint64_t)g_fb.phys_w * g_fb.phys_h * 4;
+    g_fb.back = back;
+    g_fb.scan = scan;
+    g_fb.width = w;
+    g_fb.height = h;
+    g_fb.pitch = w * 4;
+    g_fb.phys_w = pw;
+    g_fb.phys_h = ph;
+    g_fb.rotate = rotate;
+    if (g_fb.backend->set_mode || ((uint64_t)rw == pw && (uint64_t)rh == ph)) {
+        g_fb.view_w = (int32_t)pw;
+        g_fb.view_h = (int32_t)ph;
+    } else if ((uint64_t)pw * rh <= (uint64_t)ph * rw) {               /* keep the shape: borders above and below */
+        g_fb.view_w = (int32_t)pw;
+        g_fb.view_h = (int32_t)((uint64_t)rh * pw / rw);
+    } else {
+        g_fb.view_h = (int32_t)ph;
+        g_fb.view_w = (int32_t)((uint64_t)rw * ph / rh);
+    }
+    g_fb.view_x = ((int32_t)pw - g_fb.view_w) / 2;
+    g_fb.view_y = ((int32_t)ph - g_fb.view_h) / 2;
+    if (old_scan != old_back) gfx_pages_free(old_scan, old_scan_bytes);
+    gfx_pages_free(old_back, old_back_bytes);
+    if (scan != back) scan_rect(&x, &y, &cw, &ch);
+    g_fb.backend->present(0, 0, (int)pw, (int)ph);
+    kprintf("K64 gfx: mode %ux%u rotation %u on a %ux%u panel\n", w, h, rotate * 90, pw, ph);
+    return STATUS_SUCCESS;
+}
+
+void gfx_fb_show(int x, int y, int w, int h)
+{
+    if (transformed()) scan_rect(&x, &y, &w, &h);
+    g_fb.backend->present(x, y, w, h);
 }
 
 void gfx_fb_present(int x, int y, int w, int h)
@@ -317,7 +484,8 @@ void gfx_fb_present(int x, int y, int w, int h)
     h = (int)(bottom - top);
     ++g_fb.stat_presents;
     g_fb.stat_present_pixels += (uint64_t)w * (uint64_t)h;
-    g_fb.backend->present(x, y, w, h);
+    if (g_fb.present_filtered) g_fb.present_filtered(x, y, w, h);
+    else gfx_fb_show(x, y, w, h);
 }
 
 /* Kernel-drawn test pattern: what the host-side check expects, computed independently there.
@@ -410,6 +578,7 @@ int32_t gfx_syscall_display(process_t *cur, uint64_t out, uint64_t op)
     shz_display_info_t info;
     int32_t st = gfx_fb_init();
     if (st) return st;
+    if (op == SHZ_DISP_ENUMMODE || op == SHZ_DISP_SETMODE) return gfx_mode_syscall(cur, out, op);
     if (op == SHZ_DISP_TESTPATTERN) gfx_fb_test_pattern();
     else if (op != SHZ_DISP_QUERY) return STATUS_INVALID_PARAMETER;
     memset(&info, 0, sizeof info);

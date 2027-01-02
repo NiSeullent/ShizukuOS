@@ -71,8 +71,6 @@ void net_socket_handle_closing(kobject_t *o) { (void)o;abort(); }
 void ntdrv_device_handle_closing(kobject_t *o) { (void)o;abort(); }
 int k32_lock_conflict(const file_t *f,uint64_t off,uint64_t len,int write) { (void)f;(void)off;(void)len;(void)write;return 0; }
 void k32_locks_release(const file_t *f) { (void)f; }
-int fs_notify_suppress;
-void fs_notify_rename(fsnode_t *from,fsnode_t *to) { (void)from;(void)to; }
 int subsys64_console_write(process_t *p,int stream,const void *b,uint64_t n) { (void)p;assert(stream==1||stream==2);assert(b&&n);console_calls++;return 1; }
 int subsys64_console_read(process_t *p,void *b,uint64_t n,uint64_t *done) { (void)p;assert(b&&n);*(char *)b='x';*done=1;console_calls++;return 1; }
 int32_t ntdrv_open_device_file(process_t *p,const char *path,uint32_t access,uint64_t h,uint64_t io) { (void)p;(void)path;(void)access;(void)h;(void)io;return 0x7fff0002; }
@@ -178,6 +176,14 @@ int main(int argc,char **argv) {
     check("delete-only handle can rename",!setinfo(&owner,delete_h,10,&rename,20+rename.bytes));
     check("renamed file data and identity remain",fs_lookup("C:\\Users\\1000\\renamed.txt")&&fs_lookup("C:\\Users\\1000\\renamed.txt")->size==7);
     check("delete-only handle can set disposition",!setinfo(&owner,delete_h,13,&del,1));
+    /* The class is a 32-bit argument: what the caller's stack holds above it must not turn a seek into a write. */
+    assert(fs_create("C:\\media.iso",0,0));
+    uint64_t media=0;assert(!open_file(&owner,"C:\\media.iso",GENERIC_READ,FILE_OPEN,0,&media));
+    int64_t position=0;struct iosb seek_io={0};struct regs seek_regs={0};int seek_handled=0;
+    memset(arguments,0,sizeof arguments);arguments[5]=0xdeadbeef00000000ull|14;
+    check("a file that cannot be written can still be seeked with junk above the class",
+          !sysfile_dispatch(&owner,&seek_regs,SYS_NtSetInformationFile,media,(uint64_t)(uintptr_t)&seek_io,(uint64_t)(uintptr_t)&position,8,&seek_handled));
+    check("and still cannot be truncated",setinfo(&owner,media,20,&position,8)==STATUS_ACCESS_DENIED);
     uint64_t conin=0,conout=0,nul=0;
     assert(!open_file(&owner,"\\??\\CONIN$",GENERIC_READ,FILE_OPEN,0,&conin));
     assert(!open_file(&owner,"\\??\\CONOUT$",GENERIC_WRITE,FILE_OPEN,0,&conout));

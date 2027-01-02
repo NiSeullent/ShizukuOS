@@ -117,7 +117,7 @@ static void gop_present(int x, int y, int w, int h)
 {
     int row;
     for (row = y; row < y + h; ++row) {
-        const uint32_t *src = g_fb.back + (uint64_t)row * g_fb.width + (uint32_t)x;
+        const uint32_t *src = g_fb.scan + (uint64_t)row * g_fb.phys_w + (uint32_t)x;
         volatile uint32_t *dst = gop.fb + (uint64_t)row * gop.pitch_px + (uint32_t)x;
         if (gop.rgbx) {
             gfx_row_convert(dst, src, w, 1);
@@ -128,4 +128,4 @@ static void gop_present(int x, int y, int w, int h)
     }
 }
 
-const gfx_backend_t gfx_backend_gop = { "UEFI GOP", SHZ_GPU_BACKEND_GOP, gop_probe, gop_present };
+const gfx_backend_t gfx_backend_gop = { "UEFI GOP", SHZ_GPU_BACKEND_GOP, gop_probe, gop_present, 0, 0 };
