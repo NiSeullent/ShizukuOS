@@ -1133,6 +1133,19 @@ static int32_t sys_query_process(process_t *p, struct regs *r, uint64_t h, uint6
         n = sizeof b;
         break;
     }
+    case 26: {                                   /* ProcessWow64Information: the 32-bit PEB, 0 for a native process */
+        uint64_t peb32;
+        const uint64_t f = irq_save();
+        if (!t || !t->used || t->object != o) {
+            st = STATUS_INVALID_HANDLE;
+        } else {
+            peb32 = t->wow && !t->teardown ? t->peb : 0;
+            memcpy(out, &peb32, sizeof peb32);
+            n = sizeof peb32;
+        }
+        irq_restore(f);
+        break;
+    }
     case SHZ_NT_PROCESS_PRIORITY_INFO_CLASS: {
         shz_nt_process_priority_t value;
         shz_nt_sched_result_t result;
@@ -1243,7 +1256,7 @@ int32_t ipc_proc_syscall(process_t *p, struct regs *r, uint32_t num, uint64_t a1
     case SYS_NtSetInformationThread: return sys_set_thread(p, a1, a2, a3, a4);
     case SYS_NtQueryInformationProcess:
         if (a2 != 0 && a2 != 4 && a2 != SHZ_NT_PROCESS_PRIORITY_INFO_CLASS &&
-            a2 != 20 && a2 != 24 && a2 != 27 && a2 != 43) break;
+            a2 != 20 && a2 != 24 && a2 != 26 && a2 != 27 && a2 != 43) break;
         return sys_query_process(p, r, a1, a2, a3, a4);
     case SYS_NtSetInformationProcess:
         if (a2 != SHZ_NT_PROCESS_PRIORITY_INFO_CLASS) break;

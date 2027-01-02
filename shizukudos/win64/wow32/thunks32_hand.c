@@ -77,16 +77,21 @@ int32_t __stdcall NtQueryVirtualMemory(uintptr_t h, uintptr_t base, uintptr_t cl
 int32_t __stdcall NtQueryInformationProcess(uintptr_t h, uintptr_t cls, uintptr_t buf, uintptr_t len, uintptr_t retlen)
 {
     int32_t st;
-    if (cls == 0 || cls == 26) {                     /* PROCESS_BASIC_INFORMATION (48 -> 24), ProcessWow64Information */
+    if (cls == 26) {                                 /* ProcessWow64Information: 8 -> 4 bytes */
+        uint64_t peb = 0;
+        st = CALL(NtQueryInformationProcess, SX(h), 26, PTR(&peb), sizeof peb, 0);
+        if (st) return st;
+        {
+            const uint32_t peb32 = (uint32_t)peb;
+            return put(buf, len, retlen, &peb32, 4);
+        }
+    }
+    if (cls == 0) {                                  /* PROCESS_BASIC_INFORMATION (48 -> 24) */
         uint64_t b[6];
         uint32_t out[6], i;
         st = CALL(NtQueryInformationProcess, SX(h), 0, PTR(b), sizeof b, 0);
         if (st) return st;
         for (i = 0; i < 6; ++i) out[i] = (uint32_t)b[i];
-        if (cls == 26) {                             /* the PEB of a 32-bit process lies below 4 GiB, of a 64-bit one above */
-            const uint32_t peb32 = b[1] >> 32 ? 0 : out[1];
-            return put(buf, len, retlen, &peb32, 4);
-        }
         return put(buf, len, retlen, out, sizeof out);
     }
     if (cls == 27 || cls == 43) {                    /* UNICODE_STRING followed by the image path */

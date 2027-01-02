@@ -93,17 +93,10 @@ K32API BOOL WINAPI IsWow64Process(HANDLE h, PBOOL wow64)
     if (!wow64) return fail_err(ERROR_INVALID_PARAMETER);
     if (!process_info(h, v)) return FALSE;
     {
-#ifdef __i386__
-        ULONG_PTR peb32 = 0;                              /* the ntdll thunk reports the PEB of a 32-bit process, else 0 */
+        ULONG_PTR peb32 = 0;                                  /* the PEB of a 32-bit process, 0 for a native one */
         NTSTATUS st = NtQueryInformationProcess(h, 26 /* ProcessWow64Information */, &peb32, sizeof peb32, 0);
         if (st) return fail_st(st);
         *wow64 = peb32 != 0;
-#else
-        struct { ULONG_PTR exit_status, peb, aff, prio, pid, ppid; } b;
-        NTSTATUS st = NtQueryInformationProcess(h, 0, &b, sizeof b, 0);
-        if (st) return fail_st(st);
-        *wow64 = b.peb && !(b.peb >> 32);                 /* only a 32-bit process keeps its PEB below 4 GiB */
-#endif
     }
     return TRUE;
 }
