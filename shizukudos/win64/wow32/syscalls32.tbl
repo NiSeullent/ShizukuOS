@@ -215,3 +215,7 @@ NtUnloadDriver us
 NtShzDriverQuery v v v
 NtShzFirewall v v v v
 NtShzUpdate v q v q
+NtShzVmQuery v
+NtShzVmCreate oh
+NtShzVmMap h q q v
+NtShzVmRun h v
