@@ -45,7 +45,8 @@ int fat32_mount(fat32_vol *v, const fat32_rio *io);
 /* path: '/'-separated, absolute. *first = first cluster (0 for an empty file). */
 int fat32_lookup(fat32_vol *v, const char *path, uint32_t *first, uint32_t *size, int *is_dir);
 /* Streams exactly `size` bytes of the chain at `first` through `sink`; `cbuf` must hold spc*512 bytes. */
-int fat32_stream(fat32_vol *v, uint32_t first, uint32_t size, uint8_t *cbuf, fat32_sink sink, void *sink_ctx);
+/* cbuf holds cap bytes, at least one cluster; contiguous clusters are passed to the sink together. */
+int fat32_stream(fat32_vol *v, uint32_t first, uint32_t size, uint8_t *cbuf, uint32_t cap, fat32_sink sink, void *sink_ctx);
 const char *fat32_rstrerror(int err);
 
 /* Bounded same-size in-place overwrite of an existing file's data (installer stamping of \SHZDOS\SHZBOOT.MAN).

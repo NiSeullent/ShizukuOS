@@ -551,6 +551,8 @@
     "NtShzCamera": 540,
     "ZwShzCamera": 541,
     "NtShzBox": 542,
-    "ZwShzBox": 543
+    "ZwShzBox": 543,
+    "NtShzUpdate": 544,
+    "ZwShzUpdate": 545
   }
 }
