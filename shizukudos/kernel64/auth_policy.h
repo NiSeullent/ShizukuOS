@@ -43,6 +43,9 @@ int32_t shz_auth_bootstrap_prepare(process_t *,void *);
 int32_t shz_auth_logon_prepare(process_t *,void *);
 int shz_auth_logon_child_pid(void);
 uint32_t shz_auth_logoff_take(void);       /* the session that signed out, or 0 */
+/* Records a program that ended by an unhandled exception for the event log. Weak: host tests that build the
+ * exception or process code alone do without it. */
+void shz_auth_note_crash(process_t *p,uint32_t code,uint64_t address) __attribute__((weak));
 void shz_auth_end_session(uint32_t session);
 int32_t shz_auth_syscall(process_t *,uint64_t,uint64_t,uint64_t,uint64_t);
 /* ---- Persistent account store (implemented by the SFS/fs worker) ----

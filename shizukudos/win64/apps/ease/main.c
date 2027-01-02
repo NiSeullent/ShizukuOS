@@ -22,7 +22,7 @@ static const struct row {
     const WCHAR *caption, *label[4];
 } ROWS[] = {
     { ZOOM, 4, { 100, 150, 200, 300 }, L"돋보기", { L"끄기", L"150%", L"200%", L"300%" } },
-    { FILTER, 3, { 0, 1, 2 }, L"색 필터", { L"없음", L"색 반전", L"회색조" } },
+    { FILTER, 4, { 0, 1, 2, 3 }, L"색 필터", { L"없음", L"색 반전", L"회색조", L"고대비" } },
     { NIGHT, 3, { 0, 1, 2 }, L"야간 조명", { L"끄기", L"약하게", L"강하게" } },
     { STICKY, 2, { 0, 1 }, L"고정 키", { L"끄기", L"켜기" } },
     { DELAY, 4, { 0, 1, 2, 3 }, L"키 반복 지연", { L"0.25초", L"0.5초", L"0.75초", L"1초" } },
@@ -103,10 +103,10 @@ static int apply_screen(void)
     /* The API's matrix multiplies a row vector: transform[in][out], offsets in the fifth row. */
     for (out = 0; out < 3; ++out) {
         for (in = 0; in < 3; ++in) {
-            float c = cfg[FILTER] == 2 ? luma[in] : in != out ? 0.0f : cfg[FILTER] == 1 ? -1.0f : 1.0f;
+            float c = cfg[FILTER] == 2 ? luma[in] : in != out ? 0.0f : cfg[FILTER] == 1 ? -1.0f : cfg[FILTER] == 3 ? 1.6f : 1.0f;
             m.transform[in][out] = c * warm[out];
         }
-        m.transform[4][out] = cfg[FILTER] == 1 ? warm[out] : 0.0f;
+        m.transform[4][out] = cfg[FILTER] == 1 ? warm[out] : cfg[FILTER] == 3 ? -0.3f * warm[out] : 0.0f;
     }
     m.transform[3][3] = m.transform[4][4] = 1.0f;
     return MagSetFullscreenColorEffect(&m) &&
@@ -162,6 +162,15 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     int id;
     switch (m) {
+    case WM_CREATE: SetTimer(w, 1, 1000, NULL); return 0;
+    case WM_TIMER: {                                     /* the shortcut keys change the choices behind the window */
+        int before[SETTINGS], i;
+        for (i = 0; i < SETTINGS; ++i) before[i] = cfg[i];
+        load();
+        for (i = 0; i < SETTINGS; ++i)
+            if (cfg[i] != before[i]) InvalidateRect(w, NULL, FALSE);
+        return 0;
+    }
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
         PAINTSTRUCT ps;
@@ -217,7 +226,7 @@ int main(void)
         at += in ? 1 : -1;
         cfg[ZOOM] = levels[at < 0 ? 0 : at > 4 ? 4 : at];
     } else if (!lstrcmpiW(arg, L"/zoom-off")) cfg[ZOOM] = 100;
-    else if (!lstrcmpiW(arg, L"/filter")) cfg[FILTER] = cfg[FILTER] ? 0 : cfg[FILTER_LAST] == 2 ? 2 : 1;
+    else if (!lstrcmpiW(arg, L"/filter")) cfg[FILTER] = cfg[FILTER] ? 0 : cfg[FILTER_LAST] == 2 || cfg[FILTER_LAST] == 3 ? cfg[FILTER_LAST] : 1;
     else return 2;
     if (!apply_screen()) return 1;
     save();

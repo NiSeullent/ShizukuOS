@@ -203,6 +203,8 @@ pub struct Shell {
     win_pending: bool,
     /// The idle time has passed and the lock was asked for.
     idle_locked: bool,
+    /// Newest event of the kernel's event log already seen (crash notifications).
+    events_seen: Option<u64>,
     corner_armed: bool,
     last_frame: Option<Instant>,
     settings_msg: u32,
@@ -307,6 +309,7 @@ impl Shell {
             hidden_all: Vec::new(),
             win_pending: false,
             idle_locked: false,
+            events_seen: None,
             corner_armed: true,
             last_frame: None,
             settings_msg: 0,
@@ -1199,6 +1202,15 @@ impl Shell {
         self.idle_locked = idle;
     }
 
+    /// A notification for each program that ended unexpectedly since the shell started.
+    fn report_crashes(&mut self) {
+        let Some((last, events)) = sys::events() else { return };
+        let Some(seen) = self.events_seen.replace(last) else { return };
+        for (_, _, name) in events.into_iter().filter(|(seq, kind, _)| *seq > seen && *kind == 1) {
+            self.notify("문제 보고", &format!("{name}이(가) 예기치 않게 종료되었습니다"), "이벤트 뷰어에서 자세히 볼 수 있습니다");
+        }
+    }
+
     fn ease(&mut self, args: &str) {
         if !sys::spawn(EASE, args) {
             self.notify("손쉬운 사용", "설정을 적용할 수 없습니다", EASE);
@@ -1367,6 +1379,7 @@ impl Shell {
                     self.apply_look();
                 }
                 self.lock_when_idle();
+                self.report_crashes();
                 self.refresh(false);
                 if self.center.is_some() {
                     self.center_s.dirty = true;
