@@ -130,7 +130,7 @@ def main():
         rc == 1 and "already has a partition table" in out and digest(d1) == before, out[-300:])
 
     # 3. reinstall over it with AllowNonEmpty=yes, fixed SystemMiB, no drivers, by Select=size
-    rc, out = install(host, answer(WORK / "a3.ini", Target_Select="size", Target_SizeMiB="512", Target_AllowNonEmpty="yes",
+    rc, out = install(host, answer(WORK / "a3.ini", Target_Select="size", Target_SizeMiB="2048", Target_AllowNonEmpty="yes",
                                    Layout_SystemMiB="100", Drivers_Install="none", Layout_BiosBootCode="yes"),
                       [f"diskb={d2},SERIAL-B", f"diska={d1},SERIAL-A"])
     row("reinstall (Select=size, AllowNonEmpty=yes, SystemMiB=100, Drivers=none): OK", rc == 0 and "SETUP-RESULT: OK" in out, out[-600:])
@@ -146,7 +146,7 @@ def main():
         ("Confirm missing", answer(WORK / "n1.ini", Setup_Confirm=None), "Confirm=ERASE-TARGET is required"),
         ("unknown selector", answer(WORK / "n2.ini", Target_Select="fastest"), "not a known selector"),
         ("no disk matches Serial", answer(WORK / "n3.ini", Target_Select="serial", Target_Serial="NOPE"), "no block device matches"),
-        ("disk too small (Win98MiB=400 on 512 MiB)", answer(WORK / "n4.ini", Layout_Win98MiB="400"), "no block device matches"),
+        ("disk too small (Win98MiB=1500 on 2048 MiB)", answer(WORK / "n4.ini", Layout_Win98MiB="1500"), "no block device matches"),
         ("bad hostname", answer(WORK / "n5.ini", System_Hostname="bad name!"), "Hostname="),
     ]
     for name, ans, expect in cases:
