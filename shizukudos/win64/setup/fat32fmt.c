@@ -259,19 +259,29 @@ int fat32_lookup(fat32_vol *v, const char *path, uint32_t *first, uint32_t *size
     return FAT32R_OK;
 }
 
-int fat32_stream(fat32_vol *v, uint32_t first, uint32_t size, uint8_t *cbuf, fat32_sink sink, void *sink_ctx)
+int fat32_stream(fat32_vol *v, uint32_t first, uint32_t size, uint8_t *cbuf, uint32_t cap, fat32_sink sink, void *sink_ctx)
 {
     const uint32_t cb = v->spc * SS;
     uint32_t c = first, left = size, steps = 0;
     int st;
     if (!size) return first ? FAT32R_ECORRUPT : FAT32R_OK;
+    if (cap < cb) return FAT32R_ESIZE;
     while (left) {
-        const uint32_t n = left < cb ? left : cb;
+        uint32_t run = 1, last = c, next, n;
         if (!valid_cluster(v, c) || ++steps > v->clusters) return FAT32R_ECORRUPT;
-        if ((st = vread(v, cluster_lba(v, c), v->spc, cbuf))) return st;
+        /* Contiguous clusters are read with one request: one per cluster made the installer's read-back take minutes. */
+        while (left > run * cb && (run + 1) * cb <= cap) {
+            if ((st = fat_next(v, last, &next))) return st;
+            if (next != last + 1) break;
+            if (!valid_cluster(v, next) || ++steps > v->clusters) return FAT32R_ECORRUPT;
+            last = next;
+            ++run;
+        }
+        n = left < run * cb ? left : run * cb;
+        if ((st = vread(v, cluster_lba(v, c), run * v->spc, cbuf))) return st;
         if (sink(sink_ctx, cbuf, n)) return FAT32R_ESINK;
         left -= n;
-        if ((st = fat_next(v, c, &c))) return st;
+        if ((st = fat_next(v, last, &c))) return st;
     }
     return is_eoc(c) ? FAT32R_OK : FAT32R_ECORRUPT;      /* the chain must end exactly at the file size */
 }

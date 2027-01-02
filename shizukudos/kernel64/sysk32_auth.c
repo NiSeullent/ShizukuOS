@@ -4,6 +4,7 @@
  * then every registration is committed and read back before it takes effect.
  * W64 endpoint owners obtain subjects only through the endpoint broker below.
  */
+#include "update_slots.h"
 #include "fs.h"
 #include "auth_policy.h"
 #include "sfs_mount.h"
@@ -358,12 +359,22 @@ static int store_node_reserved(const fsnode_t *n) {
     }
     return 1;
 }
+/* Whether the path is on a removable drive (a USB stick): its files belong to whoever holds it, so the profile rules of
+ * the system drives do not apply there. */
+static int removable_path(const char *path) {
+    const fsnode_t *root;fs_volume_info_t info;
+    if(!strncmp(path,"\\??\\",4))path+=4;
+    if(!path[0]||path[1]!=':')return 0;
+    root=fs_root_of((char)up((unsigned char)path[0]));
+    return root&&root->vol&&root->vol->volume_info&&!root->vol->volume_info(root->vol,&info)&&info.removable;
+}
 int shz_auth_path_access(process_t *p,const char *path,int write) {
     shz_subject s;
     /* Credential records are kernel/SFS-worker only, in every realm state. */
     if(store_reserved(path))return 0;
     {const int box=shz_box_path_access(p,path,write);if(box>=0)return box;}
     s=subject(p);if(!realm_active()&&!s.flags&&!is_logon_broker(p))return 1;
+    if(removable_path(path))return shz_subject_media(&s,path);
     return shz_subject_path(&s,path,write);
 }
 int shz_auth_node_access(process_t *p,const fsnode_t *n,int write) {
@@ -377,7 +388,7 @@ int shz_auth_node_access(process_t *p,const fsnode_t *n,int write) {
     for(drive='A';drive<='Z';drive++)if(fs_root_of(drive)==root)break;
     if(drive>'Z')return 0;
     path[0]=drive;path[1]=':';path[2]='\\';
-    if(!count)return !write;
+    if(!count) {shz_subject s=subject(p);path[3]=0;return !write||(removable_path(path)&&shz_subject_media(&s,path));}
     for(i=count;i;i--) {size_t len=strlen(parts[i-1]->name);if(!len||len>=sizeof path-used-1)return 0;
         memcpy(path+used,parts[i-1]->name,len);used+=(unsigned)len;if(i>1)path[used++]='\\';}
     path[used]=0;return shz_auth_path_access(p,path,write);
@@ -400,6 +411,14 @@ int shz_auth_capture_allowed(process_t *p) {
      * programs, checks its senders the same way (SHZ_PORT_SENDER_SANDBOXED). */
     if(!p||!p->used||p->terminated)return 0;
     return !subject(p).flags && !is_logon_broker(p);
+}
+/* Installing, rolling back or confirming a system update changes what the next start runs: an elevated
+ * administrator once accounts exist. */
+int shz_auth_update_allowed(process_t *p) {
+    shz_subject s=subject(p);
+    if(s.flags)return 0;
+    if(!realm_active()&&!is_logon_broker(p))return 1;
+    return s.uid&&s.roles==SHZ_ROLE_ADMIN&&s.integrity>=0x3000;
 }
 int shz_auth_sound_control_allowed(process_t *p) {
     shz_subject s;binding *b;int denied;uint64_t f;
