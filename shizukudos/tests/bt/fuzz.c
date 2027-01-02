@@ -89,6 +89,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             (void)bt_audio_write(stack, sim.audio_id, pcm, 160);
             if (round == 16) sim_headset_suspends(&sim);
         }
+        if (sim.headset) {
+            if (round == 6 && (scenario & 32)) { sim_headset_searches(&sim); sim_headset_opens_buttons(&sim); }
+            if (round >= 18 && round < 24 && sim.hs_avctp_open) {
+                uint8_t frame[24];
+                unsigned j, length = take(&f) % sizeof frame;
+                for (j = 0; j < length; ++j) frame[j] = (uint8_t)take(&f);
+                if (round & 1) sim_headset_button(&sim, (uint8_t)take(&f));
+                else sim_headset_command(&sim, frame, (uint16_t)length);
+            }
+        }
         if (p.kind && (round & 3) == 3) bt_answer(stack, p.serial, take(&f) & 1, take(&f));
         if (round == 14) { sim_keyboard_types(&sim, 4); sim_mouse_moves(&sim, 1, 1); }
         if (round == 18) { sim_keyboard_disconnects(&sim); sim_mouse_disconnects(&sim); }
