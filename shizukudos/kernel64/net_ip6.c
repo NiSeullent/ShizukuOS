@@ -302,7 +302,8 @@ static void icmp6_input(const in6_t *in, const uint8_t *p, uint32_t len)
     }
     switch (p[0]) {
     case 128:                                    /* echo request: unicast only, as Windows does by default */
-        if (p[1] || len < 8 || len > LO_MTU - 128 || ip6_is_multicast(&in->dst) || ip6_is_any(&in->src))
+        if (p[1] || len < 8 || len > LO_MTU - 128 || ip6_is_multicast(&in->dst) || ip6_is_any(&in->src) ||
+            !net_fw_echo_in(IPPROTO_ICMPV6_, !in->smac))
             return;
         memcpy(g_l4, p, len);
         g_l4[0] = 129;
@@ -496,7 +497,7 @@ static void walk(in6_t *in, const uint8_t *d, uint32_t len, uint32_t off, uint8_
             tcp_input(&in->src, &in->dst, d + off, len - off);
             return;
         default:                                 /* AH/ESP (no IPsec) and anything unknown */
-            if (next != 50 && next != 51)
+            if (next != 50 && next != 51 && (!in->smac || !net_fw_active()))
                 icmp6_send_error(4, 1, 0, &in->src, &in->dst, in->pkt, in->pkt_len, 0);
             goto drop;
         }

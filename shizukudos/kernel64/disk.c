@@ -84,6 +84,21 @@ static void *cb_page(void *ctx)
     if (keep) { keep->pa = pa; keep->next = d->pages; d->pages = keep; }
     return (void *)p2v(pa);                     /* the boot volume never goes away: its pages are not tracked */
 }
+/* A FAT page comes from the page allocator, not the heap: a failed mount (a damaged or unreadable volume) gives it back. */
+static void cb_free_page(void *ctx, void *page)
+{
+    disk_vol_t *d = ctx;
+    const uint64_t pa = (uint64_t)page - p2v(0);
+    struct disk_page **k;
+    for (k = &d->pages; *k; k = &(*k)->next)
+        if ((*k)->pa == pa) {
+            struct disk_page *gone = *k;
+            *k = gone->next;
+            kfree(gone);
+            break;
+        }
+    pmm_free(pa);
+}
 
 /* "NAME~1.EXT" from an 11-byte short entry name (stored only for entries that also have a long name); bytes of the
  * OEM code page (>= 0x80, including the 0x05 escape for a leading 0xE5) become '_' as in fat32.c's 8.3 names. */
@@ -356,7 +371,7 @@ static int mount_volume(disk_vol_t *d, blk_dev_t *dev, int writable)
     if (dev->sector_size != FAT32_SECTOR) return -1;    /* fat32.c reads 512-byte sectors (4 KiB NVMe formats: no) */
     memset(&d->fat, 0, sizeof d->fat);
     d->dev = dev;
-    d->fat.read = cb_read; d->fat.alloc = cb_alloc; d->fat.free = cb_free; d->fat.alloc_page = cb_page;
+    d->fat.read = cb_read; d->fat.alloc = cb_alloc; d->fat.free = cb_free; d->fat.alloc_page = cb_page; d->fat.free_page = cb_free_page;
     d->fat.read_many = dev->max_sectors > 1 ? cb_read_many : 0;
     d->fat.write = writable && dev->write && !(dev->flags & BLK_F_READONLY) ? cb_write : 0;
     d->fat.ctx = d; d->fat.disk_sectors = dev->sectors;

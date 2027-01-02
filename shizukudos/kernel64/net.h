@@ -304,6 +304,9 @@ typedef struct sock {
     struct sock_extension *extension;          /* one owned ConnectEx IRP; cancel abort deferred under net lock */
     uint8_t extension_busy, extension_context_pending, extension_no_reuse;
     uint32_t acceptex_id, acceptex_epoch;       /* lazily assigned never-reused AcceptEx identity, 0 = none */
+    char *fw_program;                           /* executable that owns the socket, for firewall program= rules */
+    struct fw_peer *fw_peers;                   /* datagram peers it sent to: their replies pass the firewall */
+    uint64_t fw_bcast_until;                    /* unicast replies to a broadcast / multicast send pass until then */
 } sock_t;
 extern sock_t *g_socks;
 
@@ -372,6 +375,17 @@ void tcp_flush_acks(void);
 int tcp_can_write(const tcb_t *t);
 uint32_t tcp_state_count(int state);
 unsigned tcp_dump(uint8_t *out, unsigned max_entries);
+
+/* ---- host firewall (net_fw.c; docs/FIREWALL.md). The questions are asked with the lock held; 0 = drop silently. ---- */
+void net_fw_init(void);                         /* lock NOT held: boot flag shz.nofirewall and the saved rules */
+int net_fw_active(void);                        /* filtering: also no resets / unreachables for unsolicited traffic */
+int net_fw_tcp_in(const sock_t *listener, const ip6_t *src, uint16_t dport);       /* segment without a connection */
+int net_fw_udp_in(const sock_t *s, const ip6_t *src, uint16_t sport, uint16_t dport, int bcast);
+void net_fw_udp_sent(sock_t *s, const ip6_t *dst, uint16_t dport);
+int net_fw_echo_in(uint8_t proto, int loopback);                                   /* ICMP (1) / ICMPv6 (58) echo */
+char *net_fw_program_of(process_t *p);          /* lock NOT held; kmalloc'd path or NULL */
+void net_fw_sock_set_program(sock_t *s, char *program);
+void net_fw_sock_free(sock_t *s);
 
 /* ---- syscall front end ---- */
 int32_t sys_ext_net(process_t *cur, struct regs *r, uint32_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4);

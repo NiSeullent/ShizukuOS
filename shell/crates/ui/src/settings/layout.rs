@@ -117,9 +117,8 @@ impl SettingsWindow {
     }
 
     pub fn light(&self, i: usize) -> Rect {
-        use crate::files::layout::{LIGHT_CY, LIGHT_D, LIGHT_PITCH, LIGHT_X};
-        let d = self.px(LIGHT_D);
-        Rect::new(self.px(LIGHT_X + LIGHT_PITCH * i as f32), self.px(LIGHT_CY) - d / 2.0, d, d)
+        let r = crate::files::layout::light_box(i, self.w, self.scale, crate::theme::buttons_right());
+        Rect::new(r.x, r.y, r.w, r.h)
     }
 
     pub fn search_box(&self) -> Rect {
