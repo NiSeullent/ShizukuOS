@@ -63,6 +63,15 @@ const HK_SNIP: i32 = 20;
 const HK_LOCK: i32 = 22;
 /// Win+Shift+R: start or stop recording the screen (SNIP.EXE /record).
 const HK_RECORD: i32 = 23;
+const HK_ZOOM_IN: i32 = 24;
+const HK_ZOOM_OUT: i32 = 25;
+const HK_ZOOM_OFF: i32 = 26;
+const HK_FILTER: i32 = 27;
+const VK_C: u16 = 0x43;
+const VK_OEM_PLUS: u16 = 0xBB;
+const VK_OEM_MINUS: u16 = 0xBD;
+/// The accessibility settings: magnifier, colour filters, keyboard and mouse.
+const EASE: &str = r"C:\SHZ\SYS64\EASE.EXE";
 
 /// The snipping tool: PrtSc captures the whole screen, Win+Shift+S a dragged rectangle.
 const SNIP: &str = "C:\\SHZ\\SYS64\\SNIP.EXE";
@@ -194,6 +203,8 @@ pub struct Shell {
     win_pending: bool,
     /// The idle time has passed and the lock was asked for.
     idle_locked: bool,
+    /// Newest event of the kernel's event log already seen (crash notifications).
+    events_seen: Option<u64>,
     corner_armed: bool,
     last_frame: Option<Instant>,
     settings_msg: u32,
@@ -243,13 +254,7 @@ impl Shell {
         };
         let ctx = Ctx::new(fonts::load(), Theme { dark: settings.dark }, &Strings::KO);
         let programs = catalog::installed();
-        let mut index = Index::default();
-        for p in &programs {
-            index.push(Entry::new(p.name, p.id, Kind::App));
-            for word in p.words.split_whitespace() {
-                index.push(Entry::new(word, p.id, Kind::Setting));
-            }
-        }
+        let index = search_index(&programs);
         let none = WINDOW_EX_STYLE(0);
         Self {
             desktop: Desktop::new(screen.0, screen.1),
@@ -304,6 +309,7 @@ impl Shell {
             hidden_all: Vec::new(),
             win_pending: false,
             idle_locked: false,
+            events_seen: None,
             corner_armed: true,
             last_frame: None,
             settings_msg: 0,
@@ -323,9 +329,7 @@ impl Shell {
         self.dock.set_screen(w, h, self.scale);
         self.spot.set_screen(w, h, self.scale);
         self.apps.set_screen(w, h, self.scale);
-        self.apps.set_catalogue(self.programs.iter().map(|p| AppItem { name: p.name.into(), target: p.id.into(), words: p.words.into() }), false);
-        // The launcher sorts, and speaks of apps by their sorted position.
-        self.apps_list = self.apps.items().iter().filter_map(|a| self.programs.iter().find(|p| p.id == a.target).copied()).collect();
+        self.fill_launcher();
         self.refresh(true);
         self.apply_work_area();
         self.render();
@@ -334,6 +338,16 @@ impl Shell {
             self.settings_msg = RegisterWindowMessageW(w!("macRust.SettingsChanged"));
             SetTimer(Some(self.bar_s.hwnd), TIMER_STATUS, 500, None);
             SetTimer(Some(self.bar_s.hwnd), TIMER_CORNER, 150, None);
+        }
+        // Keyboard, mouse and screen settings last until sign-out: apply this account's choices again.
+        if std::env::var_os("APPDATA").is_some_and(|a| std::path::PathBuf::from(a).join(r"ShizukuOS\ease.cfg").exists()) {
+            self.ease("/apply");
+        }
+        for item in catalog::startup_items() {
+            sys::log(format!("startup: {item}"));
+            if !sys::shell_open(&item) {
+                self.notify("시작 프로그램", "열 수 없습니다", &item);
+            }
         }
         // The boot tests read this line.
         sys::log(format!(
@@ -360,7 +374,7 @@ impl Shell {
 
     fn register_keys(&mut self) {
         let win = MOD_WIN | MOD_NOREPEAT;
-        let keys: [(i32, HOT_KEY_MODIFIERS, u16); 22] = [
+        let keys: [(i32, HOT_KEY_MODIFIERS, u16); 26] = [
             (HK_WIN, win, VK_LWIN.0),
             (HK_SEARCH, win, VK_SPACE.0),
             (HK_APPS, MOD_CONTROL | MOD_NOREPEAT, VK_ESCAPE.0),
@@ -383,6 +397,10 @@ impl Shell {
             (HK_RUN, win, VK_R.0),
             (HK_LOCK, win, VK_L.0),
             (HK_OVERVIEW2, MOD_CONTROL | MOD_NOREPEAT, VK_UP.0),
+            (HK_ZOOM_IN, win, VK_OEM_PLUS),
+            (HK_ZOOM_OUT, win, VK_OEM_MINUS),
+            (HK_ZOOM_OFF, win, VK_ESCAPE.0),
+            (HK_FILTER, win | MOD_CONTROL, VK_C),
         ];
         let mut on = 0;
         for (id, m, vk) in keys {
@@ -537,7 +555,29 @@ impl Shell {
         }
     }
 
+    fn fill_launcher(&mut self) {
+        self.apps.set_catalogue(self.programs.iter().map(|p| AppItem { name: p.name.into(), target: p.id.into(), words: p.words.into() }), false);
+        // The launcher sorts, and speaks of apps by their sorted position.
+        self.apps_list = self.apps.items().iter().filter_map(|a| self.programs.iter().find(|p| p.id == a.target).copied()).collect();
+    }
+
+    /// Picks up shortcuts added to the Start menu since the last look.
+    fn reload_programs(&mut self) {
+        let programs = catalog::installed();
+        if programs != self.programs {
+            self.programs = programs;
+            self.index = search_index(&self.programs);
+            self.fill_launcher();
+        }
+    }
+
     fn launch(&mut self, p: Program) {
+        if p.exe.to_ascii_lowercase().ends_with(".lnk") {
+            if !sys::shell_open(p.exe) {
+                self.notify(p.name, "바로 가기를 열 수 없습니다", p.exe);
+            }
+            return;
+        }
         if p.exe == catalog::SELF_EXE {
             // The file manager and Settings are their own processes; an open
             // one comes forward.
@@ -1020,6 +1060,7 @@ impl Shell {
             return;
         }
         self.spot_targets.clear();
+        self.reload_programs();
         self.show_shield();
         self.spot.show();
         self.spot.set_rows(Vec::new());
@@ -1035,6 +1076,7 @@ impl Shell {
         if open {
             return;
         }
+        self.reload_programs();
         self.show_shield();
         self.apps.show();
         self.apps_s.dirty = true;
@@ -1158,6 +1200,21 @@ impl Shell {
             sys::lock_screen();
         }
         self.idle_locked = idle;
+    }
+
+    /// A notification for each program that ended unexpectedly since the shell started.
+    fn report_crashes(&mut self) {
+        let Some((last, events)) = sys::events() else { return };
+        let Some(seen) = self.events_seen.replace(last) else { return };
+        for (_, _, name) in events.into_iter().filter(|(seq, kind, _)| *seq > seen && *kind == 1) {
+            self.notify("문제 보고", &format!("{name}이(가) 예기치 않게 종료되었습니다"), "이벤트 뷰어에서 자세히 볼 수 있습니다");
+        }
+    }
+
+    fn ease(&mut self, args: &str) {
+        if !sys::spawn(EASE, args) {
+            self.notify("손쉬운 사용", "설정을 적용할 수 없습니다", EASE);
+        }
     }
 
     fn snip(&mut self, args: &str) {
@@ -1305,6 +1362,10 @@ impl Shell {
             HK_RECORD => self.snip("/record"),
             HK_RUN => self.toggle_search(),
             HK_LOCK => self.lock(),
+            HK_ZOOM_IN => self.ease("/zoom-in"),
+            HK_ZOOM_OUT => self.ease("/zoom-out"),
+            HK_ZOOM_OFF => self.ease("/zoom-off"),
+            HK_FILTER => self.ease("/filter"),
             _ => {}
         }
     }
@@ -1318,13 +1379,14 @@ impl Shell {
                     self.apply_look();
                 }
                 self.lock_when_idle();
+                self.report_crashes();
                 self.refresh(false);
                 if self.center.is_some() {
                     self.center_s.dirty = true;
                 }
             }
             TIMER_WIN => {
-                let other = (0x30..=0x5Au16).chain([VK_LEFT.0, VK_RIGHT.0, VK_UP.0, VK_DOWN.0, VK_TAB.0, VK_SPACE.0]).any(key_down);
+                let other = (0x30..=0x5Au16).chain([VK_LEFT.0, VK_RIGHT.0, VK_UP.0, VK_DOWN.0, VK_TAB.0, VK_SPACE.0, VK_OEM_PLUS, VK_OEM_MINUS, VK_ESCAPE.0]).any(key_down);
                 if other {
                     self.win_pending = false;
                 }
@@ -1438,7 +1500,13 @@ impl Shell {
         match target {
             Target::Launch(p) => self.launch(p),
             Target::Run(exe, args) => {
-                if !sys::spawn(&exe, &args) {
+                // A folder or document typed here opens as a double click would.
+                let started = if exe.to_ascii_lowercase().ends_with(".exe") {
+                    sys::spawn(&exe, &args)
+                } else {
+                    sys::shell_open(&exe)
+                };
+                if !started {
                     self.notify("실행", "프로그램을 열 수 없습니다", &exe);
                 }
             }
@@ -1984,6 +2052,18 @@ impl Shell {
         // shell does not own.
         Some(LRESULT(0))
     }
+}
+
+/// What the search box finds programs by.
+fn search_index(programs: &[Program]) -> Index {
+    let mut index = Index::default();
+    for p in programs {
+        index.push(Entry::new(p.name, p.id, Kind::App));
+        for word in p.words.split_whitespace() {
+            index.push(Entry::new(word, p.id, Kind::Setting));
+        }
+    }
+    index
 }
 
 /// What a query typed like a Run command starts: a path to a program (quoted when it holds spaces) or a program's file

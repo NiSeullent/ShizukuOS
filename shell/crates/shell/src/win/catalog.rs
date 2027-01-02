@@ -1,6 +1,9 @@
 //! The programs the desktop can start. An entry appears only when its
 //! executable is in the image.
 
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
 use super::sys;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,6 +55,8 @@ pub const ALL: &[Program] = &[
     p("snip", "캡처 도구", "C:\\SHZ\\SYS64\\SNIP.EXE", "", "snip screenshot capture 스크린샷 화면 캡처", false),
     p("record", "화면 녹화", "C:\\SHZ\\SYS64\\SNIP.EXE", "/record", "record video gif 녹화 화면 동영상", false),
     p("sudoku", "스도쿠", "C:\\SHZ\\SYS64\\SUDOKU.EXE", "", "sudoku puzzle 퍼즐 게임", false),
+    p("ease", "손쉬운 사용", "C:\\SHZ\\SYS64\\EASE.EXE", "", "accessibility magnifier zoom invert night light sticky keys mouse keyboard 접근성 돋보기 확대 색 반전 회색조 야간 조명 고정 키 마우스 키보드 왼손", false),
+    p("events", "이벤트 뷰어", "C:\\SHZ\\SYS64\\EVENTS.EXE", "", "events eventvwr viewer log crash security 이벤트 로그 오류 충돌 문제 로그인 기록", false),
     p("terminal", "터미널", "C:\\SHZ\\SYS64\\CMD.EXE", "", "terminal cmd console 명령 콘솔", false),
     p("sandbox", "샌드박스", SANDBOX_EXE, "", "sandbox secure folder private 보안 폴더 비밀", false),
     p("settings", "설정", SELF_EXE, "--settings", "settings control 환경설정 테마", true),
@@ -64,7 +69,72 @@ fn sandbox_hidden() -> bool {
 
 pub fn installed() -> Vec<Program> {
     let hidden = sandbox_hidden();
-    ALL.iter().copied().filter(|p| sys::exists(p.exe) && !(hidden && p.exe == SANDBOX_EXE)).collect()
+    ALL.iter()
+        .copied()
+        .filter(|p| sys::exists(p.exe) && !(hidden && p.exe == SANDBOX_EXE))
+        .chain(shortcuts())
+        .collect()
+}
+
+/// The signed-in account's Start menu folder of shortcuts.
+pub fn start_menu() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(r"Microsoft\Windows\Start Menu\Programs"))
+}
+
+/// What "시작 프로그램" opens at sign-in.
+pub fn startup_items() -> Vec<String> {
+    let Some(folder) = start_menu().map(|p| p.join("Startup")) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
+    let mut out: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.path().to_string_lossy().into_owned())
+        .filter(|p| !p.to_ascii_lowercase().ends_with("desktop.ini"))
+        .collect();
+    out.sort();
+    out
+}
+
+fn collect(folder: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    for e in entries.flatten() {
+        let path = e.path();
+        match e.file_type() {
+            Ok(t) if t.is_dir() => {
+                if depth < 3 && !e.file_name().eq_ignore_ascii_case("Startup") {
+                    collect(&path, depth + 1, out);
+                }
+            }
+            Ok(_) if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) && out.len() < 200 => out.push(path),
+            _ => {}
+        }
+    }
+}
+
+/// Programs installers (or "시작 메뉴에 추가") put in the Start menu.
+fn shortcuts() -> Vec<Program> {
+    // Program carries static strings; each shortcut is leaked once and reused.
+    static SEEN: Mutex<Vec<Program>> = Mutex::new(Vec::new());
+    let mut paths = Vec::new();
+    if let Some(folder) = start_menu() {
+        collect(&folder, 0, &mut paths);
+    }
+    paths.sort();
+    let Ok(mut seen) = SEEN.lock() else { return Vec::new() };
+    paths
+        .iter()
+        .map(|path| {
+            let exe = path.to_string_lossy().into_owned();
+            if let Some(p) = seen.iter().find(|p| p.exe == exe) {
+                return *p;
+            }
+            let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+            let p = Program { id: leak(format!("lnk:{exe}")), name: leak(name), exe: leak(exe), args: "", words: "", pinned: false };
+            seen.push(p);
+            p
+        })
+        .collect()
 }
 
 /// The catalogue entry a window's program belongs to.
