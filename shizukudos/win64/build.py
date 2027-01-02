@@ -355,6 +355,21 @@ def service_files():
     return [(f"\\SHZ\\SERVICES\\{p.name}", p.read_bytes()) for p in sorted(root.glob("*.ini"))] if root.is_dir() else []
 
 
+def sound_files():
+    """The system sounds (original, CC0: integration/shizuku-sound) in %WINDIR%\\MEDIA, and the scheme that maps
+    Windows' sound event names to them. PlaySound(SND_ALIAS), MessageBeep and the themes use these."""
+    root = REPO / "integration" / "shizuku-sound"
+    listed = json.loads((root / "sound-runtime-assets.json").read_text())["files"]
+    listed += json.loads((root / "scheme-assets.json").read_text())["files"]
+    files = []
+    for item in listed:
+        data = (root / item["path"]).read_bytes()
+        if hashlib.sha256(data).hexdigest() != item["sha256"]:
+            raise SystemExit(f"system sound {item['path']} differs from its manifest")
+        files.append((item["media_target"], data))
+    return files
+
+
 def design_files():
     """Icons and wallpapers of the desktop (win64/design; the sources and generators live there)."""
     design = W64 / "design"
@@ -625,6 +640,7 @@ def runtime_source_paths():
     return sorted({p for directory in (W64, SHZ / "install", SHZ / "abi")
                    for p in directory.rglob("*") if p.is_file() and p.suffix.lower() in suffixes}
                   | {p for p in (REPO / "integration" / "shizuku-font").glob("*.[ch]")}
+                  | {p for p in (REPO / "integration" / "shizuku-sound").rglob("*") if p.suffix in {".wav", ".json", ".INI"}}
                   | {p for p in (W64 / "design").rglob("*") if p.suffix.lower() in {".png", ".jpg", ".svg", ".rs"}}
                   | {p for sub in ("crates", ".") for p in (REPO / "shell" / sub).glob("**/*" if sub == "crates" else "*")
                      if p.is_file() and p.suffix.lower() in {".rs", ".toml", ".lock", ".ttf", ".otf", ".png"}}
@@ -684,6 +700,7 @@ def main():
     files += [f for f in load_gfxlibs().font_files(gfx.tree) if f[0].upper() not in packed]
     files += design_files()
     files += service_files()
+    files += sound_files()
     files += trust_files
     files += catalog_files
     files += __import__("runpy").run_path(str(W64 / "trident" / "build.py"))["build"](OUT)  # W2 hook: ShizukuTrident (trident/)
