@@ -85,6 +85,9 @@ typedef struct {
     shzbt_device device[SHZBT_DEVICES];
 } shzbt_snapshot;
 
+/* Programs not written in C (the Settings app) read these at fixed offsets. */
+_Static_assert(sizeof(shzbt_device) == 84 && sizeof(shzbt_snapshot) == 2816, "shzbt layout changed");
+
 #if defined(_WIN32) && !defined(SHZBT_NO_API)
 #include <windows.h>
 /* Win32 error codes; ERROR_SUCCESS when the service answered. */
