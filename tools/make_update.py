@@ -28,7 +28,7 @@ HEADER = struct.Struct("<8sIIQQQQ32s32s32s32s80x")
 assert HEADER.size == 256
 PAYLOAD_OFFSET = 512
 MEMBERS = ("KERNEL64S.BIN", "WIN64.IMG", "SHZBOOT.MAN")
-CAPS = (3 << 20, 128 << 20, 4096)
+CAPS = (3 << 20, 256 << 20, 4096)
 
 
 def public_hex(key):

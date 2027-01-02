@@ -95,7 +95,7 @@ def main():
     host, sfsw = compile_tools()
 
     # 1. full install: ESP + ShizukuFS + Win98 FAT32, selected by serial among two disks
-    d1, d2 = blank(WORK / "disk-a.img", 512), blank(WORK / "disk-b.img", 600)
+    d1, d2 = blank(WORK / "disk-a.img", 2048), blank(WORK / "disk-b.img", 2200)
     before_b = digest(d2)
     rc, out = install(host, answer(WORK / "a1.ini", Target_Select="serial", Target_Serial="SERIAL-A", Layout_Win98MiB="64"),
                       [f"diskb={d2},SERIAL-B", f"diska={d1},SERIAL-A"])
@@ -141,7 +141,7 @@ def main():
         [(p["first"], p["last"]) for p in rep.parts])
 
     # 4. refusals that must not touch any disk
-    d3 = blank(WORK / "disk-c.img", 512)
+    d3 = blank(WORK / "disk-c.img", 2048)
     cases = [
         ("Confirm missing", answer(WORK / "n1.ini", Setup_Confirm=None), "Confirm=ERASE-TARGET is required"),
         ("unknown selector", answer(WORK / "n2.ini", Target_Select="fastest"), "not a known selector"),
@@ -160,7 +160,7 @@ def main():
     arc = bytearray((bad / "SYSTEM.ARC").read_bytes())
     arc[-100] ^= 0xFF                                      # inside the last file's data
     (bad / "SYSTEM.ARC").write_bytes(bytes(arc))
-    blank(d3, 512)
+    blank(d3, 2048)
     rc, out = install(host, answer(WORK / "n6.ini"), [f"diskc={d3},SERIAL-C"], payload=bad)
     with open(d3, "rb") as f:
         f.seek(512)

@@ -5,7 +5,7 @@ verify the installed disk ON THE HOST, then boot the installed disk a second tim
 
 1. Build (--build): kbuild.py, win64/build.py (SHZSETUP.EXE), install/mkpayload.py --answer install/tests/install-test.ini.
 2. Install boot, QEMU TCG (no Supervisor, no VMX): Multiboot stub -> KERNEL64S.BIN + INSTALL.IMG, kernel command line
-   `shz.setup=auto`. Target: a 512 MiB RAM block device (QEMU ivshmem-plain at PCI 00:05.0) whose memory is the host file
+   `shz.setup=auto`. Target: a 2 GiB RAM block device (QEMU ivshmem-plain at PCI 00:05.0) whose memory is the host file
    target.img (memory-backend-file, share=on); a 256 MiB decoy at 00:06.0 must stay zero. Kernel64 runs its self-tests,
    then SHZSETUP.EXE, which selects the target by serial, installs, verifies, and requests shutdown.
    The RAM block device is the interim target until the AHCI/NVMe drivers (storage track) are merged.
@@ -43,7 +43,7 @@ INSTALL = BUILD / "install"
 OUT = INSTALL / "vm-test"
 K64S = BUILD / "kernel64s"
 ANSWER = SHZ / "install" / "tests" / "install-test.ini"
-TARGET_MIB, DECOY_MIB = 512, 256
+TARGET_MIB, DECOY_MIB = 2048, 256   # the ESP alone is 1 GiB (two 256 MiB update slots)
 cells = []
 
 
@@ -134,7 +134,7 @@ def install_boot(args):
     check("install boot: SHZSETUP.EXE exit code 0, no fault", bool(m) and m.group(1) == "0" and m.group(2) == "0",
           m.group(0) if m else "no exit line")
     check("install boot: the target was chosen by the answer file's serial selector",
-          "target: [0] ram0" in text or re.search(r"target: \[\d+\] ram0, 512 MiB, serial 'IVSHMEM-00:05.0'", text) is not None,
+          "target: [0] ram0" in text or re.search(r"target: \[\d+\] ram0, 2048 MiB, serial 'IVSHMEM-00:05.0'", text) is not None,
           [l for l in text.splitlines() if "target:" in l])
     check("install boot: Kernel64 self-tests before setup: 0 failures", "done, 0 self-test failure(s)" in text,
           [l for l in text.splitlines() if "self-test failure" in l or "FAIL" in l][:8])

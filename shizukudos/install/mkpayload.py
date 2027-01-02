@@ -334,7 +334,7 @@ def update_slot_members():
     members = [("SHZDOS/UPDATE/SLOT.BIN", bytes(1024))]
     for slot in "AB":
         members += [(f"SHZDOS/UPDATE/{slot}/KERNEL64S.BIN", bytes(3 * MIB)),
-                    (f"SHZDOS/UPDATE/{slot}/WIN64.IMG", bytes(128 * MIB)),
+                    (f"SHZDOS/UPDATE/{slot}/WIN64.IMG", bytes(256 * MIB)),
                     (f"SHZDOS/UPDATE/{slot}/SHZBOOT.MAN", bytes(4096))]
     return members
 
@@ -547,7 +547,7 @@ def main():
     global OUT, PAYLOAD                 # --out rebinds the module-level output paths used by the helpers
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--build", action="store_true", help="run the input builds that have no output yet")
-    ap.add_argument("--esp-mib", type=int, default=512)
+    ap.add_argument("--esp-mib", type=int, default=1024)   # factory system + two 256 MiB update slots
     ap.add_argument("--answer", default=str(HERE / "shzsetup.ini"), help="answer file to pack (default: install/shzsetup.ini)")
     ap.add_argument("--no-bios-boot", action="store_true",
                     help="do not install syslinux into the ESP (the installed disk then boots on UEFI only)")
