@@ -83,24 +83,24 @@ CASES = [
      {"ok": 1, "ram": 256 * MIB, "holes": OVMF_S3_HOLES[:3]}),
     ("hole in the kernel window is refused", [(0, 0x9F000), (MIB, 2 * MIB), (0x280000, 512 * MIB)], CAP, 0,
      {"ok": 0, "why": "kernel window", "at": 2 * MIB}),
-    ("hole in [3 MiB, 4 MiB) is now inside the kernel window: refused", [(0, 0x9F000), (MIB, 3 * MIB),
-                                                                        (0x380000, 512 * MIB)], CAP, 0,
-     {"ok": 0, "why": "kernel window [1 MiB, 4 MiB)", "at": 3 * MIB}),
-    ("hole straddling the 4 MiB window end is refused", legacy(512 * MIB), CAP, 0,
-     {"ok": 0, "why": "kernel window"}, [(0x3FF000, 0x401000)]),
-    ("hole starting exactly at 4 MiB is a fenced heap hole", legacy(512 * MIB), CAP, 0,
-     {"ok": 1, "holes": [(0x400000, 0x1000)], "heap": 0x1000}, [(0x400000, 0x401000)]),
+    ("hole in [5 MiB, 6 MiB) is inside the kernel window: refused", [(0, 0x9F000), (MIB, 5 * MIB),
+                                                                 (0x580000, 512 * MIB)], CAP, 0,
+     {"ok": 0, "why": "kernel window [1 MiB, 6 MiB)", "at": 5 * MIB}),
+    ("hole straddling the 6 MiB window end is refused", legacy(512 * MIB), CAP, 0,
+     {"ok": 0, "why": "kernel window"}, [(0x5FF000, 0x601000)]),
+    ("hole starting exactly at 6 MiB is a fenced heap hole", legacy(512 * MIB), CAP, 0,
+     {"ok": 1, "holes": [(0x600000, 0x1000)], "heap": 0x1000}, [(0x600000, 0x601000)]),
     ("exactly 3 MiB of heap holes leaves the 8 MiB minimum: accepted", legacy(512 * MIB), CAP, 0,
-     {"ok": 1, "heap": 3 * MIB}, [(5 * MIB, 8 * MIB)]),
+     {"ok": 1, "heap": 3 * MIB}, [(9 * MIB, 12 * MIB)]),
     ("3 MiB + 4 KiB of heap holes is refused (8 MiB minimum kept)", legacy(512 * MIB), CAP, 0,
-     {"ok": 0, "why": "less than 8 MiB"}, [(5 * MIB, 8 * MIB + 0x1000)]),
-    ("hole bytes below 15 MiB only count against the heap", legacy(512 * MIB), CAP, 0,
-     {"ok": 1, "heap": 3 * MIB}, [(12 * MIB, 20 * MIB)]),
+     {"ok": 0, "why": "less than 8 MiB"}, [(9 * MIB, 12 * MIB + 0x1000)]),
+    ("hole bytes below 17 MiB only count against the heap", legacy(512 * MIB), CAP, 0,
+     {"ok": 1, "heap": 3 * MIB}, [(14 * MIB, 22 * MIB)]),
     ("boot pages not RAM are refused", [(0x8000, 0x9F000), (MIB, 512 * MIB)], CAP, 0,
      {"ok": 0, "why": "boot pages"}),
     ("hole over the initrd is refused", legacy(33 * MIB) + [(34 * MIB, 512 * MIB)], CAP, 4 * MIB,
      {"ok": 0, "why": "initial RAM image", "at": 33 * MIB}),
-    ("heap window mostly holes is refused", [(0, 0x9F000), (MIB, 4 * MIB), (14 * MIB, 512 * MIB)], CAP, 0,
+    ("heap window mostly holes is refused", [(0, 0x9F000), (MIB, 6 * MIB), (16 * MIB, 512 * MIB)], CAP, 0,
      {"ok": 0, "why": "heap"}),
     ("more than 16 holes: RAM ends below the 17th", [(0, 0x9F000), (MIB, 100 * MIB)] +
      [(100 * MIB + k * MIB + 0x10000, 101 * MIB + k * MIB) for k in range(24)], CAP, 0,
@@ -166,8 +166,8 @@ def layout_contract(exe: Path) -> list[str]:
     import re
     got = json.loads(subprocess.run([str(exe), "layout"], capture_output=True, text=True, check=True).stdout)
     bad = []
-    want = {"kernel_gpa": MIB, "kernel_end": 4 * MIB, "file_max": 3 * MIB, "heap_gpa": 4 * MIB,
-            "heap_bytes": 11 * MIB, "pmm_gpa": 15 * MIB, "keep": 8 * MIB}
+    want = {"kernel_gpa": MIB, "kernel_end": 6 * MIB, "file_max": 5 * MIB, "heap_gpa": 6 * MIB,
+            "heap_bytes": 11 * MIB, "pmm_gpa": 17 * MIB, "keep": 8 * MIB}
     bad += [f"{k} {got[k]:#x} != {v:#x}" for k, v in want.items() if got[k] != v]
     link = (HERE.parent / "link.ld").read_text()
     m = re.search(r"ASSERT\(__bss_end - 0xFFFFFFFF80000000 <= (0x[0-9a-fA-F]+)", link)
@@ -175,7 +175,7 @@ def layout_contract(exe: Path) -> list[str]:
         bad.append(f"link.ld bss ASSERT {m.group(1) if m else None} != SHZ_K64_KERNEL_END")
     stub = (HERE / "boot.ld").read_text()
     m = re.search(r"\. = (0x[0-9a-fA-F]+);", stub)
-    if not m or int(m.group(1), 16) < got["kernel_end"] or "ASSERT(ADDR(.text) >= 0x400000" not in stub:
+    if not m or int(m.group(1), 16) < got["kernel_end"] or "ASSERT(ADDR(.text) >= 0x600000" not in stub:
         bad.append("boot.ld stub origin below the Kernel64 window end")
     mem = (HERE.parent / "mem.c").read_text()
     if "#define HEAP_PA ((uint64_t)SHZ_K64_HEAP_GPA)" not in mem or "0x300000" in mem:

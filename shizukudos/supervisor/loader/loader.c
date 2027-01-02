@@ -548,7 +548,7 @@ static EFI_STATUS csm_boot(EFI_HANDLE image, EFI_BOOT_SERVICES *bs, const bootin
  * Physical layout (identical to kernel64/standalone/boot32.c and the Supervisor's kdom.c):
  *   0x1000 PML4, 0x2000 PDPT (low), 0x3000 PD (2 MiB pages), 0x4000 PDPT (high half)
  *   0x5000 trampoline, 0x5800 GDT, 0x5820 GDTR, 0x6000-0x6fff trampoline stack
- *   0x7000 shz_bootinfo_t, 1 MiB kernel image (+ bss up to 4 MiB, memholes.h SHZ_K64_KERNEL_END), 32 MiB initrd
+ *   0x7000 shz_bootinfo_t, 1 MiB kernel image (+ bss up to 6 MiB, memholes.h SHZ_K64_KERNEL_END), 32 MiB initrd
  * Every one of those ranges is taken with AllocatePages(AllocateAddress) before any byte
  * is written, so the firmware proves nothing live (this loader, its stack, the firmware's
  * page tables) is there. Kernel64 owns guest-physical [0, ram_size), so ram_size is the end
@@ -563,8 +563,8 @@ static const char g_private_native_profile[] __attribute__((used)) =
     SHZ_PROFILE_STRING(SHZ_PRIVATE_NATIVE_RAM_BYTES);
 #endif
 #define K64_KERNEL_PA ((uint64_t)SHZ_K64_KERNEL_GPA)
-#define K64_KERNEL_WINDOW ((uint64_t)SHZ_K64_KERNEL_WINDOW)  /* zeroed [1 MiB, 4 MiB): image + bss, as boot32.c */
-#define K64_KERNEL_MAX ((uint64_t)SHZ_K64_KERNEL_FILE_MAX)   /* image file limit (3 MiB), as boot32.c */
+#define K64_KERNEL_WINDOW ((uint64_t)SHZ_K64_KERNEL_WINDOW)  /* zeroed [1 MiB, 6 MiB): image + bss, as boot32.c */
+#define K64_KERNEL_MAX ((uint64_t)SHZ_K64_KERNEL_FILE_MAX)   /* image file limit (5 MiB), as boot32.c */
 _Static_assert(K64_KERNEL_PA + K64_KERNEL_WINDOW == SHZ_K64_HEAP_GPA && K64_KERNEL_MAX <= K64_KERNEL_WINDOW &&
                !(K64_KERNEL_WINDOW & 0xfffull), "Kernel64 direct boot uses the memholes.h kernel window");
 #define K64_INITRD_PA 0x2000000ull
@@ -862,7 +862,7 @@ static EFI_STATUS k64_prepare(EFI_HANDLE image, EFI_BOOT_SERVICES *bs, const k64
         root->close(root);
         say("REFUSED: \\SHZDOS\\KERNEL64S.BIN is ");
         say_dec(g_k64.ksize);
-        say(" bytes; the kernel image (file + bss) must fit [1 MiB, 4 MiB), at most 3 MiB of file.\n"
+        say(" bytes; the kernel image (file + bss) must fit [1 MiB, 6 MiB), at most 5 MiB of file.\n"
             "Nothing was started. Returning to firmware.\n");
         return EFI_LOAD_ERROR;
     }
@@ -976,9 +976,9 @@ static EFI_STATUS k64_prepare(EFI_HANDLE image, EFI_BOOT_SERVICES *bs, const k64
         say_hex(g_k64.plan.at);
         if (!g_k64.plan.at_is_size)
             say_owner(map, map_size, stride, g_k64.plan.at, g_k64.plan.at + 0x1000);
-        say(".\nKernel64 needs RAM usable after ExitBootServices at [0x1000, 0x8000) (boot structures), [1 MiB, 4 MiB) "
-            "(kernel image) and under its initial RAM image at 32 MiB, at least 8 MiB of its heap window [4 MiB, "
-            "15 MiB), and 64 MiB in all; other firmware holes are kept out of its allocators.\n"
+        say(".\nKernel64 needs RAM usable after ExitBootServices at [0x1000, 0x8000) (boot structures), [1 MiB, 6 MiB) "
+            "(kernel image) and under its initial RAM image at 32 MiB, at least 8 MiB of its heap window [6 MiB, "
+            "17 MiB), and 64 MiB in all; other firmware holes are kept out of its allocators.\n"
             "Nothing was started. Returning to firmware.\n");
         bs->free_pool(map);
         if (ifile)

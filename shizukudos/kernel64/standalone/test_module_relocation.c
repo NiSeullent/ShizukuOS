@@ -30,16 +30,16 @@ static int plan32(shz_memplan_t *map, unsigned ram, unsigned stub, unsigned ks, 
     return shz_stub_relocation_valid(map, ram, SHZ_STUB_K32_KERNEL_END, SHZ_STUB_K32_FILE_MAX, stub, ks, ke, 0, 0, 0);
 }
 
-/* Window/file-size contract: K64 [1 MiB, 4 MiB) with a 3 MiB file, K32 unchanged [1 MiB, 3 MiB) with a 1 MiB file,
+/* Window/file-size contract: K64 [1 MiB, 6 MiB) with a 5 MiB file, K32 unchanged [1 MiB, 3 MiB) with a 1 MiB file,
  * and no caller-supplied geometry that reaches into the stub image or lets the file outgrow its window. */
 static void kernel_windows(void)
 {
     shz_memplan_t map;
-    const unsigned ram = 128u << 20, stub = 0x4e0000u, ks = 0x500000u;
-    assert(SHZ_K64_KERNEL_END == 0x400000u && SHZ_K64_KERNEL_FILE_MAX == 0x300000u && SHZ_K64_HEAP_GPA == 0x400000u &&
-           SHZ_K64_HEAP_BYTES == 0xB00000u && SHZ_K64_PMM_GPA == 0xF00000u && SHZ_K64_HEAP_KEEP == 0x800000u);
+    const unsigned ram = 128u << 20, stub = 0x6e0000u, ks = 0x700000u;
+    assert(SHZ_K64_KERNEL_END == 0x600000u && SHZ_K64_KERNEL_FILE_MAX == 0x500000u && SHZ_K64_HEAP_GPA == 0x600000u &&
+           SHZ_K64_HEAP_BYTES == 0xB00000u && SHZ_K64_PMM_GPA == 0x1100000u && SHZ_K64_HEAP_KEEP == 0x800000u);
     shz_memplan_init(&map); shz_memplan_add(&map, 0x1000u, ram);
-    assert(plan(&map, ram, stub, ks, ks + SHZ_K64_KERNEL_FILE_MAX, 0, 0, 0));          /* 3 MiB file: accepted */
+    assert(plan(&map, ram, stub, ks, ks + SHZ_K64_KERNEL_FILE_MAX, 0, 0, 0));          /* 5 MiB file: accepted */
     assert(!plan(&map, ram, stub, ks, ks + SHZ_K64_KERNEL_FILE_MAX + 1u, 0, 0, 0));    /* one byte past the window */
     assert(plan32(&map, ram, stub, ks, ks + 0x100000u));                               /* K32 file limit unchanged */
     assert(!plan32(&map, ram, stub, ks, ks + 0x100001u));
@@ -53,14 +53,14 @@ static void kernel_windows(void)
     shz_memplan_remove(&map, 0x3ff000u, 0x400000u);
     assert(!plan(&map, ram, stub, ks, ks + 16, 0, 0, 0));
     assert(plan32(&map, ram, stub, ks, ks + 16));
-    puts("kernel windows (K64 [1,4) MiB 3 MiB file, K32 [1,3) MiB 1 MiB file), window/file negatives: PASS");
+    puts("kernel windows (K64 [1,6) MiB 5 MiB file, K32 [1,3) MiB 1 MiB file), window/file negatives: PASS");
 }
 
 /* The stub's order on a full-size K64 image: zero the window to its exclusive end, then copy the file. Neither may
- * write the stub image at 4 MiB nor the heap/page allocator above it. */
+ * write the stub image at 6 MiB nor the heap/page allocator above it. */
 static void zero_and_copy_bounds(void)
 {
-    const unsigned src = 0x500000u, file = SHZ_K64_KERNEL_FILE_MAX - 0x1000u;
+    const unsigned src = 0x700000u, file = SHZ_K64_KERNEL_FILE_MAX - 0x1000u;
     unsigned char *memory = malloc(16u << 20);
     unsigned i;
     assert(memory);
@@ -73,14 +73,14 @@ static void zero_and_copy_bounds(void)
     for (i = 0; i < file; ++i) assert(memory[SHZ_STUB_KERNEL_GPA + i] == (unsigned char)(i * 13u + 1u));
     for (i = SHZ_STUB_KERNEL_GPA + file; i < SHZ_K64_KERNEL_END; ++i) assert(memory[i] == 0);  /* bss reads zero */
     free(memory);
-    puts("K64 zero [1 MiB, 4 MiB) + 3 MiB copy stays below the stub and heap: PASS");
+    puts("K64 zero [1 MiB, 6 MiB) + 5 MiB copy stays below the stub and heap: PASS");
 }
 
 static void bounds_and_holes(void)
 {
     shz_memplan_t map;
-    unsigned ram = 128u << 20, stub = 0x4e0000u;
-    unsigned ks = 0x4e0000u, ke = 0x4f0000u, is = 0x4f4000u, ie = is + (50u << 20);
+    unsigned ram = 128u << 20, stub = 0x6e0000u;
+    unsigned ks = 0x6e0000u, ke = 0x6f0000u, is = 0x6f4000u, ie = is + (50u << 20);
     shz_memplan_init(&map); shz_memplan_add(&map, 0x1000u, ram);
     assert(plan(&map, ram, stub, ks, ke, is, ie, 1));
     assert(plan(&map, ram, stub, ks, ke, 0, 0, 0));
@@ -114,7 +114,7 @@ static void bounds_and_holes(void)
 
 static void actual_installer_overlap(void)
 {
-    const unsigned bytes = 50u << 20, source = 0x4f4000u, destination = SHZ_STUB_INITRD_GPA;
+    const unsigned bytes = 50u << 20, source = 0x6f4000u, destination = SHZ_STUB_INITRD_GPA;
     unsigned char *memory = calloc(1, 96u << 20);
     unsigned i;
     assert(memory);

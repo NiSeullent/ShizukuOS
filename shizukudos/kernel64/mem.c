@@ -2,11 +2,11 @@
  * Kernel64 memory management.
  *
  * Address space (kernel half is shared by every process):
- *   k64_image_base      kernel image alias (physical 0 .. 4 MiB, 4 KiB pages, W^X), random in the top 1 GiB (kaslr.c)
+ *   k64_image_base      kernel image alias (physical 0 .. 6 MiB, 4 KiB pages, W^X), random in the top 1 GiB (kaslr.c)
  *   DIRECT_MAP          direct map, a random PML4 slot from 0xFFFF800000000000 up, of of all guest-physical memory this kernel owns or may touch
  *   0x0000000000010000..0x00007FFFFFFEEFFF  user space (per process)
  * Guest-physical layout (standalone/memholes.h SHZ_K64_*, the one contract every loader checks): 0..1 MiB boot
- * structures, 1..4 MiB kernel image + bss (every loader zeroes exactly this window; link.ld refuses an image that
+ * structures, 1..6 MiB kernel image + bss (every loader zeroes exactly this window; link.ld refuses an image that
  * outgrows it), 4..15 MiB heap, 15 MiB.. page allocator (initrd range excluded). RAM up to MAX_PAGES (4 GiB of guest-physical) is managed;
  * the standalone stub caps what it reports below 4 GiB (boot32.c MAX_RAM), 256 MiB configurations still work.
  * The direct map is built for all of RAM with 2 MiB pages (a 3.5 GiB guest costs 4 page directories).
@@ -19,8 +19,8 @@
 #include "mem_lock.h"
 #include "standalone/memholes.h"              /* layout constants in every build; holes only when SHZ_STANDALONE */
 
-#define HEAP_PA ((uint64_t)SHZ_K64_HEAP_GPA)    /* = end of the kernel window [1 MiB, 4 MiB) */
-#define HEAP_BYTES ((uint64_t)SHZ_K64_HEAP_BYTES)   /* 11 MiB, [4 MiB, 15 MiB) */
+#define HEAP_PA ((uint64_t)SHZ_K64_HEAP_GPA)    /* = end of the kernel window [1 MiB, 6 MiB) */
+#define HEAP_BYTES ((uint64_t)SHZ_K64_HEAP_BYTES)   /* 11 MiB, [6 MiB, 17 MiB) */
 #define PMM_BASE ((uint64_t)SHZ_K64_PMM_GPA)
 #define MAX_PAGES (4096ull * 1024 * 1024 / PAGE_SIZE)
 _Static_assert(HEAP_PA == SHZ_K64_KERNEL_END && HEAP_PA + HEAP_BYTES == PMM_BASE && HEAP_BYTES >= SHZ_K64_HEAP_KEEP,
@@ -32,7 +32,7 @@ static unsigned hole_count;
 #endif
 
 /* One bit per allocatable frame. The two maps live in reserved frames of the page allocator's own range, sized for the RAM
- * that is there: as static arrays for 4 GiB they took 256 KiB of the 4 MiB the image and its bss must fit in (link.ld).
+ * that is there: as static arrays for 4 GiB they took 256 KiB of the window the image and its bss must fit in (link.ld).
  * page_map: unavailable, which includes firmware/initrd reservations and the maps themselves. page_allocated: set only by
  * the allocation APIs, so a reserved frame can never be freed. */
 static uint8_t *page_map, *page_allocated;
@@ -573,7 +573,7 @@ static void map_2m(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
     t[(va >> 21) & 511] = pa | flags | PT_P | (1ull << 7);
 }
 
-/* W^X for the low 4 MiB (boot pages, kernel image, bss): text is read-only and executable through the image alias,
+/* W^X for the low 6 MiB (boot pages, kernel image, bss): text is read-only and executable through the image alias,
  * rodata read-only, everything else writable and never executable. The direct map is a second view of the same
  * pages, so text and rodata are read-only there too. CR0.WP makes ring 0 honour it. */
 static void map_kernel_image(uint64_t pml4)
@@ -615,7 +615,7 @@ void mem_init(const shz_bootinfo_t *bi)
     unsigned c;
 
     ram_top = bi->ram_size;
-    KASSERT(ram_top > (16ull << 20) && ram_top <= MAX_PAGES * PAGE_SIZE && !(ram_top & 0x1fffff));
+    KASSERT(ram_top > PMM_BASE && ram_top <= MAX_PAGES * PAGE_SIZE && !(ram_top & 0x1fffff));
     pmm_pages = (ram_top - PMM_BASE) / PAGE_SIZE;
     pmm_free_pages = pmm_pages;
 #ifdef SHZ_STANDALONE
@@ -671,7 +671,7 @@ void mem_init(const shz_bootinfo_t *bi)
      * which physical memory below 1 GiB is reachable at K64_VIRT_BASE (phys_base_va). */
     kpml4 = pmm_alloc();
     KASSERT(kpml4);
-    map_kernel_image(kpml4);                                        /* [0, 4 MiB), 4 KiB pages */
+    map_kernel_image(kpml4);                                        /* [0, 6 MiB), 4 KiB pages */
     for (off = HEAP_PA; off < ram_top; off += 0x200000)
         map_2m(kpml4, DIRECT_MAP + off, off, PT_W | PT_NX);         /* direct map of RAM */
     for (c = 0; c < bi->channel_count; ++c)                          /* IPC windows above RAM */
