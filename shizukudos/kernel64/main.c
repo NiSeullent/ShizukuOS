@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * Kernel64 entry (C): CPU tables, memory, scheduler, timer and the selected boot profile.
  */
+#include "update_slots.h"
 #include "proc_internal.h"
 #include "../dead_screen/native.h"
 #include "fs.h"
@@ -352,6 +353,7 @@ __attribute__((no_stack_protector)) void kmain(uint64_t bootinfo_pa)
     if(initrd_files>=0) gfx_caption_cache_init();     /* zero-copy immutable font cache, before any process or scheduler */
     else kprintf("K64 caption: renderer=legacy-8x16-ASCII fallback archive=absent-or-rejected\n");
     { extern void disk_init(void); disk_init(); }   /* standalone profile: AHCI disk -> FAT32 volume as D:\ (disk.c) */
+    k64_update_init();                             /* which A/B slot this start runs (update_slots.c) */
     if(k64_boot_storage_bind(&bootinfo,initrd_files>=0)) {
         /* BIOS, USB and IDE boots cannot name the boot medium. The installer and the first-boot account helper then
          * trust the loaded archive itself. Unattended setup keeps its own RAM-disk-only rule. */

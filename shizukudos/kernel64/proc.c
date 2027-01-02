@@ -513,6 +513,7 @@ int user_fault(struct regs *r)
         return 1;
     kprintf("K64: process %s (pid %d) killed: vector %d error %llx rip %llx cr2 %llx status %x\n", p->name, p->pid,
             (int)r->vector, r->error, r->rip, r->vector == 14 ? read_cr2() : 0, code);
+    if (shz_auth_note_crash) shz_auth_note_crash(p, code, r->rip);
     process_terminate(p, (int64_t)(int32_t)code, 1);
     process_thread_gone(p);
     thread_exit((int32_t)code);

@@ -60,6 +60,7 @@ static void streaming(struct bt_stack *s)
     a->packet_length = 0;
     memset(&a->sbc, 0, sizeof a->sbc);
     if (a->link->dev) a->link->dev->profiles |= 2;
+    bt_avrcp_expect(s, a->link);
     if (s->port.audio_start) s->port.audio_start(s->port.context, a->link->id, a->link->dev ? a->link->dev->name : "");
     bt_changed(s);
 }

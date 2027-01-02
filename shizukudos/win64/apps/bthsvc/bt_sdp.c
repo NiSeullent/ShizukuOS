@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * SDP: the client reads the HID and PnP records of a device; the server answers that this host publishes no records.
+ * SDP: the client reads the HID and PnP records of a device; the server publishes what this host offers.
  * Everything here is radio input, so every data element is length-checked before use. */
 #include "bt_int.h"
 
@@ -174,18 +174,135 @@ void bt_sdp_closed(struct bt_stack *s, struct bt_chan *c)
     if (l && l->used) bt_classic_sdp_done(s, l, 0);
 }
 
-/* We publish nothing yet: answer searches with empty results so peers do not stall on us. */
+/* ---------------------------------------------------------------- the server
+ * Two records: the audio source (headphones look for it) and the AVRCP target (where their buttons go). Only
+ * ServiceSearchAttribute, which is what such devices ask with, returns them; the other requests find nothing. */
+#define U16(v) 0x09, (uint8_t)((v) >> 8), (uint8_t)(v)
+#define UUID16(v) 0x19, (uint8_t)((v) >> 8), (uint8_t)(v)
+#define RECORD(handle, class_id, psm, protocol, version, profile, profile_version) {                             \
+    0x35, 0x40,                                                                                                  \
+    U16(0x0000), 0x0A, 0x00, 0x01, 0x00, (handle),                                                               \
+    U16(0x0001), 0x35, 0x03, UUID16(class_id),                                                                   \
+    U16(0x0004), 0x35, 0x10, 0x35, 0x06, UUID16(0x0100), U16(psm), 0x35, 0x06, UUID16(protocol), U16(version),  \
+    U16(0x0005), 0x35, 0x03, UUID16(0x1002),                                                                     \
+    U16(0x0009), 0x35, 0x08, 0x35, 0x06, UUID16(profile), U16(profile_version),                                  \
+    U16(0x0311), U16(0x0001) }
+#define RECORD_BYTES 66u
+
+static const struct {
+    uint16_t uuid[5];                          /* what a search pattern may name */
+    uint8_t record[RECORD_BYTES];
+} records[] = {
+    { { 0x110A, 0x110D, 0x0019, 0x0100, 0x1002 }, RECORD(0x01, 0x110A, 0x0019, 0x0019, 0x0103, 0x110D, 0x0103) },
+    /* Version 1.0: pass-through only, none of the later metadata commands. */
+    { { 0x110C, 0x110E, 0x0017, 0x0100, 0x1002 }, RECORD(0x02, 0x110C, PSM_AVCTP, 0x0017, 0x0100, 0x110E, 0x0100) },
+};
+#define RECORDS (sizeof records / sizeof records[0])
+
+/* The 16-bit value of a UUID data element, or 0 for one outside the Bluetooth base UUID. */
+static uint16_t short_uuid(const uint8_t *d, uint32_t len)
+{
+    static const uint8_t base[12] = { 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB };
+    if (len == 2) return rd16be(d);
+    if ((len != 4 && len != 16) || rd16be(d) || (len == 16 && memcmp(d + 4, base, sizeof base))) return 0;
+    return rd16be(d + 2);
+}
+
+/* Which records name every UUID of the pattern; a bit per record. */
+static uint32_t matching(const uint8_t *p, uint32_t n)
+{
+    uint32_t found = (1u << RECORDS) - 1u, len, total;
+    const uint8_t *d;
+    uint8_t type;
+    unsigned r, k;
+    if (!n) return 0;
+    while (n) {
+        uint16_t uuid;
+        uint32_t with = 0;
+        if (!element(p, n, &type, &d, &len, &total) || type != DE_UUID) return 0;
+        uuid = short_uuid(d, len);
+        for (r = 0; r < RECORDS; ++r)
+            for (k = 0; uuid && k < 5; ++k)
+                if (records[r].uuid[k] == uuid) with |= 1u << r;
+        found &= with;
+        p += total;
+        n -= total;
+    }
+    return found;
+}
+
+static void sdp_reply(struct bt_stack *s, struct bt_chan *c, uint8_t *r, uint8_t pdu, const uint8_t *request,
+                      uint16_t length)
+{
+    r[0] = pdu;
+    r[1] = request[1];
+    r[2] = request[2];
+    wr16be(r + 3, length);
+    (void)bt_l2cap_send(s, c, r, (uint16_t)(5 + length));
+}
+
+static void sdp_error(struct bt_stack *s, struct bt_chan *c, const uint8_t *request, uint16_t code)
+{
+    uint8_t r[7];
+    wr16be(r + 5, code);
+    sdp_reply(s, c, r, 0x01, request, 2);
+}
+
+static void search_attribute(struct bt_stack *s, struct bt_chan *c, const uint8_t *p, uint16_t n)
+{
+    uint8_t lists[2 + RECORDS * RECORD_BYTES], r[5 + 2 + sizeof lists + 3], type;
+    const uint8_t *q = p + 5, *d;
+    uint32_t left = (uint32_t)n - 5u, len, total, found, size = 2, most, offset = 0, chunk;
+    unsigned i;
+    /* pattern, byte limit, attribute list, continuation state */
+    if (!element(q, left, &type, &d, &len, &total) || type != DE_SEQ) { sdp_error(s, c, p, 0x0003); return; }
+    found = matching(d, len);
+    q += total;
+    left -= total;
+    if (left < 2) { sdp_error(s, c, p, 0x0003); return; }
+    most = rd16be(q);
+    q += 2;
+    left -= 2;
+    if (most < 7 || !element(q, left, &type, &d, &len, &total) || type != DE_SEQ) { sdp_error(s, c, p, 0x0003); return; }
+    q += total;
+    left -= total;
+    if (!left || left != 1u + q[0] || (q[0] && q[0] != 2)) { sdp_error(s, c, p, 0x0005); return; }
+    if (q[0]) offset = rd16be(q + 1);
+
+    for (i = 0; i < RECORDS; ++i)
+        if (found & (1u << i)) {
+            memcpy(lists + size, records[i].record, RECORD_BYTES);
+            size += RECORD_BYTES;
+        }
+    lists[0] = 0x35;
+    lists[1] = (uint8_t)(size - 2);
+    if (offset >= size) { sdp_error(s, c, p, 0x0005); return; }
+    chunk = size - offset;
+    if (chunk > most) chunk = most;
+    if (c->remote_mtu < 48) { sdp_error(s, c, p, 0x0004); return; }
+    if (chunk > c->remote_mtu - 10u) chunk = c->remote_mtu - 10u;
+    wr16be(r + 5, (uint16_t)chunk);
+    memcpy(r + 7, lists + offset, chunk);
+    len = 2 + chunk;
+    offset += chunk;
+    if (offset < size) {
+        r[5 + len] = 2;
+        wr16be(r + 6 + len, (uint16_t)offset);
+        len += 3;
+    } else {
+        r[5 + len] = 0;
+        len += 1;
+    }
+    sdp_reply(s, c, r, 0x07, p, (uint16_t)len);
+}
+
 void bt_sdp_server_data(struct bt_stack *s, struct bt_chan *c, const uint8_t *p, uint16_t n)
 {
     uint8_t r[16];
-    uint16_t len = 0;
-    if (n < 5) return;
-    r[1] = p[1]; r[2] = p[2];
+    if (n < 5 || rd16be(p + 3) != n - 5) return;
     switch (p[0]) {
-    case 0x02: r[0] = 0x03; memset(r + 5, 0, 5); len = 5; break;          /* no record handles */
-    case 0x06: r[0] = 0x07; wr16be(r + 5, 2); r[7] = 0x35; r[8] = 0; r[9] = 0; len = 5; break;
-    default: r[0] = 0x01; wr16be(r + 5, 0x0002); len = 2; break;           /* invalid record handle */
+    case 0x02: memset(r + 5, 0, 5); sdp_reply(s, c, r, 0x03, p, 5); break;     /* no record handles */
+    case 0x06: search_attribute(s, c, p, n); break;
+    default: sdp_error(s, c, p, 0x0002); break;                                 /* invalid record handle */
     }
-    wr16be(r + 3, len);
-    (void)bt_l2cap_send(s, c, r, (uint16_t)(5 + len));
 }

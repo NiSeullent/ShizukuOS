@@ -34,6 +34,7 @@
 #include "bootini.h"
 #include "../../uefi/boot.h"
 #include "../../abi/shz_abi.h"
+#include "../../abi/shz_slot.h"
 #include "../../kernel64/standalone/memholes.h"
 #define SHZ_INSTID_WANT_VERIFIER
 #include "../../kernel64/install_identity.h"
@@ -69,6 +70,7 @@ static uint64_t g_k32_ram, g_k64_ram, g_ipc;
 static EFI_HANDLE g_storage_volume;
 static shz_efi_storage_observation_t g_storage_observation;
 static int g_storage_known;
+static int g_recovery;                      /* boot menu R: factory system, shz.recovery */
 
 static void say(const char *text)
 {
@@ -566,9 +568,11 @@ static const char g_private_native_profile[] __attribute__((used)) =
 _Static_assert(K64_KERNEL_PA + K64_KERNEL_WINDOW == SHZ_K64_HEAP_GPA && K64_KERNEL_MAX <= K64_KERNEL_WINDOW &&
                !(K64_KERNEL_WINDOW & 0xfffull), "Kernel64 direct boot uses the memholes.h kernel window");
 #define K64_INITRD_PA 0x2000000ull
-/* The installed system's WIN64.IMG. The software OpenGL, Vulkan and Direct3D libraries (LLVM inside) bring it to
- * about 170 MiB, so leave room to grow; it is loaded as one run of pages from K64_INITRD_PA. */
+/* The installed system's WIN64.IMG; the compressed browser and the
+ * software OpenGL, Vulkan and Direct3D libraries bring it to about 205 MiB, so leave room to grow. */
 #define K64_INITRD_MAX (256ull << 20)
+_Static_assert(SHZ_SLOT_KERNEL_CAP == K64_KERNEL_MAX && SHZ_SLOT_INITRD_CAP == K64_INITRD_MAX,
+               "update slots hold what the direct boot can load (abi/shz_slot.h)");
 #define K64_LOW_PA 0x1000ull
 #define K64_LOW_PAGES 7                         /* [0x1000, 0x8000) */
 #define K64_TRAMP_PA 0x5000ull
@@ -783,15 +787,28 @@ static int bytes_contain(const uint8_t *p, uint64_t n, const char *needle)
     return 0;
 }
 
-static EFI_STATUS k64_prepare(EFI_HANDLE image, EFI_BOOT_SERVICES *bs)
+/* The system a direct boot loads: the factory files in \SHZDOS, or update slot A or B (abi/shz_slot.h), whose file
+ * lengths come from the slot record because the slot files are preallocated at full capacity. `args` is appended to
+ * the command line. */
+typedef struct {
+    int slot;                           /* SHZ_SLOT_* */
+    shz_slot_info_t info;
+    const char *args;
+} k64_system_t;
+
+static EFI_STATUS k64_prepare(EFI_HANDLE image, EFI_BOOT_SERVICES *bs, const k64_system_t *sys)
 {
-    static const CHAR16 kpath[] = {'\\','S','H','Z','D','O','S','\\','K','E','R','N','E','L','6','4','S','.','B','I','N',0};
-    static const CHAR16 ipath[] = {'\\','S','H','Z','D','O','S','\\','W','I','N','6','4','.','I','M','G',0};
+    static const CHAR16 kpaths[3][40] = {u"\\SHZDOS\\KERNEL64S.BIN", u"\\SHZDOS\\UPDATE\\A\\KERNEL64S.BIN",
+                                         u"\\SHZDOS\\UPDATE\\B\\KERNEL64S.BIN"};
+    static const CHAR16 ipaths[3][40] = {u"\\SHZDOS\\WIN64.IMG", u"\\SHZDOS\\UPDATE\\A\\WIN64.IMG",
+                                         u"\\SHZDOS\\UPDATE\\B\\WIN64.IMG"};
+    static const CHAR16 mpaths[3][40] = {u"\\SHZDOS\\SHZBOOT.MAN", u"\\SHZDOS\\UPDATE\\A\\SHZBOOT.MAN",
+                                         u"\\SHZDOS\\UPDATE\\B\\SHZBOOT.MAN"};
     static const CHAR16 setup_path[] = {'\\','S','H','Z','\\','S','E','T','U','P','\\','I','N','S','T','A','L','L','.','I','M','G',0};
     static const CHAR16 cpath[] = {'\\','S','H','Z','D','O','S','\\','K','E','R','N','E','L','6','4','.','I','N','I',0};
-    static const CHAR16 mpath[] = {'\\','S','H','Z','D','O','S','\\','S','H','Z','B','O','O','T','.','M','A','N',0};
     static const char setup_cmdline[] = "shz.setup=interactive shz.noapps";
     const int installer = g_policy.mode == BOOT_MODE_INSTALL;
+    const CHAR16 *kpath = kpaths[sys->slot], *ipath = ipaths[sys->slot], *mpath = mpaths[sys->slot];
     static char ini[BOOTINI_MAX_BYTES];
     EFI_ALLOCATE_PAGES_FN allocate_pages = (EFI_ALLOCATE_PAGES_FN)bs->allocate_pages;
     EFI_STALL_FN stall = (EFI_STALL_FN)bs->stall;
@@ -833,6 +850,14 @@ static EFI_STATUS k64_prepare(EFI_HANDLE image, EFI_BOOT_SERVICES *bs)
                                                     "with shizukudos/kbuild.py; it is the -DSHZ_STANDALONE Kernel64)"
                                                   : "cannot open \\SHZDOS\\KERNEL64S.BIN", status);
     }
+    if (sys->slot) {
+        if (g_k64.ksize < sys->info.kernel_bytes) {
+            kfile->close(kfile);
+            root->close(root);
+            return k64_refuse("the update slot's KERNEL64S.BIN is shorter than the slot record says", EFI_SUCCESS);
+        }
+        g_k64.ksize = sys->info.kernel_bytes;
+    }
     if (g_k64.ksize < 64 || g_k64.ksize > K64_KERNEL_MAX) {
         kfile->close(kfile);
         root->close(root);
@@ -856,6 +881,16 @@ static EFI_STATUS k64_prepare(EFI_HANDLE image, EFI_BOOT_SERVICES *bs)
                                    : (EFI_ERROR(status) ? "cannot open \\SHZDOS\\WIN64.IMG"
                                                        : "\\SHZDOS\\WIN64.IMG is empty or larger than 256 MiB"),
                           EFI_ERROR(status) ? status : EFI_SUCCESS);
+    }
+    if (sys->slot) {
+        if (!ifile || g_k64.isize < sys->info.initrd_bytes) {
+            if (ifile)
+                ifile->close(ifile);
+            kfile->close(kfile);
+            root->close(root);
+            return k64_refuse("the update slot's WIN64.IMG is missing or shorter than the slot record says", EFI_SUCCESS);
+        }
+        g_k64.isize = sys->info.initrd_bytes;
     }
     /* The installer has a fixed interactive command line. A broken installed
      * desktop configuration must not turn a repair boot into unattended setup. */
@@ -897,6 +932,18 @@ static EFI_STATUS k64_prepare(EFI_HANDLE image, EFI_BOOT_SERVICES *bs)
      * target, so it never reads a manifest. Absent = historical unattested route; present but unreadable or out of
      * bounds refuses. The snapshot is verified against the loaded bytes after they are read below. */
     status = installer ? EFI_NOT_FOUND : open_regular_file(root, mpath, &mfile, &g_k64.msize);
+    if (sys->slot && !EFI_ERROR(status) && g_k64.msize >= sys->info.manifest_bytes)
+        g_k64.msize = sys->info.manifest_bytes;
+    else if (sys->slot) {               /* a slot is only ever started with its manifest */
+        if (mfile)
+            mfile->close(mfile);
+        if (ifile)
+            ifile->close(ifile);
+        kfile->close(kfile);
+        root->close(root);
+        return k64_refuse("the update slot's SHZBOOT.MAN is missing or shorter than the slot record says",
+                          EFI_ERROR(status) ? status : EFI_SUCCESS);
+    }
     if (status == EFI_NOT_FOUND) {
         g_k64.msize = 0;
     } else if (EFI_ERROR(status) || g_k64.msize < sizeof(shz_bman_header_t) || g_k64.msize > SHZ_BMAN_MAX_BYTES ||
@@ -1084,6 +1131,16 @@ static EFI_STATUS k64_prepare(EFI_HANDLE image, EFI_BOOT_SERVICES *bs)
     }
     for (i = 0; g_k64.cmdline[i] && i < SHZ_CMDLINE_MAX - 1; ++i)
         bi->cmdline[i] = g_k64.cmdline[i];
+    if (sys->args && sys->args[0]) {
+        size_t n = 0, k;
+        while (sys->args[n])
+            ++n;
+        if (i + 1 + n >= SHZ_CMDLINE_MAX)
+            return k64_refuse("the Kernel64 command line has no room for the boot manager's arguments", EFI_SUCCESS);
+        bi->cmdline[i++] = ' ';
+        for (k = 0; k < n; ++k)
+            bi->cmdline[i++] = sys->args[k];
+    }
     bi->cmdline[i] = 0;
     bi->cmdline_size = (uint32_t)i;
     for (i = 0; i < sizeof bi->install; ++i)   /* all zero unless verified above; bi->size covers it */
@@ -1211,6 +1268,67 @@ static EFI_STATUS k64_launch(EFI_HANDLE image, EFI_BOOT_SERVICES *bs)
     k64_halt("Kernel64 returned");
 }
 
+/* \SHZDOS\UPDATE\SLOT.BIN of an installed disk picks the system. A pending update is started only after one of its
+ * tries has been recorded on the disk, so an update that never confirms itself is dropped after SHZ_SLOT_TRIES
+ * starts. Without a usable record the factory system starts. */
+static void slot_select(EFI_HANDLE image, EFI_BOOT_SERVICES *bs, k64_system_t *first, k64_system_t *second)
+{
+    static const CHAR16 spath[] = u"\\SHZDOS\\UPDATE\\SLOT.BIN";
+    typedef EFI_STATUS (EFIAPI *set_position_fn)(EFI_FILE_PROTOCOL *, uint64_t);
+    typedef EFI_STATUS (EFIAPI *write_fn)(EFI_FILE_PROTOCOL *, size_t *, void *);
+    typedef EFI_STATUS (EFIAPI *flush_fn)(EFI_FILE_PROTOCOL *);
+    static shz_slot_record_t copy[2], next;
+    EFI_FILE_PROTOCOL *root = 0, *file = 0;
+    const shz_slot_record_t *r;
+    int cur, writable = 1;
+
+    zero(first, sizeof *first);
+    zero(second, sizeof *second);
+    if (EFI_ERROR(open_boot_root(image, bs, 0, &root)))
+        return;
+    if (EFI_ERROR(root->open(root, &file, spath, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0))) {
+        writable = 0;
+        if (EFI_ERROR(root->open(root, &file, spath, EFI_FILE_MODE_READ, 0))) {
+            root->close(root);
+            return;                                 /* no update slots on this medium */
+        }
+    }
+    if (EFI_ERROR(read_all(file, (uint64_t)(uintptr_t)copy, sizeof copy)) || (cur = shz_slot_current(copy)) < 0) {
+        file->close(file);
+        root->close(root);
+        return;
+    }
+    r = &copy[cur];
+    if (r->active) {
+        first->slot = r->active;
+        first->info = r->slot[r->active - 1];
+    }
+    if (r->pending && r->tries && writable) {
+        size_t n = sizeof next;
+        int at;
+        next = *r;
+        --next.tries;
+        at = shz_slot_seal(&next, copy, cur);
+        if (!EFI_ERROR(((set_position_fn)file->set_position)(file, (uint64_t)at * SHZ_SLOT_RECORD_BYTES)) &&
+            !EFI_ERROR(((write_fn)file->write)(file, &n, &next)) && n == sizeof next &&
+            !EFI_ERROR(((flush_fn)file->flush)(file))) {
+            *second = *first;                       /* the confirmed system is the fallback */
+            first->slot = r->pending;
+            first->info = r->slot[r->pending - 1];
+            first->args = "shz.slot.trial";
+            say("Kernel64 direct boot: trying the update in slot ");
+            say(r->pending == SHZ_SLOT_A ? "A" : "B");
+            say(", ");
+            say_dec(next.tries);
+            say(" further attempt(s) after this one.\n");
+        } else {
+            say("Kernel64 direct boot: the update's attempt cannot be recorded; starting the confirmed system.\n");
+        }
+    }
+    file->close(file);
+    root->close(root);
+}
+
 /* Kernel64 direct boot: returns only when nothing was started (every path says why). */
 static EFI_STATUS k64_boot(EFI_HANDLE image, EFI_BOOT_SERVICES *bs, const char *why)
 {
@@ -1218,10 +1336,39 @@ static EFI_STATUS k64_boot(EFI_HANDLE image, EFI_BOOT_SERVICES *bs, const char *
     say("Kernel64 direct boot (");
     say(why);
     say("): the standalone Long Mode Kernel64 without the Supervisor and without VMX.\n");
-    status = k64_prepare(image, bs);
-    if (!EFI_ERROR(status))
-        status = k64_launch(image, bs);
-    k64_release(bs);
+    /* Newest first: the pending update, the confirmed system, the factory system. A system that fails to load or
+     * verify is skipped. Recovery and the installer always use the factory files. */
+    k64_system_t order[3];
+    unsigned i, count;
+    zero(order, sizeof order);
+    if (g_policy.mode != BOOT_MODE_INSTALL && !g_recovery)
+        slot_select(image, bs, &order[0], &order[1]);
+    count = !order[0].slot ? 1 : !order[1].slot ? 2 : 3;    /* the zeroed entry after the last slot is factory */
+    status = EFI_LOAD_ERROR;
+    for (i = 0; i < count; ++i) {
+        k64_system_t sys = order[i];
+        static char args[64];
+        const char *parts[2] = {sys.slot == SHZ_SLOT_A ? "shz.slot=a" : sys.slot == SHZ_SLOT_B ? "shz.slot=b"
+                                                                      : g_recovery ? "shz.recovery" : "",
+                                sys.args ? sys.args : ""};
+        size_t at = 0, k, p;
+        for (p = 0; p < 2; ++p) {
+            if (parts[p][0] && at)
+                args[at++] = ' ';
+            for (k = 0; parts[p][k]; ++k)
+                args[at++] = parts[p][k];
+        }
+        args[at] = 0;
+        sys.args = args;
+        status = k64_prepare(image, bs, &sys);
+        if (!EFI_ERROR(status))
+            status = k64_launch(image, bs);         /* returns only when the firmware is still intact */
+        k64_release(bs);
+        if (!EFI_ERROR(status))
+            break;
+        if (i + 1 < count)
+            say("Kernel64 direct boot: falling back to the previous system.\n");
+    }
     return status;
 }
 
@@ -1269,7 +1416,8 @@ static void boot_menu(bootini_policy_t *policy)
         "  K           ShizukuDOS Kernel64 component: Long Mode, no Supervisor, no VMX\n"
         "  I           ShizukuOS installer: choose a disk, review, then confirm\n"
         "  C           CSM legacy BIOS: CSMWrap, then this medium's legacy boot menu\n"
-        "  S           Supervisor (needs Intel VMX)\n");
+        "  S           Supervisor (needs Intel VMX)\n"
+        "  R           Recovery: the factory system with the recovery tools\n");
     for (tick = 0; tick < ticks && mode < 0; ++tick) {
         if (in->read_key_stroke(in, &key) != EFI_SUCCESS) {
             stall(10000);
@@ -1286,6 +1434,10 @@ static void boot_menu(bootini_policy_t *policy)
             mode = BOOT_MODE_CSM;
         else if (c == 's')
             mode = BOOT_MODE_SUPERVISOR;
+        else if (c == 'r') {
+            mode = BOOT_MODE_KERNEL64;
+            g_recovery = 1;
+        }
     }
     if (mode < 0) {
         say("Boot manager menu: no key within ");

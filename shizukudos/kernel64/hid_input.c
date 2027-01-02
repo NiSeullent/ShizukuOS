@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * Bus-independent HID input (see hid_input.h): keyboards, mice, game controllers and touch screens from their report
- * descriptors. A touch screen's first finger is the pointer with the left button held. */
+ * descriptors. A touch screen's first finger is the pointer with the left button held. Media keys (Consumer page), of a
+ * keyboard or of headphones, are passed on as the keys a PS/2 keyboard sends for them. */
 #include "hid_input.h"
 
 #ifdef SHZ_STANDALONE
@@ -14,6 +15,7 @@
 
 struct hid_device {
     uint8_t used, keyboard, mouse, sony, numbered, touch;
+    uint8_t consumer, media;            /* has media keys; which of g_media[] are held */
     struct shztouch_state finger;
     uint8_t buttons;                    /* mouse buttons held */
     uint8_t leds, keyboard_report;      /* what was last sent; the report ID keys arrive on */
@@ -32,6 +34,14 @@ static void key_out(void *c, uint8_t scan, uint32_t prefix, int up)
     gin_hw_key(scan, prefix == HIDKBD_E0, prefix == HIDKBD_PAUSE, up);
 }
 static const struct hidkbd_sink g_keys = { 0, key_out };
+
+#define HID_CONSUMER 0x0cu
+/* Consumer usage to the E0-prefixed set 1 scan code of the same key (shzkbd.h). */
+static const struct { uint16_t usage; uint8_t scan; } g_media[] = {
+    { 0xcd, 0x22 }, { 0xb5, 0x19 }, { 0xb6, 0x10 }, { 0xb7, 0x24 },     /* play/pause, next, previous, stop */
+    { 0xe9, 0x30 }, { 0xea, 0x2e }, { 0xe2, 0x20 },                     /* volume up, volume down, mute */
+};
+#define MEDIA_KEYS (sizeof g_media / sizeof g_media[0])
 
 static struct hid_device *device(int id)
 {
@@ -86,6 +96,7 @@ int k64_hid_attach(const uint8_t *descriptor, uint32_t length, uint16_t vendor, 
         d->keyboard = d->layout.keyboard && has_field(&d->layout, 7u, 0);
         d->mouse = d->layout.pointer && has_field(&d->layout, 1u, 0x30u) && has_field(&d->layout, 1u, 0x31u);
         d->touch = d->layout.touchscreen && has_field(&d->layout, 0x0du, 0x42u) && has_field(&d->layout, 1u, 0x30u);
+        d->consumer = has_field(&d->layout, HID_CONSUMER, 0);
     } else if (sony) d->numbered = 1;
     if (sony || (parsed && d->layout.gamepad)) {
         const uint8_t type = sony ? SHZ_PAD_PLAYSTATION : SHZ_PAD_HID;
@@ -94,7 +105,7 @@ int k64_hid_attach(const uint8_t *descriptor, uint32_t length, uint16_t vendor, 
         if (d->slot < 0) kprintf("K64 hid: controller %04x:%04x ignored, all %u slots are taken\n",
                                  vendor, product, (unsigned)SHZ_PADS);
     }
-    if (!d->keyboard && !d->mouse && !d->touch && d->slot < 0) {
+    if (!d->keyboard && !d->mouse && !d->touch && !d->consumer && d->slot < 0) {
         d->used = 0;
         return -1;
     }
@@ -123,6 +134,29 @@ static int keyboard_input(struct hid_device *d, const struct shz_hid_value *v, s
     }
     if (seen) hidkbd_report(&d->kbd, boot, shz_time_ns() / 1000u, &g_keys);
     return seen;
+}
+static void media_keys(struct hid_device *d, uint8_t held)
+{
+    unsigned i;
+    for (i = 0; i < MEDIA_KEYS; ++i)
+        if ((held ^ d->media) & (1u << i)) gin_hw_key(g_media[i].scan, 1, 0, !(held & (1u << i)));
+    d->media = held;
+}
+static void media_input(struct hid_device *d, uint8_t report_id, const struct shz_hid_value *v, size_t count)
+{
+    uint8_t held = 0;
+    unsigned i;
+    size_t k;
+    /* A report without media fields says nothing about them; an array with nothing pressed has no values at all. */
+    for (i = 0; i < d->layout.count; ++i)
+        if (d->layout.fields[i].page == HID_CONSUMER && d->layout.fields[i].report == report_id) break;
+    if (i == d->layout.count) return;
+    for (k = 0; k < count; ++k) {
+        if (v[k].page != HID_CONSUMER || !v[k].value) continue;
+        for (i = 0; i < MEDIA_KEYS; ++i)
+            if (v[k].usage == g_media[i].usage) held |= (uint8_t)(1u << i);
+    }
+    media_keys(d, held);
 }
 /* Absolute positions cover the whole screen. */
 static int32_t screen(const struct shz_hid_layout *l, uint16_t usage, int32_t value, uint32_t pixels)
@@ -188,13 +222,14 @@ void k64_hid_input(int id, const uint8_t *report, uint32_t length)
                        (int32_t)((uint32_t)d->finger.y * (g_fb.height - 1u) / 0xffffu), 1, k64_lin_buttons(), 0);
         return;
     }
-    if (!d->keyboard && !d->mouse) return;
+    if (!d->keyboard && !d->mouse && !d->consumer) return;
     if (shz_hid_decode(&d->layout, report, length, v, SHZ_HID_FIELDS, &count) != SHZ_DRIVER_OK) return;
     report_id = d->numbered ? report[0] : 0;
     for (i = 0; i < d->layout.report_count; ++i)
         if (d->layout.reports[i].id == report_id) { app = d->layout.reports[i].pointer_class; break; }
     if (d->keyboard && keyboard_input(d, v, count)) d->keyboard_report = report_id;
     if (d->mouse && (app & 1u)) mouse_input(d, v, count);
+    if (d->consumer) media_input(d, report_id, v, count);
 }
 
 void k64_hid_poll(int id)
@@ -225,6 +260,7 @@ void k64_hid_detach(int id)
     struct hid_device *d = device(id);
     if (!d) return;
     if (d->keyboard) hidkbd_release(&d->kbd, &g_keys);
+    media_keys(d, 0);
     if (d->buttons) {
         d->buttons = 0;
         gin_hw_pointer(0, 0, 0, k64_lin_buttons(), 0);

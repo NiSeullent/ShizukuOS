@@ -65,7 +65,7 @@ DEFAULT_CSMWRAP = SHZ_BUILD / "csm" / "CSMWRAP.EFI"
 CSMWRAP_RECEIPT = SHZ_BUILD / "csm" / "build-result.json"
 DEFAULT_SETUP_DIR = SHZ_BUILD / "install-media"  # install/mkpayload.py --out (agent I1's payload, shipped answer file)
 SETUP_MAIN = "INSTALL.IMG"                        # initial RAM archive: Win64 runtime + SHZSETUP.EXE + answer + payload
-PUBLIC_INSTALLER_MAX = 384 << 20                   # boot_profile/native_installer_capacity.h, public loader
+PUBLIC_INSTALLER_MAX = 512 << 20                   # boot_profile/native_installer_capacity.h, public loader
 SETUP_ISO_DIR = "SHZ/SETUP"
 K64_FILES = {  # name on the media -> build output
     "BOOT.ELF": SHZ_BUILD / "kernel64s" / "boot.elf",
@@ -407,7 +407,7 @@ def efi_members(loader: Input, csm: Input | None, shzdos: dict[str, Input], mode
     if setup_files:
         data = setup_files.get(installer, b"")
         if not data or len(data) > installer_limit:
-            raise RuntimeError("the UEFI installer requires actual INSTALL.IMG within the compiled load limit (public default 384 MiB)")
+            raise RuntimeError("the UEFI installer requires actual INSTALL.IMG within the compiled load limit (public default 512 MiB)")
         if private_native_profile is not None:
             pin=private_native_profile._archive_pin
             if pin is None or (len(data),sha256(data))!=(pin['bytes'],pin['sha256']):
