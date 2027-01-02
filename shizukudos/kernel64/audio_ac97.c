@@ -12,6 +12,7 @@
  */
 #include "audio.h"
 #include "usb_sound.h"
+#include "usb_mic.h"
 #include "pci.h"
 #include "../abi/shz_audio.h"
 #ifdef SHZ_STANDALONE
@@ -379,8 +380,9 @@ static const audio_capture_backend ac97_capture = { ac97_cap_probe, ac97_cap_sta
 
 const audio_capture_backend *audio_capture_get(void)
 {
-    if (!ac97_cap_probe()) return &ac97_capture;
-    return audio_hda_capture()->probe() ? 0 : audio_hda_capture();
+    const audio_capture_backend *pci = &ac97_capture;
+    if (ac97_cap_probe()) pci = audio_hda_capture()->probe() ? 0 : audio_hda_capture();
+    return k64_usbmic_select(pci);
 }
 
 static const audio_backend ac97 = { ac97_probe, ac97_slot_cpu, ac97_slot_program, ac97_irq_attach, ac97_irq_detach,

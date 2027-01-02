@@ -48,7 +48,7 @@ typedef struct audio_capture_backend {
     int (*stop)(void);                          /* 0 only when the engine is proven inactive */
 } audio_capture_backend;
 
-const audio_capture_backend *audio_capture_get(void);       /* audio_ac97.c: AC97 first, else HD Audio; NULL: none */
+const audio_capture_backend *audio_capture_get(void);       /* audio_ac97.c: USB mic (usb_mic.c), else AC97, else HDA */
 const audio_capture_backend *audio_hda_capture(void);       /* audio_hda.c; SHZ_STANDALONE only */
 
 /* Provided by audio_ac97.c, which prefers an AC97 function and otherwise takes the HD Audio one (NULL: no backend
