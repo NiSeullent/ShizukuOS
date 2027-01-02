@@ -8,19 +8,19 @@
 
 /* ---------------------------------------------------------------- display, errors, helpers */
 static volatile int g_disp_state;
-static shz_display_info_t g_disp;
 static DWORD g_tls = TLS_OUT_OF_INDEXES;
 
 int u32_display(shz_display_info_t *out)
 {
-    if (!g_disp_state) {
-        shz_display_info_t i;
-        memset(&i, 0, sizeof i);
-        i.size = sizeof i;
-        if (NtUserQueryDisplay(&i, SHZ_DISP_QUERY) >= 0) { g_disp = i; g_disp_state = 1; } else g_disp_state = -1;
-    }
-    if (g_disp_state > 0 && out) *out = g_disp;
-    return g_disp_state > 0;
+    shz_display_info_t i;
+    if (g_disp_state < 0) return 0;                     /* a display never appears later */
+    if (g_disp_state > 0 && !out) return 1;
+    memset(&i, 0, sizeof i);
+    i.size = sizeof i;
+    if (NtUserQueryDisplay(&i, SHZ_DISP_QUERY) < 0) { g_disp_state = -1; return 0; }
+    g_disp_state = 1;
+    if (out) *out = i;                                  /* asked each time: the mode can change */
+    return 1;
 }
 
 DWORD u32_err(int32_t st)

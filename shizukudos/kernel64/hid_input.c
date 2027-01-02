@@ -205,8 +205,11 @@ static void mouse_input(struct hid_device *d, const struct shz_hid_value *v, siz
     if (axes != 3) return;              /* another report of this device */
     d->buttons = buttons;
     if (absolute) {
-        x = screen(&d->layout, 0x30u, x, g_fb.width);
-        y = screen(&d->layout, 0x31u, y, g_fb.height);
+        int32_t px = screen(&d->layout, 0x30u, x, g_fb.phys_w);      /* panel coordinates */
+        int32_t py = screen(&d->layout, 0x31u, y, g_fb.phys_h);
+        gfx_fb_from_physical(&px, &py);
+        x = px;
+        y = py;
     }
     gin_hw_pointer(x, y, absolute, k64_lin_buttons(), wheel);
 }
@@ -237,8 +240,8 @@ void k64_hid_input(int id, const uint8_t *report, uint32_t length)
         struct shztouch_contact c[SHZ_HID_CONTACTS];
         const uint32_t n = shztouch_report(&d->layout, report, length, &d->finger, c);
         for (i = 0; i < n; ++i)
-            gin_touch_report(touch_id(d, c[i].id), (int32_t)((uint32_t)c[i].x * (g_fb.width - 1u) / 0xffffu),
-                             (int32_t)((uint32_t)c[i].y * (g_fb.height - 1u) / 0xffffu), c[i].down);
+            gin_touch_report(touch_id(d, c[i].id), (int32_t)((uint32_t)c[i].x * (g_fb.phys_w - 1u) / 0xffffu),
+                             (int32_t)((uint32_t)c[i].y * (g_fb.phys_h - 1u) / 0xffffu), c[i].down);
         if (n) return;
     }
     if (!d->keyboard && !d->mouse && !d->consumer) return;

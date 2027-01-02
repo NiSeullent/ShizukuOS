@@ -372,6 +372,7 @@ static void report(uint32_t dev_id, int32_t x, int32_t y, int down, int canceled
 void gin_touch_report(uint32_t contact_id, int32_t x, int32_t y, int down)
 {
     mutex_lock(&gfx_lock);
+    gfx_fb_from_physical(&x, &y);       /* a touch screen covers the panel: undo rotation and scaling */
     report(contact_id & ~INJECT_ID, x, y, down, 0);
     mutex_unlock(&gfx_lock);
 }

@@ -3,8 +3,8 @@
 """Plug an emulated USB touch screen into a Kernel64 guest and check what programs see.
 
 QEMU has no multitouch screen, so a two-finger one (with the compatibility mouse collection many screens carry) is
-emulated here over usb-redir. T_TOUCH.EXE "watch" prints every change of the cursor and the left button. GUEST_RUN
-evidence, not HARDWARE.
+emulated here over usb-redir. T_TOUCH.EXE "watch" prints every change of the cursor and the left button. The same
+fingers are then played again with the desktop turned a quarter turn. GUEST_RUN evidence, not HARDWARE.
 """
 import argparse
 import os
@@ -39,14 +39,14 @@ def frame(a=(0, 0, 0, 0), b=(0, 0, 0, 0), count=1):
     return bytes([1]) + struct.pack('<BBHH', *a) + struct.pack('<BBHH', *b) + bytes([count])
 
 
-def archive(out):
+def archive(out, mode):
     raw = (shzlib.BUILD / 'win64/WIN64.IMG').read_bytes()
     entries = {}
     for i in range(struct.unpack_from('<I', raw, 8)[0]):
         name, off, size = struct.unpack_from('<120sQQ', raw, 16 + i * 136)
         entries[name.split(b'\0', 1)[0].decode('ascii')] = raw[off:off + size]
-    entries['\\SHZ\\TOUCH.TXT'] = (b'image=C:\\SHZ\\TESTS\\T_TOUCH.EXE\r\ncmdline=T_TOUCH.EXE watch\r\n'
-                                   b'cwd=C:\\SHZ\\TESTS\r\ntimeout=60\r\n')
+    entries['\\SHZ\\TOUCH.TXT'] = (f'image=C:\\SHZ\\TESTS\\T_TOUCH.EXE\r\ncmdline=T_TOUCH.EXE {mode}\r\n'
+                                   'cwd=C:\\SHZ\\TESTS\r\ntimeout=60\r\n').encode()
     bspec = importlib.util.spec_from_file_location('builder', HERE.parent / 'win64/build.py')
     builder = importlib.util.module_from_spec(bspec)
     bspec.loader.exec_module(builder)
@@ -63,8 +63,20 @@ def main():
     ap.add_argument('--out', type=Path, default=shzlib.BUILD / 'kernel64s' / 'touch')
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    image = archive(args.out)
-    serial = args.out / 'serial.log'
+    checks = play(args, 'watch') + play(args, 'turned')
+    failed = 0
+    for name, good in checks:
+        failed += not good
+        print(f"{'PASS' if good else 'FAIL'}: {name}")
+    print(f'touch: {len(checks) - failed}/{len(checks)} checks, serial logs in {args.out}')
+    return 1 if failed else 0
+
+
+def play(args, mode):
+    """One guest run with the touch screen plugged in; returns (name, passed) checks."""
+    turned = mode == 'turned'
+    image = archive(args.out, mode)
+    serial = args.out / f'serial-{mode}.log'
     serial.unlink(missing_ok=True)
     screen = pads.Pad('touch', 0x1234, 0x7001, (3, 0, 0), [(0x81, 64, 4)], SCREEN)
     sockets = Path(tempfile.mkdtemp(prefix='shztouch-'))
@@ -120,7 +132,10 @@ def main():
     buttons = [(int(x), int(y), int(d)) for x, y, d in re.findall(r'TOUCH: button (\d+) (\d+) down=(\d)', log)]
 
     def near(point, x, y, down=None):
-        px, py = x * (width - 1) // 4095, y * (height - 1) // 2999
+        if turned:          # the panel is height x width; DMDO_90 puts the desktop's origin at its top right
+            px, py = y * (width - 1) // 2999, (height - 1) - x * (height - 1) // 4095
+        else:
+            px, py = x * (width - 1) // 4095, y * (height - 1) // 2999
         return abs(point[0] - px) <= 2 and abs(point[1] - py) <= 2 and (down is None or point[2] == down)
 
     def clicked(i, x, y, down):
@@ -138,12 +153,7 @@ def main():
         ('the program finished cleanly', re.search(r'K64 autorun: result \S+ exit=0+ faulted=0', log) is not None),
         ('no kernel panic or exception', not re.search(r'PANIC|K64 EXCEPTION', log)),
     ]
-    failed = 0
-    for name, good in checks:
-        failed += not good
-        print(f"{'PASS' if good else 'FAIL'}: {name}")
-    print(f'touch: {len(checks) - failed}/{len(checks)} checks, serial log {serial}')
-    return 1 if failed else 0
+    return [(f'{mode}: {name}', good) for name, good in checks]
 
 
 if __name__ == '__main__':

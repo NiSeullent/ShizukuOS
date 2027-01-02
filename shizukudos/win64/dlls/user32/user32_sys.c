@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * user32: the display and the system around the windows.
  *
- *  - Display modes and devices: there is exactly one adapter (the Bochs VBE of QEMU's std VGA, kernel64/gfx_fb.c), one
- *    monitor and one mode, the one the kernel programmed (read back through NtUserQueryDisplay, never assumed).
- *    EnumDisplaySettings/EnumDisplayDevices/QueryDisplayConfig describe it; ChangeDisplaySettings/SetDisplayConfig accept
- *    only that mode (anything else is DISP_CHANGE_BADMODE / ERROR_NOT_SUPPORTED: the kernel cannot switch modes). The
- *    adapter has no refresh rate to report: 1 ("hardware default") is returned where Windows expects one.
+ *  - Display modes and devices: there is one adapter and one monitor (kernel64/gfx_fb.c). The modes are the kernel's
+ *    (kernel64/gfx_mode.c): EnumDisplaySettings lists them and ChangeDisplaySettings switches size and rotation at
+ *    32 bpp. CDS_UPDATEREGISTRY makes a mode the one to return to (until restart); CDS_FULLSCREEN undoes it when the
+ *    process ends; a NULL DEVMODE returns to it. SetDisplayConfig accepts only the current path. There is no refresh
+ *    rate to choose: 1 ("hardware default") is returned where Windows expects one.
  *  - DPI: the system runs at a fixed 96 DPI (USER_DEFAULT_SCREEN_DPI) for every window, monitor and awareness context;
  *    the awareness APIs keep and report the requested state faithfully, scaling is always the identity at 96 DPI and the
  *    *ForDpi functions scale by dpi/96 when asked about another DPI.
@@ -48,7 +48,20 @@ static int is_display1(LPCWSTR dev)
     return dev[i] == 0;
 }
 
-static void fill_devmode(DEVMODEW *dm, const shz_display_info_t *di)
+static int32_t mode_call(shz_display_mode_t *m, uint64_t op)
+{
+    m->size = sizeof *m;
+    return NtUserQueryDisplay((shz_display_info_t *)m, op);
+}
+
+static int query_mode(uint32_t index, shz_display_mode_t *m)
+{
+    memset(m, 0, sizeof *m);
+    m->index = index;
+    return mode_call(m, SHZ_DISP_ENUMMODE) >= 0;
+}
+
+static void fill_devmode(DEVMODEW *dm, const shz_display_mode_t *mode, DWORD bpp)
 {
     const WORD size = dm->dmSize, extra = dm->dmDriverExtra;
     memset(dm, 0, size >= sizeof(DEVMODEW) ? sizeof(DEVMODEW) : size);
@@ -59,21 +72,26 @@ static void fill_devmode(DEVMODEW *dm, const shz_display_info_t *di)
     dm->dmFields = DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_POSITION | DM_DISPLAYORIENTATION | DM_DISPLAYFLAGS;
     dm->dmPosition.x = 0;
     dm->dmPosition.y = 0;
-    dm->dmDisplayOrientation = DMDO_DEFAULT;
-    dm->dmBitsPerPel = di->bpp;
-    dm->dmPelsWidth = di->width;
-    dm->dmPelsHeight = di->height;
+    dm->dmDisplayOrientation = mode->rotate;
+    dm->dmBitsPerPel = bpp;
+    dm->dmPelsWidth = mode->width;
+    dm->dmPelsHeight = mode->height;
     dm->dmDisplayFrequency = 1;                                        /* hardware default: the adapter has no refresh rate */
 }
 
 DLLAPI BOOL WINAPI EnumDisplaySettingsExW(LPCWSTR dev, DWORD mode, DEVMODEW *dm, DWORD flags)
 {
     shz_display_info_t di;
+    shz_display_mode_t m;
+    uint32_t index = mode;
     (void)flags;
     if (!dm || dm->dmSize < offsetof(DEVMODEW, dmFields)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (!u32_display(&di) || !is_display1(dev)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    if (mode != ENUM_CURRENT_SETTINGS && mode != ENUM_REGISTRY_SETTINGS && mode != 0) { SetLastError(ERROR_NO_MORE_FILES); return FALSE; }
-    fill_devmode(dm, &di);
+    if (mode == ENUM_CURRENT_SETTINGS) index = SHZ_MODE_CURRENT;
+    else if (mode == ENUM_REGISTRY_SETTINGS) index = SHZ_MODE_REGISTRY;
+    else if (mode >= SHZ_MODE_REGISTRY) { SetLastError(ERROR_NO_MORE_FILES); return FALSE; }
+    if (!query_mode(index, &m)) { SetLastError(ERROR_NO_MORE_FILES); return FALSE; }
+    fill_devmode(dm, &m, di.bpp);
     return TRUE;
 }
 
@@ -110,21 +128,36 @@ DLLAPI BOOL WINAPI EnumDisplaySettingsExA(LPCSTR dev, DWORD mode, DEVMODEA *dm, 
 
 DLLAPI BOOL WINAPI EnumDisplaySettingsA(LPCSTR dev, DWORD mode, DEVMODEA *dm) { return EnumDisplaySettingsExA(dev, mode, dm, 0); }
 
-/* Only the mode that is set can be "set": the kernel has no mode switch. */
 DLLAPI LONG WINAPI ChangeDisplaySettingsExW(LPCWSTR dev, DEVMODEW *dm, HWND hwnd, DWORD flags, LPVOID param)
 {
     shz_display_info_t di;
-    (void)hwnd; (void)param; (void)flags;
+    shz_display_mode_t m, now;
+    int32_t st;
+    (void)hwnd; (void)param;
     if (!u32_display(&di)) return DISP_CHANGE_FAILED;
     if (!is_display1(dev)) return DISP_CHANGE_BADPARAM;
-    if (!dm) return DISP_CHANGE_SUCCESSFUL;                            /* back to the registry mode, which is the current one */
-    if (((dm->dmFields & DM_PELSWIDTH) && dm->dmPelsWidth != di.width) || ((dm->dmFields & DM_PELSHEIGHT) && dm->dmPelsHeight != di.height) ||
-        ((dm->dmFields & DM_BITSPERPEL) && dm->dmBitsPerPel != di.bpp) ||
-        ((dm->dmFields & DM_DISPLAYFREQUENCY) && dm->dmDisplayFrequency > 1) ||
-        ((dm->dmFields & DM_POSITION) && (dm->dmPosition.x || dm->dmPosition.y)) ||
-        ((dm->dmFields & DM_DISPLAYORIENTATION) && dm->dmDisplayOrientation != DMDO_DEFAULT))
-        return DISP_CHANGE_BADMODE;
-    return DISP_CHANGE_SUCCESSFUL;
+    memset(&m, 0, sizeof m);
+    if (!dm) {
+        m.flags = SHZ_MODE_RESTORE | (flags & CDS_TEST ? SHZ_MODE_TEST : 0);
+    } else {
+        if (((dm->dmFields & DM_BITSPERPEL) && dm->dmBitsPerPel && dm->dmBitsPerPel != di.bpp) ||
+            ((dm->dmFields & DM_DISPLAYFREQUENCY) && dm->dmDisplayFrequency > 1 && dm->dmDisplayFrequency != 60) ||
+            ((dm->dmFields & DM_POSITION) && (dm->dmPosition.x || dm->dmPosition.y)))
+            return DISP_CHANGE_BADMODE;
+        if (!query_mode(SHZ_MODE_CURRENT, &now)) return DISP_CHANGE_FAILED;
+        m.rotate = dm->dmFields & DM_DISPLAYORIENTATION ? dm->dmDisplayOrientation : now.rotate;
+        m.width = (m.rotate ^ now.rotate) & 1 ? now.height : now.width;     /* a quarter turn swaps the sides */
+        m.height = (m.rotate ^ now.rotate) & 1 ? now.width : now.height;
+        if (dm->dmFields & DM_PELSWIDTH) m.width = dm->dmPelsWidth;
+        if (dm->dmFields & DM_PELSHEIGHT) m.height = dm->dmPelsHeight;
+        if (flags & (CDS_TEST | CDS_NORESET)) m.flags = SHZ_MODE_TEST;
+        else if (flags & CDS_UPDATEREGISTRY) m.flags = SHZ_MODE_PERSIST;
+        else if (flags & CDS_FULLSCREEN) m.flags = SHZ_MODE_TEMPORARY;
+    }
+    st = mode_call(&m, SHZ_DISP_SETMODE);
+    if (st >= 0) return DISP_CHANGE_SUCCESSFUL;
+    return st == (int32_t)0xC00000BB /* STATUS_NOT_SUPPORTED */ || st == (int32_t)0xC000000D ? DISP_CHANGE_BADMODE
+                                                                                            : DISP_CHANGE_FAILED;
 }
 
 DLLAPI LONG WINAPI ChangeDisplaySettingsW(DEVMODEW *dm, DWORD flags) { return ChangeDisplaySettingsExW(0, dm, 0, flags, 0); }

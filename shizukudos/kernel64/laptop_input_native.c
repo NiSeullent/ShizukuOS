@@ -141,8 +141,8 @@ static void on_i2c_touch(uint16_t id, uint16_t x, uint16_t y, uint8_t state)
     const uint32_t contact = 0x7F000000u | id;              /* apart from the USB screens' (device + 1) << 16 */
     if (!g_fb.width || !g_fb.height) return;
     if (state == SHZ_I2CTP_LOST) gin_touch_cancel(contact);
-    else gin_touch_report(contact, (int32_t)((uint32_t)x * (g_fb.width - 1u) / 0xffffu),
-                          (int32_t)((uint32_t)y * (g_fb.height - 1u) / 0xffffu), state);
+    else gin_touch_report(contact, (int32_t)((uint32_t)x * (g_fb.phys_w - 1u) / 0xffffu),
+                          (int32_t)((uint32_t)y * (g_fb.phys_h - 1u) / 0xffffu), state);
 }
 /* Absolute devices (tablets, touch screens) cover the whole screen. */
 static int32_t scale(int32_t v, int32_t min, int32_t max, uint32_t pixels)
@@ -159,8 +159,9 @@ static void on_pointer(void *c, uint32_t id, const struct xhcih_pointer *p)
     ++g_status.reports;
     s->buttons = p->buttons;
     if (p->absolute) {
-        x = scale(x, p->x_min, p->x_max, g_fb.width);
-        y = scale(y, p->y_min, p->y_max, g_fb.height);
+        x = scale(x, p->x_min, p->x_max, g_fb.phys_w);          /* the digitiser covers the panel */
+        y = scale(y, p->y_min, p->y_max, g_fb.phys_h);
+        gfx_fb_from_physical(&x, &y);                          /* to the scaled or rotated desktop */
     }
     gin_hw_pointer(x, y, p->absolute, all_buttons(), p->wheel);
 }

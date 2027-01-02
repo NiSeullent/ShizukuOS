@@ -56,6 +56,8 @@ struct App {
     mode: Mode,
     auto_keyboard: bool,
     hardware: Option<Hardware>,
+    /// The work area the maximised windows were last fitted to.
+    work: (i32, i32, i32, i32),
     keyboard: Keyboard,
     panel: Surface,
     panel_open: bool,
@@ -99,6 +101,7 @@ impl App {
             mode: Mode::Auto,
             auto_keyboard: true,
             hardware: None,
+            work: (0, 0, 0, 0),
             keyboard: Keyboard::new(Layout::Korean),
             panel,
             panel_open: false,
@@ -115,11 +118,15 @@ impl App {
 
     fn load_settings(&mut self) {
         let s = settings::load();
-        self.mode = s.get("tablet.mode").map_or(Mode::Auto, |v| Mode::parse(v));
+        let mode = s.get("tablet.mode").map_or(Mode::Auto, |v| Mode::parse(v));
+        // Only a new tablet choice is applied at the next look: every other settings change (the theme, the
+        // screen) must leave a tablet mode that was switched by hand as it is.
+        if mode != self.mode {
+            self.mode = mode;
+            self.hardware = None;
+        }
         self.auto_keyboard = s.get("tablet.keyboard").is_none_or(|v| v != "manual");
         self.ctx.theme.dark = s.get("appearance").is_some_and(|v| v == "dark");
-        // A new choice is applied at the next look.
-        self.hardware = None;
         if self.panel_open {
             self.draw_panel();
         }
@@ -225,6 +232,12 @@ impl App {
         let now = Hardware { tablet: self::hardware().tablet, ..hw };
         self.hardware = Some(now);
         if now.tablet {
+            // The shell sets the new work area some time after the screen has turned or the Dock has changed.
+            let a = apps::work_area(self.screen);
+            if self.work != (a.left, a.top, a.right, a.bottom) {
+                self.work = (a.left, a.top, a.right, a.bottom);
+                apps::refit(&self.maximized);
+            }
             apps::maximize_new(&mut self.maximized, self.split.as_ref());
         } else if !self.maximized.is_empty() {
             apps::restore_all(&mut self.maximized);
@@ -280,6 +293,9 @@ impl App {
             }
             WM_DISPLAYCHANGE => {
                 self.screen = screen_size();
+                if let Some(s) = self.split.take() {
+                    s.end(); // its halves were cut for the old screen
+                }
                 if self.panel_open {
                     self.draw_panel();
                 }

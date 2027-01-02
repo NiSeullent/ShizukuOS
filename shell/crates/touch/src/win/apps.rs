@@ -79,6 +79,18 @@ pub fn maximize_new(done: &mut HashSet<isize>, split: Option<&Split>) {
     }
 }
 
+/// A new screen size or work area leaves maximised windows where they were: maximise them again.
+pub fn refit(done: &HashSet<isize>) {
+    for &h in done {
+        let h = HWND(h as *mut _);
+        // SAFETY: plain queries.
+        if unsafe { IsWindow(Some(h)).as_bool() && IsZoomed(h).as_bool() } {
+            command(h, SC_RESTORE);
+            command(h, SC_MAXIMIZE);
+        }
+    }
+}
+
 pub fn restore_all(done: &mut HashSet<isize>) {
     for h in done.drain() {
         let h = HWND(h as *mut _);

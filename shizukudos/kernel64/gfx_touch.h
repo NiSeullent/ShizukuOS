@@ -5,7 +5,8 @@
 #include "gfx.h"
 #include "../win64/include/shzgfx.h"
 
-/* For touch screen drivers (thread context): one contact, in screen pixels; report down = 0 once when it lifts.
+/* For touch screen drivers (thread context): one contact, in panel pixels (g_fb.phys_w x phys_h; rotation and scaling
+ * are undone here); report down = 0 once when it lifts.
  * gin_touch_present tells applications that a touch screen exists (SM_DIGITIZER, SM_MAXIMUMTOUCHES). */
 void gin_touch_report(uint32_t contact_id, int32_t x, int32_t y, int down);
 /* The finger did not mean it (the screen was unplugged): no click comes of it. */

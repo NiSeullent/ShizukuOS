@@ -55,6 +55,17 @@ impl Desktop {
         }
     }
 
+    /// The screen changed: covers the new one. Nothing is drawn until the next picture arrives.
+    pub fn resize(&mut self, w: i32, h: i32) {
+        self.bits.clear();
+        self.w = w;
+        self.h = h;
+        // SAFETY: the shell's own window.
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, Some(HWND_BOTTOM), 0, 0, w, h, SWP_NOACTIVATE);
+        }
+    }
+
     /// Takes the new picture and draws it now; `false` if nothing was drawn.
     /// (A WM_PAINT sent while the shell is busy could not be served.)
     pub fn set_wallpaper(&mut self, pm: &Pixmap) -> bool {
