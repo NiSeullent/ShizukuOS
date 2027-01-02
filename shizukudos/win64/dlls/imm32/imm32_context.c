@@ -22,6 +22,10 @@ DLLAPI BOOL WINAPI ImmGetOpenStatus(HIMC himc) { (void)himc; return FALSE; }
 DLLAPI BOOL WINAPI ImmSetOpenStatus(HIMC himc, BOOL open) { (void)himc; (void)open; return FALSE; }
 DLLAPI BOOL WINAPI ImmGetConversionStatus(HIMC himc, LPDWORD conversion, LPDWORD sentence) { (void)himc; (void)conversion; (void)sentence; return FALSE; }
 DLLAPI BOOL WINAPI ImmSetConversionStatus(HIMC himc, DWORD conversion, DWORD sentence) { (void)himc; (void)conversion; (void)sentence; return FALSE; }
+/* No input method is installed, so there is never a candidate list. */
+DLLAPI DWORD WINAPI ImmGetCandidateListW(HIMC himc, DWORD index, LPCANDIDATELIST list, DWORD size) { (void)himc; (void)index; (void)list; (void)size; return 0; }
+DLLAPI DWORD WINAPI ImmGetCandidateListA(HIMC himc, DWORD index, LPCANDIDATELIST list, DWORD size) { (void)himc; (void)index; (void)list; (void)size; return 0; }
+
 DLLAPI LONG WINAPI ImmGetCompositionStringW(HIMC himc, DWORD index, LPVOID buf, DWORD len) { (void)himc; (void)index; (void)buf; (void)len; return IMM_ERROR_GENERAL; }
 DLLAPI LONG WINAPI ImmGetCompositionStringA(HIMC himc, DWORD index, LPVOID buf, DWORD len) { (void)himc; (void)index; (void)buf; (void)len; return IMM_ERROR_GENERAL; }
 DLLAPI BOOL WINAPI ImmSetCompositionStringW(HIMC himc, DWORD index, LPVOID comp, DWORD comp_len, LPVOID read, DWORD read_len)

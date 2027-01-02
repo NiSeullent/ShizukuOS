@@ -9,3 +9,6 @@ No framework and no hardware: `sim.c` is a controller with a classic keyboard an
         ../../win64/apps/bthsvc/bt_*.c -o /tmp/bt_fuzz && /tmp/bt_fuzz -max_len=2048 -max_total_time=600
 
 `-DFUZZ_STANDALONE` builds the fuzzer with its own loop (argument: iterations) where libFuzzer is missing.
+
+The guest test (`../run_k64_bluetooth.py`) boots the kernel with the simulator as a USB adapter and checks pairing
+with `btctl` and from the Settings page (`--device settings`; screenshots land beside its serial log).
