@@ -198,7 +198,8 @@ def main_run(args):
     sim_port, qemu_port = free_udp_ports(2)
     qmp_path = Path(tempfile.gettempdir()) / f"shz-wlan-qmp-{os.getpid()}.sock"
     driver = "net_virtio" if args.nic.startswith("virtio") else "net_e1000" if args.nic.startswith("e1000") else "net_rtl8139"
-    append = "shz.wlansim" + (f"={driver}" if args.wired else "")
+    # the simulated access point pings the station and expects the answers: the host firewall would drop those echoes
+    append = "shz.nofirewall shz.wlansim" + (f"={driver}" if args.wired else "")
     if args.no_radio:
         append = ""
     if args.image:

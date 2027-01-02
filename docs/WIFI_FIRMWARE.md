@@ -23,4 +23,4 @@ AX210 계열의 `so-a0`, `ty-a0` 이미지는 linux-firmware에 77 버전이 없
 
 ## 구하는 곳과 라이선스
 
-파일은 [linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git) 저장소에 있다. 라이선스는 그 저장소의 `LICENCE.iwlwifi_firmware`다. 수정하지 않은 바이너리를 고지와 함께 재배포할 수 있고, 리버스 엔지니어링은 금지한다. GPL이 아니므로 이 저장소에는 넣지 않는다. ISO에 넣을지는 프로젝트 소유자가 정할 일이다.
+파일은 [linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git) 저장소에 있다. 라이선스는 그 저장소의 `LICENCE.iwlwifi_firmware`다. 수정하지 않은 바이너리를 고지와 함께 재배포할 수 있고, 리버스 엔지니어링은 금지한다. GPL이 아니므로 이 저장소에는 넣지 않는다. 프로젝트 소유자는 ISO에도 넣지 않기로 했다(2026-12-31). 사용자가 펌웨어 파일을 직접 넣는다.
