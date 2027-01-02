@@ -552,13 +552,15 @@
     "ZwShzCamera": 541,
     "NtShzBox": 542,
     "ZwShzBox": 543,
-    "NtShzVmQuery": 544,
-    "ZwShzVmQuery": 545,
-    "NtShzVmCreate": 546,
-    "ZwShzVmCreate": 547,
-    "NtShzVmMap": 548,
-    "ZwShzVmMap": 549,
-    "NtShzVmRun": 550,
-    "ZwShzVmRun": 551
+    "NtShzUpdate": 544,
+    "ZwShzUpdate": 545,
+    "NtShzVmQuery": 546,
+    "ZwShzVmQuery": 547,
+    "NtShzVmCreate": 548,
+    "ZwShzVmCreate": 549,
+    "NtShzVmMap": 550,
+    "ZwShzVmMap": 551,
+    "NtShzVmRun": 552,
+    "ZwShzVmRun": 553
   }
 }
