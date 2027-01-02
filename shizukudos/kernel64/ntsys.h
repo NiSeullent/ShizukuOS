@@ -126,6 +126,10 @@
     X(NtShzSetupBlkQuery, 0xb0) X(NtShzSetupBlkRead, 0xb1) X(NtShzSetupBlkWrite, 0xb2) X(NtShzSetupBlkFlush, 0xb3) \
     X(NtShzSetupPower, 0xb4) X(NtShzSetupNative, 0xb5) X(NtShzSetupTarget, 0xb6)
 
+/* Signed system updates into the A/B slots (kernel64/update_slots.c, abi/shz_slot.h) */
+#define SYSCALL_LIST_UPDATE(X) \
+    X(NtShzUpdate, 0x14a)
+
 /* Raw block devices 0xf0-0xff (kernel64/sysblk.c) */
 #define SYSCALL_LIST_BLK(X) \
     X(NtShzBlkQuery, 0xf0) X(NtShzBlkRead, 0xf1) X(NtShzBlkWrite, 0xf2) X(NtShzBlkFlush, 0xf3) \
@@ -166,6 +170,7 @@ enum {
     SYSCALL_LIST_AUDIO(X)
     SYSCALL_LIST_CAMERA(X)
     SYSCALL_LIST_SETUP(X)
+    SYSCALL_LIST_UPDATE(X)
     SYSCALL_LIST_BLK(X)
     SYSCALL_LIST_NTDRV(X)
     SYSCALL_LIST_IPC_MISC(X)

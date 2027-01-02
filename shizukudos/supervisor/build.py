@@ -152,7 +152,9 @@ def build_loader(payload, private_profile=None):
     cmd = ["x86_64-w64-mingw32-gcc", *private_flags, "-march=x86-64", "-std=gnu11", "-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding",
            "-fno-builtin", "-fno-stack-protector", "-mno-red-zone", "-mno-stack-arg-probe", "-fno-ident",
            "-fno-asynchronous-unwind-tables", "-fno-tree-loop-distribute-patterns", "-nostdlib",
-           "-Wl,--subsystem,10", "-Wl,--entry,efi_main", "-Wl,--image-base,0x10000000",
+           # Kernel64 direct boot loads its RAM image at [32 MiB, 32 MiB + size), so the loader must not sit there: the
+           # former base 256 MiB refused an installer image above 224 MiB. Firmware relocates it when 1.75 GiB is absent.
+           "-Wl,--subsystem,10", "-Wl,--entry,efi_main", "-Wl,--image-base,0x70000000",
            "-Wl,--enable-reloc-section", "-Wl,--no-insert-timestamp", "-Wl,--strip-all",
            "-I", OUT, "-I", SRC / "loader", "-I", SRC / "src",
            SRC / "loader" / "loader.c", SRC / "loader" / "bootini.c", SRC / "loader" / "ap_prepare.c",

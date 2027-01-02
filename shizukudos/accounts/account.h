@@ -28,4 +28,6 @@ int shz_account_set_password(shz_accounts *,uint32_t,const void *,size_t,const v
 int shz_account_remove(shz_accounts *,uint32_t);
 int shz_subject_access(const shz_subject *,const shz_subject *);
 int shz_subject_path(const shz_subject *,const char *,int);
+/* A file on a removable drive: read and write for every signed-in user that is not sandboxed. */
+int shz_subject_media(const shz_subject *,const char *);
 #endif

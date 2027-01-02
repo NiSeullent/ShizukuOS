@@ -40,7 +40,7 @@ int main(int argc, char **argv)
     if (st) { printf("OVERWRITE-REFUSED %s\n", fat32_rstrerror(st)); return 1; }
     fflush(img);
     if ((st = fat32_mount(&v, &io)) || (st = fat32_lookup(&v, argv[2], &first, &size, &dir)) ||
-        (st = fat32_stream(&v, first, size, cbuf, sink, 0))) { printf("OVERWRITE-READBACK %s\n", fat32_rstrerror(st)); return 1; }
+        (st = fat32_stream(&v, first, size, cbuf, sizeof cbuf, sink, 0))) { printf("OVERWRITE-READBACK %s\n", fat32_rstrerror(st)); return 1; }
     if (back_len != n || memcmp(back, data, n)) { printf("OVERWRITE-READBACK differs\n"); return 1; }
     printf("OVERWRITE-OK %u bytes\n", (unsigned)n);
     fclose(img);
