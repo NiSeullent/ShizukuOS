@@ -89,6 +89,10 @@ int u32_cursor_image(HCURSOR h, uint32_t *out, int *w, int *hh, int *hx, int *hy
 LRESULT u32_def_mouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, int *handled);   /* DefWindowProc: mouse/keyboard parts */
 void u32_sys_move_size(HWND hwnd, WPARAM cmd);      /* DefWindowProc WM_SYSCOMMAND SC_MOVE / SC_SIZE: the modal loop */
 
+/* user32_touch.c */
+uint32_t u32_tablet_state(uint32_t *contacts);      /* bit 0 tablet mode, bit 1 touch screen present */
+LRESULT u32_def_touch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, int *handled);   /* DefWindowProc: pointer, touch, gesture */
+
 /* user32_title.c */
 void u32_title_art(HWND hwnd);                       /* the caption title for the composed desktop (no-op otherwise) */
 

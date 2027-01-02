@@ -13,6 +13,7 @@
 #include "lpss_i2c.h"
 #include "touch.h"
 
+#define SHZ_I2CTP_LOST 2u
 #define SHZ_I2CTP_TIMEOUT_US 500000u
 /* Consecutive failed polls before the device is declared gone. */
 #define SHZ_I2CTP_ERROR_LIMIT 250u
@@ -24,8 +25,9 @@ struct shz_i2ctp_sink {
     void *context;
     /* Relative motion, buttons bit0 L / 1 R / 2 M, wheel in detents. */
     void (*event)(void *,int32_t dx,int32_t dy,uint8_t buttons,int32_t wheel);
-    /* Touch screen: the followed finger, 0..65535 across the screen. 0: touch screens are refused. */
-    void (*touch)(void *,uint16_t x,uint16_t y,uint8_t down);
+    /* Touch screen: one call per finger that landed, moved or lifted, 0..65535 across the screen. state 0: lifted,
+     * 1: on the glass, SHZ_I2CTP_LOST: the session is closing under it. 0 here: touch screens are refused. */
+    void (*touch)(void *,uint16_t id,uint16_t x,uint16_t y,uint8_t state);
 };
 struct shz_i2ctp {
     struct shz_lpss_i2c *bus;

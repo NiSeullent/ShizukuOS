@@ -12,7 +12,8 @@
 __declspec(dllimport) LONG __stdcall NtShzToken(ULONG_PTR, ULONG_PTR, ULONG_PTR, ULONG_PTR);
 
 #define TYPED_MAX 64
-enum { ID_UNLOCK = 1, ID_CHANGE, ID_CLOSE, ID_ADD, ID_SIGNOUT, ID_REMOVE = 100 };
+enum { ID_UNLOCK = 1, ID_CHANGE, ID_CLOSE, ID_ADD, ID_SIGNOUT, ID_KEYBOARD, ID_SHIFT, ID_SYMBOLS, ID_BACK,
+       ID_REMOVE = 100, ID_KEY = 1000 };
 enum { MODE_LOCK, MODE_PASSWORD, MODE_ACCOUNTS };
 enum { F_NAME, F_NEW, F_AGAIN, F_ADMIN, F_ADMIN_PASSWORD, FIELDS };   /* accounts; lock uses 0, password 0..2 */
 
@@ -29,6 +30,9 @@ static shz_auth_users people;
 static const WCHAR *message = L"";
 static int message_bad;
 static WCHAR user[33];
+/* The lock screen's own keyboard: the desktop's touch keyboard is not shown while the screen is locked, and a
+ * tablet has no other way to type the password. */
+static int keyboard, shifted, symbols;
 
 static void wipe(field *f)
 {
@@ -131,6 +135,43 @@ static void box(int x, int y, int wide, const field *f, int focused, const WCHAR
     for (i = 0; i < shown; ++i) ak_circle(&cv, x + 19.0f + i * 14.0f, y + 20.0f, 4.5f, ink);
 }
 
+#define KEY_ROW 48
+
+/* The rows of the two layers; every printable ASCII character is on one of them. */
+static const char *const layers[2][2][4] = {
+    { {"1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"}, {"1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"} },
+    { {"!@#$%^&*()", "-_=+[]{}\\|", ";:'\",.<>/?", "`~"},   {"!@#$%^&*()", "-_=+[]{}\\|", ";:'\",.<>/?", "`~"} },
+};
+
+static void key(int x, int y, int wide, int id, const WCHAR *label, int style)
+{
+    ak_button_add(&cv, &bs, x + 3, y + 3, wide - 6, KEY_ROW - 6, id, label, style, 17);
+}
+
+static void paint_keyboard(int top)
+{
+    static WCHAR labels[128][2];
+    const int unit = (cv.w < 760 ? cv.w - 16 : 744) / 10, left = (cv.w - unit * 10) / 2;
+    int r, i, x, y;
+    for (r = 0; r < 4; ++r) {
+        const char *row = layers[symbols][shifted][r];
+        const int n = (int)lstrlenA(row);
+        y = top + r * KEY_ROW;
+        x = left + (10 - n) * unit / 2;
+        for (i = 0; i < n; ++i, x += unit) {
+            const unsigned char c = (unsigned char)row[i];
+            labels[c][0] = c;
+            key(x, y, unit, ID_KEY + c, labels[c], AK_NORMAL);
+        }
+    }
+    y = top + 4 * KEY_ROW;
+    key(left, y, unit * 2, ID_SYMBOLS, symbols ? L"abc" : L"#+=", AK_NORMAL);
+    key(left + unit * 2, y, unit * 2, ID_SHIFT, L"Shift", shifted ? AK_PRIMARY : AK_NORMAL);
+    key(left + unit * 4, y, unit * 3, ID_KEY + ' ', L"간격", AK_NORMAL);
+    key(left + unit * 7, y, unit * 3 / 2, ID_BACK, L"지움", AK_NORMAL);
+    key(left + unit * 7 + unit * 3 / 2, y, unit * 3 - unit * 3 / 2, ID_UNLOCK, L"Enter", AK_PRIMARY);
+}
+
 static void paint_lock(void)
 {
     static const WCHAR *const days = L"일월화수목금토";
@@ -151,10 +192,16 @@ static void paint_lock(void)
     ak_cat(date, 32, L"요일");
 
     ak_gradient(&cv, 0, 0, cv.w, cv.h, 0, 0x1B2340, 0x07080F);
-    ak_text(&cv, 0, top, cv.w, 100, clock, 88, AK_SEMIBOLD, 0xFFFFFF, DT_CENTER);
-    ak_text(&cv, 0, top + 108, cv.w, 30, date, 20, 0, 0xC8CCDC, DT_CENTER);
-
     y = cv.h / 2;
+    if (keyboard) {                                       /* the keys take the lower part; no clock */
+        y = cv.h - 5 * KEY_ROW - 8 - 260;
+        if (y < 48) y = 48;
+        paint_keyboard(cv.h - 5 * KEY_ROW - 8);
+    } else {
+        ak_text(&cv, 0, top, cv.w, 100, clock, 88, AK_SEMIBOLD, 0xFFFFFF, DT_CENTER);
+        ak_text(&cv, 0, top + 108, cv.w, 30, date, 20, 0, 0xC8CCDC, DT_CENTER);
+        ak_button_add(&cv, &bs, cv.w - 160, cv.h - 56, 140, 38, ID_KEYBOARD, L"화면 키보드", AK_NORMAL, 14);
+    }
     ak_circle(&cv, (float)cx, (float)y, 38.0f, 0x3A4670);
     initial[0] = user[0] >= 'a' && user[0] <= 'z' ? (WCHAR)(user[0] - 32) : user[0];
     ak_text(&cv, cx - 38, y - 38, 76, 76, initial, 32, AK_SEMIBOLD, 0xFFFFFF, DT_CENTER);
@@ -176,6 +223,24 @@ static void paint_change(void)
     ak_text(&cv, 24, 214, cv.w - 48, 22, message, 13, 0, message_bad ? AK_DANGER : AK_MUTED, DT_LEFT);
     ak_button_add(&cv, &bs, cv.w - 224, 244, 96, 36, ID_CLOSE, L"닫기", AK_NORMAL, 14);
     ak_button_add(&cv, &bs, cv.w - 120, 244, 96, 36, ID_CHANGE, L"바꾸기", AK_PRIMARY, 14);
+}
+
+/* One typed character, from the keyboard or from the lock screen's own keys. */
+static void type(HWND w, WPARAM c)
+{
+    field *f = &fields[mode == MODE_LOCK ? 0 : focus];
+    if (mode == MODE_ACCOUNTS && (focus == F_NAME || focus == F_ADMIN) && c != '\b') {
+        WCHAR ch = (WCHAR)c;
+        if (ch >= 'A' && ch <= 'Z') ch += 32;
+        if (((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') && f->len < 31) {
+            f->text[f->len++] = ch;
+            message = L"";
+        }
+    } else if (c >= 0x20 && c != 0x7F && f->len < TYPED_MAX) {
+        f->text[f->len++] = (WCHAR)c;
+        message = L"";
+    } else if (c == '\b' && f->len) f->text[--f->len] = 0;
+    InvalidateRect(w, NULL, FALSE);
 }
 
 static void load_people(void)
@@ -284,6 +349,12 @@ static void paint_accounts(void)
 
 static void command(HWND w, int id)
 {
+    if (id >= ID_KEY) { type(w, (WPARAM)(id - ID_KEY)); shifted = 0; return; }
+    if (id == ID_BACK) { type(w, '\b'); return; }
+    if (id == ID_KEYBOARD) keyboard = 1;
+    else if (id == ID_SHIFT) shifted = !shifted;
+    else if (id == ID_SYMBOLS) symbols = !symbols;
+    if (id == ID_KEYBOARD || id == ID_SHIFT || id == ID_SYMBOLS) { InvalidateRect(w, NULL, FALSE); return; }
     if (id == ID_UNLOCK) unlock(w);
     else if (id == ID_CHANGE && !done_ok) change_password(w);
     else if (id == ID_ADD) add_user(w);
@@ -296,7 +367,6 @@ static void command(HWND w, int id)
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     int id, i;
-    field *f = &fields[mode == MODE_LOCK ? 0 : focus];
     switch (m) {
     case WM_CREATE: SetTimer(w, 1, 500, NULL); return 0;
     case WM_TIMER:
@@ -323,18 +393,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
     }
     case WM_CHAR:
         if (GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) return 0;   /* Win shortcuts type nothing */
-        if (mode == MODE_ACCOUNTS && (focus == F_NAME || focus == F_ADMIN) && wp != '\b') {
-            WCHAR c = (WCHAR)wp;
-            if (c >= 'A' && c <= 'Z') c += 32;
-            if (((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') && f->len < 31) {
-                f->text[f->len++] = c;
-                message = L"";
-            }
-        } else if (wp >= 0x20 && wp != 0x7F && f->len < TYPED_MAX) {
-            f->text[f->len++] = (WCHAR)wp;
-            message = L"";
-        } else if (wp == '\b' && f->len) f->text[--f->len] = 0;
-        InvalidateRect(w, NULL, FALSE);
+        type(w, wp);
         return 0;
     case WM_KEYDOWN:
         if (wp == VK_RETURN) submit(w);
@@ -424,6 +483,7 @@ int main(void)
                             GetSystemMetrics(SM_CYSCREEN), NULL, NULL, wc.hInstance, NULL);
     }
     if (!w) return 1;
+    keyboard = GetSystemMetrics(SM_CONVERTIBLESLATEMODE) == 0;        /* tablet mode */
     ShowWindow(w, SW_SHOW);
     SetForegroundWindow(w);
     SetFocus(w);

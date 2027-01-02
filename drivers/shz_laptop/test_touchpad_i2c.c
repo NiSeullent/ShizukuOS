@@ -357,8 +357,8 @@ static void replaying_bus(void) {
 }
 struct touched {unsigned events;uint16_t x,y;uint8_t down;};
 static struct touched finger;
-static void on_screen(void *context,uint16_t x,uint16_t y,uint8_t down) {
-    (void)context;++finger.events;finger.x=x;finger.y=y;finger.down=down;
+static void on_screen(void *context,uint16_t id,uint16_t x,uint16_t y,uint8_t state) {
+    (void)context;(void)id;++finger.events;finger.x=x;finger.y=y;finger.down=state==1;
 }
 static const struct shz_i2ctp_sink both={&out,on_event,on_screen};
 /* A device the firmware declares: only its address is used. */

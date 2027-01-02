@@ -471,6 +471,7 @@ DLLAPI int WINAPI GetSystemMetricsForDpi(int index, UINT dpi)
     case SM_CXFULLSCREEN: case SM_CYFULLSCREEN: case SM_CXMAXIMIZED: case SM_CYMAXIMIZED: case SM_CXMAXTRACK: case SM_CYMAXTRACK:
     case SM_CMONITORS: case SM_MOUSEPRESENT: case SM_CMOUSEBUTTONS: case SM_MOUSEWHEELPRESENT: case SM_SWAPBUTTON: case SM_SAMEDISPLAYFORMAT:
     case SM_ARRANGE: case SM_REMOTESESSION: case SM_DEBUG: case SM_NETWORK: case SM_SLOWMACHINE: case SM_MIDEASTENABLED: case SM_DBCSENABLED:
+    case SM_TABLETPC: case SM_DIGITIZER: case SM_MAXIMUMTOUCHES: case SM_CONVERTIBLESLATEMODE: case SM_SYSTEMDOCKED:
         return v;
     default:
         return scale(v, dpi);
@@ -755,25 +756,7 @@ DLLAPI HPOWERNOTIFY WINAPI RegisterSuspendResumeNotification(HANDLE recipient, D
 }
 DLLAPI BOOL WINAPI UnregisterSuspendResumeNotification(HPOWERNOTIFY h) { return notif_remove((HANDLE)h, 3); }
 
-/* ---------------------------------------------------------------- pointer (touch/pen) devices: none exist */
-DLLAPI BOOL WINAPI GetPointerDevices(UINT32 *count, POINTER_DEVICE_INFO *devs)
-{
-    (void)devs;
-    if (!count) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    *count = 0;
-    return TRUE;
-}
-DLLAPI BOOL WINAPI GetPointerDevice(HANDLE dev, POINTER_DEVICE_INFO *info) { (void)dev; (void)info; SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-DLLAPI BOOL WINAPI GetPointerType(UINT32 id, POINTER_INPUT_TYPE *type) { (void)id; (void)type; SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-DLLAPI BOOL WINAPI GetPointerPenInfo(UINT32 id, POINTER_PEN_INFO *info) { (void)id; (void)info; SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-DLLAPI BOOL WINAPI GetPointerTouchInfo(UINT32 id, POINTER_TOUCH_INFO *info) { (void)id; (void)info; SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-DLLAPI BOOL WINAPI GetPointerInfo(UINT32 id, POINTER_INFO *info) { (void)id; (void)info; SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-DLLAPI BOOL WINAPI RegisterPointerDeviceNotifications(HWND hwnd, BOOL range) { (void)range; return IsWindow(hwnd); }
-DLLAPI BOOL WINAPI CloseTouchInputHandle(HTOUCHINPUT h) { (void)h; SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
-DLLAPI BOOL WINAPI GetTouchInputInfo(HTOUCHINPUT h, UINT n, PTOUCHINPUT in, int cb) { (void)h; (void)n; (void)in; (void)cb; SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
-DLLAPI BOOL WINAPI RegisterTouchWindow(HWND hwnd, ULONG flags) { (void)flags; return IsWindow(hwnd); }
-DLLAPI BOOL WINAPI UnregisterTouchWindow(HWND hwnd) { return IsWindow(hwnd); }
-DLLAPI BOOL WINAPI IsTouchWindow(HWND hwnd, PULONG flags) { (void)hwnd; if (flags) *flags = 0; return FALSE; }
+/* ---------------------------------------------------------------- mouse as a pointer (touch itself: user32_touch.c) */
 DLLAPI BOOL WINAPI EnableMouseInPointer(BOOL enable) { if (!enable) return TRUE; SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
 DLLAPI BOOL WINAPI IsMouseInPointerEnabled(void) { return FALSE; }
 

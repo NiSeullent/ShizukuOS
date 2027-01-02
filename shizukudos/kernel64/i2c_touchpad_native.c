@@ -7,6 +7,7 @@
 #include "pci.h"
 #include "laptop_input_native.h"
 #include "acpi_power.h"
+#include "gfx_touch.h"
 #include "../../drivers/shz_laptop/touchpad_i2c.h"
 #include "../../drivers/shz_laptop/acpi_i2c.h"
 
@@ -95,10 +96,10 @@ static void on_event(void *c, int32_t dx, int32_t dy, uint8_t buttons, int32_t w
     (void)c;
     g_publish(dx, dy, buttons, wheel);
 }
-static void on_touch(void *c, uint16_t x, uint16_t y, uint8_t down)
+static void on_touch(void *c, uint16_t id, uint16_t x, uint16_t y, uint8_t state)
 {
     (void)c;
-    g_touch(x, y, down);
+    g_touch(id, x, y, state);
 }
 
 static struct i2c_session *free_session(void)
@@ -124,6 +125,7 @@ static void opened(struct i2c_session *s, struct i2c_controller *k, int declared
             s->hid.screen ? "touch screen" : "touchpad", s->hid.hid.descriptor.vendor, s->hid.hid.descriptor.product,
             s->hid.address, k->bus_no, k->dev, k->fn);
     gin_hw_present(0);
+    if (s->hid.screen) gin_touch_present((int)shztouch_fingers(&s->hid.hid.layout));
 }
 /* Returns 1 when the declared device `n` is open now or cannot ever be. */
 static int open_declared(unsigned n)

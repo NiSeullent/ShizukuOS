@@ -435,6 +435,12 @@ def build_desktop(crt_obj):
 RUST_SHELL_TARGET = "x86_64-pc-windows-gnu"
 
 
+# cargo package -> the programs it gives: (name in the image, name cargo gives it). The shell starts SHZTOUCH and
+# SHZWIDGT when they are there. SHZUPTIM is the sample widget provider (docs/WIDGETS.md).
+RUST_PACKAGES = {"shz-shell": [("SHZSHELL.EXE", "shzshell.exe")], "shz-touch": [("SHZTOUCH.EXE", "shztouch.exe")],
+                 "shz-widgets": [("SHZWIDGT.EXE", "shzwidgets.exe"), ("SHZUPTIM.EXE", "shzuptime.exe")]}
+
+
 def build_rust_shell():
     """SHZSHELL.EXE, the ShizukuOS desktop (shell/: macRust's UI crate under ShizukuOS's own Win32 host, with Files and
     Settings). Kernel64 starts it as the desktop when it is in the image (kernel64/autorun.c). Without cargo and the
@@ -451,10 +457,11 @@ def build_rust_shell():
     env = dict(os.environ, CARGO_TARGET_DIR=str(target),
                # no link time stamp and no build-machine paths: two builds give the same file
                RUSTFLAGS=f"-C link-arg=-Wl,--no-insert-timestamp --remap-path-prefix={root}=shell")
-    subprocess.run([cargo, "build", "--release", "--locked", "--target", RUST_SHELL_TARGET, "-p", "shz-shell"],
-                   cwd=root, env=env, check=True)
-    exe = target / RUST_SHELL_TARGET / "release" / "shzshell.exe"
-    return exe, {"SHZSHELL.EXE": sha256_file(exe)}
+    subprocess.run([cargo, "build", "--release", "--locked", "--target", RUST_SHELL_TARGET,
+                    *[a for package in RUST_PACKAGES for a in ("-p", package)]], cwd=root, env=env, check=True)
+    exes = {image: target / RUST_SHELL_TARGET / "release" / built
+            for programs in RUST_PACKAGES.values() for image, built in programs}
+    return exes, {image: sha256_file(exe) for image, exe in exes.items()}
 
 
 CLANGXX = "clang++"
@@ -711,6 +718,7 @@ def main():
     packed = {path.upper() for path, _ in files}     # wineport may already pack NotoSans.ttf (same pinned file)
     files += [f for f in load_gfxlibs().font_files(gfx.tree) if f[0].upper() not in packed]
     files += design_files()
+    files += [(f"\\SHZ\\WIDGETS\\{p.name}", p.read_bytes()) for p in sorted((REPO / "shell" / "widgets").glob("*.widget"))]
     files += vm_firmware()
     files += service_files()
     files += sound_files()
@@ -749,10 +757,11 @@ def main():
     if rust_shell is not None:
         packed_dlls = {p.rsplit("\\", 1)[-1].lower(): d for p, d in files
                        if p.upper().startswith("\\SHZ\\SYS64\\") and p.upper().endswith(".DLL")}
-        bad = import_audit.audit(rust_shell.read_bytes(), packed_dlls)
-        if bad:
-            raise RuntimeError("SHZSHELL.EXE has unresolved imports: " + ", ".join(bad))
-        files.append(("\\SHZ\\SYS64\\SHZSHELL.EXE", rust_shell.read_bytes()))
+        for name, exe in rust_shell.items():
+            bad = import_audit.audit(exe.read_bytes(), packed_dlls)
+            if bad:
+                raise RuntimeError(f"{name} has unresolved imports: " + ", ".join(bad))
+            files.append((f"\\SHZ\\SYS64\\{name}", exe.read_bytes()))
     files += webkit_browser_files({path.upper() for path, _ in files})
     data_dir = W64 / "tests" / "data"
     if data_dir.exists():

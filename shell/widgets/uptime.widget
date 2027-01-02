@@ -1,0 +1,5 @@
+widget = 1
+id = sample.uptime
+name = 가동 시간 (예제)
+exe = C:\SHZ\SYS64\SHZUPTIM.EXE
+sizes = s,m

@@ -145,6 +145,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "shz-overlay"
+version = "0.10.1"
+dependencies = [
+ "macrust-ui",
+ "windows",
+]
+
+[[package]]
 name = "shz-shell"
 version = "0.10.1"
 dependencies = [
@@ -158,6 +166,25 @@ dependencies = [
 [[package]]
 name = "shz-theme"
 version = "0.1.0"
+
+[[package]]
+name = "shz-touch"
+version = "0.10.1"
+dependencies = [
+ "macrust-ui",
+ "shz-overlay",
+ "windows",
+]
+
+[[package]]
+name = "shz-widgets"
+version = "0.10.1"
+dependencies = [
+ "macrust-ui",
+ "shz-overlay",
+ "windows",
+ "zune-jpeg",
+]
 
 [[package]]
 name = "simd-adler32"

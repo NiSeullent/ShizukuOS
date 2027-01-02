@@ -322,6 +322,13 @@ static void play_at(int n, int paused, long long start)
     shzm_get_info(player, &info);
     if (info.title[0]) ak_copy(tracks[n].title, SHZM_TEXT, info.title);
     if (!info.has_cover || !shzm_thumbnail(tracks[n].path, 380, 380, &cover, &cover_w, &cover_h)) cover = NULL;
+    {   /* the window's title names the track (the Dock, the switcher and the music widget show it) */
+        WCHAR t[MAX_PATH + 16];
+        if (tracks[n].title[0]) ak_copy(t, MAX_PATH, tracks[n].title);
+        else display_name(t, MAX_PATH, tracks[n].path);
+        ak_cat(t, MAX_PATH + 16, L" - 음악");
+        SetWindowTextW(wnd, t);
+    }
     filter();
     printf("MUSIC PLAY index=%d paused=%d start=%lld\n", n, paused, start);
 }
@@ -752,6 +759,13 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         printf("MUSIC MEDIAKEY id=%d\n", (int)wp);
         InvalidateRect(w, NULL, FALSE);
         return 0;
+    case WM_APPCOMMAND:                 /* the music widget's buttons: same as the media keys */
+        id = GET_APPCOMMAND_LPARAM(lp) == APPCOMMAND_MEDIA_PLAY_PAUSE ? ID_PLAY
+             : GET_APPCOMMAND_LPARAM(lp) == APPCOMMAND_MEDIA_NEXTTRACK ? ID_NEXT
+             : GET_APPCOMMAND_LPARAM(lp) == APPCOMMAND_MEDIA_PREVIOUSTRACK ? ID_PREV : 0;
+        if (!id) break;
+        SendMessageW(w, WM_HOTKEY, (WPARAM)id, 0);
+        return TRUE;
     case WM_DESTROY:
         KillTimer(w, 1);
         save_state();

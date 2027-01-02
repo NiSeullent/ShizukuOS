@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * Bus-independent HID input (see hid_input.h): keyboards, mice, game controllers and touch screens from their report
- * descriptors. A touch screen's first finger is the pointer with the left button held. Media keys (Consumer page), of a
- * keyboard or of headphones, are passed on as the keys a PS/2 keyboard sends for them. */
+ * descriptors. A touch screen's fingers go to gfx_touch.c, which turns them into pointer messages, gestures and clicks.
+ * Media keys (Consumer page), of a keyboard or of headphones, are passed on as the keys a PS/2 keyboard sends for them. */
 #include "hid_input.h"
 
 #ifdef SHZ_STANDALONE
 #include "pad.h"
 #include "laptop_input_native.h"
+#include "gfx_touch.h"
 #include "../../drivers/shz_laptop/gamepad.h"
 #include "../../drivers/shz_laptop/touch.h"
 #include "../../drivers/xhci_usb/hid_keyboard.h"
@@ -14,7 +15,7 @@
 #define HID_DEVICES 8u
 
 struct hid_device {
-    uint8_t used, keyboard, mouse, sony, numbered, touch;
+    uint8_t used, keyboard, mouse, sony, numbered, touch;     /* touch: fingers the screen reports, 0: no screen */
     uint8_t consumer, media;            /* has media keys; which of g_media[] are held */
     struct shztouch_state finger;
     uint8_t buttons;                    /* mouse buttons held */
@@ -27,6 +28,18 @@ struct hid_device {
 };
 static struct hid_device g_hid[HID_DEVICES];
 static kmutex_t g_hid_lock;             /* slot allocation between transports */
+
+/* Fingers of the attached touch screens: the most one of them reports. */
+static int touch_fingers(void)
+{
+    unsigned i;
+    int n = 0;
+    for (i = 0; i < HID_DEVICES; ++i)
+        if (g_hid[i].used && g_hid[i].touch > n) n = g_hid[i].touch;
+    return n;
+}
+/* Contact identifiers of two screens never meet. */
+static uint32_t touch_id(const struct hid_device *d, uint16_t id) { return ((uint32_t)(d - g_hid + 1) << 16) | id; }
 
 static void key_out(void *c, uint8_t scan, uint32_t prefix, int up)
 {
@@ -95,7 +108,8 @@ int k64_hid_attach(const uint8_t *descriptor, uint32_t length, uint16_t vendor, 
         d->numbered = d->layout.numbered;
         d->keyboard = d->layout.keyboard && has_field(&d->layout, 7u, 0);
         d->mouse = d->layout.pointer && has_field(&d->layout, 1u, 0x30u) && has_field(&d->layout, 1u, 0x31u);
-        d->touch = d->layout.touchscreen && has_field(&d->layout, 0x0du, 0x42u) && has_field(&d->layout, 1u, 0x30u);
+        d->touch = d->layout.touchscreen && has_field(&d->layout, 0x0du, 0x42u) && has_field(&d->layout, 1u, 0x30u)
+                       ? (uint8_t)shztouch_fingers(&d->layout) : 0;
         d->consumer = has_field(&d->layout, HID_CONSUMER, 0);
     } else if (sony) d->numbered = 1;
     if (sony || (parsed && d->layout.gamepad)) {
@@ -111,7 +125,10 @@ int k64_hid_attach(const uint8_t *descriptor, uint32_t length, uint16_t vendor, 
     }
     if (d->keyboard) gin_hw_present(1);
     if (d->mouse || d->touch) gin_hw_present(0);
-    if (d->touch) kprintf("K64 hid: touch screen %04x:%04x\n", vendor, product);
+    if (d->touch) {
+        kprintf("K64 hid: touch screen %04x:%04x, %u fingers\n", vendor, product, (unsigned)d->touch);
+        gin_touch_present(touch_fingers());
+    }
     d->leds = 0xff;
     if (d->slot >= 0)
         kprintf("K64 hid: controller %04x:%04x in slot %d\n", vendor, product, d->slot);
@@ -219,14 +236,13 @@ void k64_hid_input(int id, const uint8_t *report, uint32_t length)
                                 : shzpad_hid_input(&d->layout, report, length, &d->pad);
         if (got) { pad_publish(d); if (d->sony) return; }
     }
-    if (d->touch && shztouch_report(&d->layout, report, length, &d->finger)) {
-        /* a touch screen reports panel coordinates: undo rotation and scaling */
-        int32_t tx = (int32_t)((uint32_t)d->finger.x * (g_fb.phys_w - 1u) / 0xffffu);
-        int32_t ty = (int32_t)((uint32_t)d->finger.y * (g_fb.phys_h - 1u) / 0xffffu);
-        gfx_fb_from_physical(&tx, &ty);
-        d->buttons = d->finger.down;
-        gin_hw_pointer(tx, ty, 1, k64_lin_buttons(), 0);
-        return;
+    if (d->touch) {
+        struct shztouch_contact c[SHZ_HID_CONTACTS];
+        const uint32_t n = shztouch_report(&d->layout, report, length, &d->finger, c);
+        for (i = 0; i < n; ++i)
+            gin_touch_report(touch_id(d, c[i].id), (int32_t)((uint32_t)c[i].x * (g_fb.phys_w - 1u) / 0xffffu),
+                             (int32_t)((uint32_t)c[i].y * (g_fb.phys_h - 1u) / 0xffffu), c[i].down);
+        if (n) return;
     }
     if (!d->keyboard && !d->mouse && !d->consumer) return;
     if (shz_hid_decode(&d->layout, report, length, v, SHZ_HID_FIELDS, &count) != SHZ_DRIVER_OK) return;
@@ -273,6 +289,11 @@ void k64_hid_detach(int id)
     }
     if (d->slot >= 0) k64_pad_detach(d->slot);
     d->used = 0;
+    if (d->touch) {
+        unsigned i;
+        for (i = 0; i < d->finger.count; ++i) gin_touch_cancel(touch_id(d, d->finger.finger[i].id));
+        gin_touch_present(touch_fingers());
+    }
 }
 
 #else  /* Supervisor profile: no devices are passed through */

@@ -42,49 +42,56 @@ int main(void)
 {
     static struct shz_hid_layout l;
     struct shztouch_state s;
+    struct shztouch_contact o[SHZ_HID_CONTACTS];
     const struct contact none = { 0, 0, 0, 0 };
     uint8_t r[64];
     uint32_t n, i, seed = 1;
     CHECK(shz_hid_parse_report(screen, sizeof screen, &l) == SHZ_DRIVER_OK);
     CHECK(l.touchscreen && !l.touchpad && l.pointer && l.numbered);
+    CHECK(shztouch_fingers(&l) == 2);
     memset(&s, 0, sizeof s);
 
     n = frame(r, (struct contact){ 1, 3, 0, 2999 }, none, 1);
-    CHECK(shztouch_report(&l, r, n, &s) == 1 && s.down && s.id == 3 && s.x == 0 && s.y == 0xffff);
-    CHECK(shztouch_report(&l, r, n, &s) == 0);                              /* nothing moved */
+    CHECK(shztouch_report(&l, r, n, &s, o) == 1 && o[0].down && o[0].id == 3 && o[0].x == 0 && o[0].y == 0xffff);
+    CHECK(shztouch_report(&l, r, n, &s, o) == 0);                           /* nothing moved */
     n = frame(r, (struct contact){ 1, 3, 4095, 0 }, none, 1);
-    CHECK(shztouch_report(&l, r, n, &s) == 1 && s.down && s.x == 0xffff && s.y == 0);
+    CHECK(shztouch_report(&l, r, n, &s, o) == 1 && o[0].down && o[0].x == 0xffff && o[0].y == 0);
     n = frame(r, (struct contact){ 1, 3, 2048, 1500 }, (struct contact){ 1, 7, 10, 10 }, 2);
-    CHECK(shztouch_report(&l, r, n, &s) == 1 && s.id == 3 && s.x > 32000 && s.x < 33500);
-    n = frame(r, (struct contact){ 1, 7, 20, 20 }, none, 0);                /* later part of a split frame */
-    CHECK(shztouch_report(&l, r, n, &s) == 0 && s.down && s.id == 3);
+    CHECK(shztouch_report(&l, r, n, &s, o) == 2 && o[0].id == 3 && o[1].id == 7 && o[1].down && s.count == 2);
     n = frame(r, (struct contact){ 0, 3, 2048, 1500 }, (struct contact){ 1, 7, 30, 30 }, 2);
-    CHECK(shztouch_report(&l, r, n, &s) == 1 && !s.down && s.x > 32000);    /* position stays */
-    CHECK(shztouch_report(&l, r, n, &s) == 0 && !s.down);                   /* the resting finger does not click */
-    n = frame(r, (struct contact){ 1, 7, 900, 900 }, none, 1);
-    CHECK(shztouch_report(&l, r, n, &s) == 0 && !s.down);                   /* nor when it moves alone */
+    CHECK(shztouch_report(&l, r, n, &s, o) == 2 && !o[0].down && o[0].x > 32000 && o[1].down && s.count == 1);
     n = frame(r, (struct contact){ 0, 7, 900, 900 }, none, 1);
-    CHECK(shztouch_report(&l, r, n, &s) == 0 && !s.down && !s.wait_lift);   /* the glass is clear again */
+    CHECK(shztouch_report(&l, r, n, &s, o) == 1 && !o[0].down && o[0].id == 7 && s.count == 0);
+    CHECK(shztouch_report(&l, r, n, &s, o) == 0);                           /* a lift is reported once */
     /* an unused slot (id 0, count says one finger) never lifts contact 0 */
     n = frame(r, (struct contact){ 1, 0, 100, 100 }, none, 1);
-    CHECK(shztouch_report(&l, r, n, &s) == 1 && s.down && s.id == 0);
-    CHECK(shztouch_report(&l, r, n, &s) == 0 && s.down);
+    CHECK(shztouch_report(&l, r, n, &s, o) == 1 && o[0].down && o[0].id == 0);
+    CHECK(shztouch_report(&l, r, n, &s, o) == 0 && s.count == 1);
     n = frame(r, (struct contact){ 0, 0, 100, 100 }, none, 1);
-    CHECK(shztouch_report(&l, r, n, &s) == 1 && !s.down);
+    CHECK(shztouch_report(&l, r, n, &s, o) == 1 && !o[0].down && s.count == 0);
+    /* a split frame: three fingers over two reports */
+    n = frame(r, (struct contact){ 1, 1, 10, 10 }, (struct contact){ 1, 2, 20, 20 }, 3);
+    CHECK(shztouch_report(&l, r, n, &s, o) == 2 && s.remaining == 1);
+    n = frame(r, (struct contact){ 1, 9, 30, 30 }, (struct contact){ 0, 1, 0, 0 }, 0);
+    CHECK(shztouch_report(&l, r, n, &s, o) == 1 && o[0].id == 9 && s.count == 3 && s.remaining == 0);
+    n = frame(r, (struct contact){ 1, 9, 40, 40 }, none, 0);               /* nothing is expected any more */
+    CHECK(shztouch_report(&l, r, n, &s, o) == 0 && s.count == 3);
+    memset(&s, 0, sizeof s);
 
     n = frame(r, (struct contact){ 1, 1, 100, 100 }, none, 1);
-    CHECK(shztouch_report(&l, r, n - 1, &s) == 0 && !s.down);               /* short report */
+    CHECK(shztouch_report(&l, r, n - 1, &s, o) == 0 && !s.count);           /* short report */
     n = frame(r, (struct contact){ 1, 1, 5000, 100 }, none, 1);
-    CHECK(shztouch_report(&l, r, n, &s) == 0 && !s.down);                   /* outside the logical range */
+    CHECK(shztouch_report(&l, r, n, &s, o) == 0 && !s.count);               /* outside the logical range */
     r[0] = 2;
-    CHECK(shztouch_report(&l, r, 6, &s) == 0);                              /* the mouse report */
-    CHECK(shztouch_report(&l, r, 0, &s) == 0);
+    CHECK(shztouch_report(&l, r, 6, &s, o) == 0);                           /* the mouse report */
+    CHECK(shztouch_report(&l, r, 0, &s, o) == 0);
 
     for (i = 0; i < 100000; ++i) {
         uint32_t k;
         for (k = 0; k < sizeof r; ++k) { seed = seed * 1103515245u + 12345u; r[k] = (uint8_t)(seed >> 16); }
         if (i & 1) r[0] = 1;
-        (void)shztouch_report(&l, r, (i % 3u) ? 14u : seed % sizeof r, &s);
+        CHECK(shztouch_report(&l, r, (i % 3u) ? 14u : seed % sizeof r, &s, o) <= SHZ_HID_CONTACTS);
+        CHECK(s.count <= SHZ_HID_CONTACTS);
     }
     printf("HID touch screen: %u assertions PASS\n", checks);
     return 0;

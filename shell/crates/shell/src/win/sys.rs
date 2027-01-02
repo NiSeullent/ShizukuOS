@@ -13,6 +13,7 @@ use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, Lo
 use windows::Win32::System::Shutdown::{
     EWX_POWEROFF, EWX_REBOOT, EXIT_WINDOWS_FLAGS, ExitWindowsEx, SHUTDOWN_REASON,
 };
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CONVERTIBLESLATEMODE};
 use windows::Win32::System::Threading::{
     CreateProcessW, GetCurrentProcess, OpenProcessToken, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW,
 };
@@ -351,4 +352,11 @@ pub fn set_system_sounds(on: bool) {
             log(format!("the sound scheme was not changed: {e}"));
         }
     }
+}
+
+/// Is the machine used as a tablet? Windows' SM_CONVERTIBLESLATEMODE is 0 in
+/// slate mode, which ShizukuOS keeps while tablet mode is on.
+pub fn tablet_mode() -> bool {
+    // SAFETY: plain queries.
+    unsafe { GetSystemMetrics(SM_CONVERTIBLESLATEMODE) == 0 }
 }

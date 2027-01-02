@@ -23,9 +23,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey, VK_A,
     VK_BACK, VK_CONTROL, VK_D, VK_DELETE, VK_DOWN, VK_E, VK_END, VK_ESCAPE, VK_HOME, VK_I, VK_L, VK_LEFT, VK_LWIN, VK_MENU, VK_N,
     VK_NEXT, VK_PRIOR, VK_R, VK_RETURN, VK_RIGHT, VK_RWIN, VK_S, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP,
+    VK_K, VK_T, VK_W,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, KillTimer, MA_NOACTIVATE, RegisterWindowMessageW, SM_CXSCREEN, SM_CYSCREEN, SetForegroundWindow, SetTimer, WINDOW_EX_STYLE, WM_CHAR, WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN,
+    GetCursorPos, GetSystemMetrics, KillTimer, HWND_BROADCAST, MA_NOACTIVATE, PostMessageW, RegisterWindowMessageW, SM_CXSCREEN, SM_CYSCREEN, SetForegroundWindow, SetTimer, WINDOW_EX_STYLE, WM_CHAR, WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN, WM_SETTINGCHANGE,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SYSKEYDOWN,
     WM_TIMER, WS_EX_NOACTIVATE,
 };
@@ -39,6 +40,17 @@ use super::overview::{Card, Overview};
 use super::settings::{self, Settings};
 use super::surface::{CLASS, DOCK_CLASS, MENUBAR_CLASS, Surface};
 use super::{fonts, sys, tasks, theme, wallpaper};
+
+/// Tells the companion programs, by the registered message they listen for.
+fn broadcast(name: &str) {
+    unsafe {
+        let msg = RegisterWindowMessageW(&windows::core::HSTRING::from(name));
+        let _ = PostMessageW(Some(HWND_BROADCAST), msg, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// How much larger the desktop is drawn for fingers.
+const TABLET_SCALE: f32 = 1.3;
 
 const HK_WIN: i32 = 1;
 const HK_SEARCH: i32 = 2;
@@ -67,6 +79,9 @@ const HK_ZOOM_IN: i32 = 24;
 const HK_ZOOM_OUT: i32 = 25;
 const HK_ZOOM_OFF: i32 = 26;
 const HK_FILTER: i32 = 27;
+const HK_WIDGETS: i32 = 28;
+const HK_TABLET: i32 = 29;
+const HK_KEYBOARD: i32 = 30;
 const VK_C: u16 = 0x43;
 const VK_OEM_PLUS: u16 = 0xBB;
 const VK_OEM_MINUS: u16 = 0xBD;
@@ -141,6 +156,9 @@ pub struct Shell {
     icons: Icons,
     screen: (i32, i32),
     scale: f32,
+    /// The scale of the screen alone, without tablet mode.
+    base_scale: f32,
+    tablet: bool,
     desktop: Desktop,
     wallpaper_drawn: bool,
     vibrancy: Option<Vibrancy>,
@@ -287,6 +305,8 @@ impl Shell {
             icons: Icons::default(),
             screen,
             scale,
+            base_scale: scale,
+            tablet: false,
             wallpaper_drawn: false,
             vibrancy: None,
             bar: MenuBar::new(),
@@ -348,6 +368,7 @@ impl Shell {
             SetTimer(Some(self.bar_s.hwnd), TIMER_STATUS, 500, None);
             SetTimer(Some(self.bar_s.hwnd), TIMER_CORNER, 150, None);
         }
+        self.follow_tablet_mode();
         // Keyboard, mouse and screen settings last until sign-out: apply this account's choices again.
         if std::env::var_os("APPDATA").is_some_and(|a| std::path::PathBuf::from(a).join(r"ShizukuOS\ease.cfg").exists()) {
             self.ease("/apply");
@@ -366,6 +387,31 @@ impl Shell {
             u8::from(self.dock_s.shown && self.bar_s.shown),
         ));
         self.welcome();
+        // Tablet mode with the touch keyboard, and the widgets: programs of their
+        // own, so that neither can take the desktop down.
+        for exe in ["C:\\SHZ\\SYS64\\SHZTOUCH.EXE", "C:\\SHZ\\SYS64\\SHZWIDGT.EXE"] {
+            if std::path::Path::new(exe).exists() {
+                sys::spawn(exe, "");
+            }
+        }
+    }
+
+    /// Tablet mode came or went: finger-sized menu bar, Dock and panels.
+    fn follow_tablet_mode(&mut self) {
+        let tablet = sys::tablet_mode();
+        if tablet == self.tablet {
+            return;
+        }
+        self.tablet = tablet;
+        self.scale = if tablet { self.base_scale * TABLET_SCALE } else { self.base_scale };
+        self.dismiss();
+        let (w, h) = (self.screen.0 as f32, self.screen.1 as f32);
+        self.dock.set_screen(w, h, self.scale);
+        self.spot.set_screen(w, h, self.scale);
+        self.apps.set_screen(w, h, self.scale);
+        self.apply_work_area();
+        self.redraw();
+        sys::log(format!("tablet={}", u8::from(tablet)));
     }
 
     fn welcome(&mut self) {
@@ -383,7 +429,7 @@ impl Shell {
 
     fn register_keys(&mut self) {
         let win = MOD_WIN | MOD_NOREPEAT;
-        let keys: [(i32, HOT_KEY_MODIFIERS, u16); 26] = [
+        let keys: [(i32, HOT_KEY_MODIFIERS, u16); 29] = [
             (HK_WIN, win, VK_LWIN.0),
             (HK_SEARCH, win, VK_SPACE.0),
             (HK_APPS, MOD_CONTROL | MOD_NOREPEAT, VK_ESCAPE.0),
@@ -410,6 +456,11 @@ impl Shell {
             (HK_ZOOM_OUT, win, VK_OEM_MINUS),
             (HK_ZOOM_OFF, win, VK_ESCAPE.0),
             (HK_FILTER, win | MOD_CONTROL, VK_C),
+            // SHZTOUCH.EXE and SHZWIDGT.EXE act on these. Registered here so that Win used with them does not
+            // open the apps on release.
+            (HK_WIDGETS, win, VK_W.0),
+            (HK_TABLET, win | MOD_CONTROL, VK_T.0),
+            (HK_KEYBOARD, win | MOD_CONTROL, VK_K.0),
         ];
         let mut on = 0;
         for (id, m, vk) in keys {
@@ -1064,7 +1115,8 @@ impl Shell {
         }
         self.dismiss();
         self.screen = screen;
-        self.scale = scale_for(screen);
+        self.base_scale = scale_for(screen);
+        self.scale = if self.tablet { self.base_scale * TABLET_SCALE } else { self.base_scale };
         let (w, h) = (screen.0 as f32, screen.1 as f32);
         self.desktop.resize(screen.0, screen.1);
         self.load_wallpaper();
@@ -1393,6 +1445,9 @@ impl Shell {
             HK_SNIP => self.snip(""),
             HK_RECORD => self.snip("/record"),
             HK_RUN => self.toggle_search(),
+            HK_WIDGETS => broadcast("ShizukuOS.Widgets.TogglePanel"),
+            HK_TABLET => broadcast("ShizukuOS.TabletMode.Toggle"),
+            HK_KEYBOARD => broadcast("ShizukuOS.Keyboard.Toggle"),
             HK_LOCK => self.lock(),
             HK_ZOOM_IN => self.ease("/zoom-in"),
             HK_ZOOM_OUT => self.ease("/zoom-out"),
@@ -1418,7 +1473,9 @@ impl Shell {
                 }
             }
             TIMER_WIN => {
-                let other = (0x30..=0x5Au16).chain([VK_LEFT.0, VK_RIGHT.0, VK_UP.0, VK_DOWN.0, VK_TAB.0, VK_SPACE.0, VK_OEM_PLUS, VK_OEM_MINUS, VK_ESCAPE.0]).any(key_down);
+                let other = (0x30..=0x5Au16)
+                    .chain([VK_LEFT.0, VK_RIGHT.0, VK_UP.0, VK_DOWN.0, VK_TAB.0, VK_SPACE.0, VK_CONTROL.0, VK_SHIFT.0, VK_OEM_PLUS, VK_OEM_MINUS, VK_ESCAPE.0])
+                    .any(key_down);
                 if other {
                     self.win_pending = false;
                 }
@@ -2062,6 +2119,12 @@ impl Shell {
             return Some(LRESULT(0));
         }
         match msg {
+            WM_SETTINGCHANGE if hwnd == self.bar_s.hwnd => {
+                self.follow_tablet_mode();
+                self.pump();
+                self.render();
+                return Some(LRESULT(0));
+            }
             // Every top-level window is told; the shell lays out once.
             WM_DISPLAYCHANGE if hwnd == self.desktop.hwnd => self.screen_changed(),
             WM_PAINT if hwnd == self.desktop.hwnd => {

@@ -176,9 +176,10 @@ int shz_i2ctp_poll(struct shz_i2ctp *t) {
     }
     t->errors=0;
     if(t->screen) {
-        if(!shztouch_report(&t->hid.layout,t->report,(uint32_t)n,&t->finger))return SHZ_NO_EVENT;
-        t->buttons=t->finger.down;
-        t->sink.touch(t->sink.context,t->finger.x,t->finger.y,t->finger.down);
+        struct shztouch_contact c[SHZ_HID_CONTACTS];
+        uint32_t i,moved=shztouch_report(&t->hid.layout,t->report,(uint32_t)n,&t->finger,c);
+        if(!moved)return SHZ_NO_EVENT;
+        for(i=0;i<moved;i++)t->sink.touch(t->sink.context,c[i].id,c[i].x,c[i].y,c[i].down);
         ++t->events;
         return SHZ_DRIVER_OK;
     }
@@ -198,10 +199,15 @@ int shz_i2ctp_poll(struct shz_i2ctp *t) {
 }
 void shz_i2ctp_close(struct shz_i2ctp *t) {
     if(!t || !t->open)return;
-    if(t->buttons) {
+    if(t->screen) {
+        uint8_t i;
+        for(i=0;i<t->finger.count;i++)
+            t->sink.touch(t->sink.context,t->finger.finger[i].id,t->finger.finger[i].x,t->finger.finger[i].y,
+                          SHZ_I2CTP_LOST);
+        t->finger.count=0;
+    } else if(t->buttons) {
         t->buttons=0;
-        if(t->screen)t->sink.touch(t->sink.context,t->finger.x,t->finger.y,0);
-        else t->sink.event(t->sink.context,0,0,0,0);
+        t->sink.event(t->sink.context,0,0,0,0);
     }
     if(!t->screen)(void)shz_pointer_adapter_close(&t->adapter);
     t->open=0;

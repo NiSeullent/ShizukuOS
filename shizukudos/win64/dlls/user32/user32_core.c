@@ -453,6 +453,11 @@ DLLAPI LRESULT WINAPI DefWindowProcW(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         const LRESULT r = u32_def_mouse(hwnd, msg, wp, lp, &handled);
         if (handled) return r;
     }
+    if (msg >= WM_GESTURE && msg <= WM_POINTERCAPTURECHANGED) {
+        int handled;
+        const LRESULT r = u32_def_touch(hwnd, msg, wp, lp, &handled);
+        if (handled) return r;
+    }
     switch (msg) {
     case WM_NCCREATE: return TRUE;
     case WM_NCACTIVATE: return TRUE;

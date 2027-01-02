@@ -9,6 +9,8 @@
 #include "../../drivers/xhci_usb/hid_keyboard.h"
 #include "../../drivers/shz_laptop/ps2_touchpad.h"
 #include "i2c_touchpad_native.h"
+#include "gfx_touch.h"
+#include "../../drivers/shz_laptop/touchpad_i2c.h"
 #include "hid_input.h"
 #include "usb_xpad.h"
 #include "usb_sound.h"
@@ -48,7 +50,6 @@ static const struct xhcih_class *const g_classes[] = { &k64_xpad_class, &k64_ums
                                                         &k64_usbmidi_class, &k64_usbvideo_class, &k64_bt_usb_class };
 static struct k64_lin_status g_status;
 static volatile uint8_t g_i2c_buttons;            /* held on the I2C touchpad */
-static volatile uint8_t g_i2c_finger;             /* on the I2C touch screen: the left button */
 
 /* ---------------------------------------------------------------- xhci_ops: MMIO, coherent contiguous DMA, clock */
 static int op_read32(void *c, uint32_t off, uint32_t *v)
@@ -117,7 +118,7 @@ static const struct hidkbd_sink g_keys = { 0, key_out };
 static uint8_t all_buttons(void)
 {
     unsigned i;
-    uint8_t b = (uint8_t)(g_i2c_buttons | g_i2c_finger | k64_hid_buttons());
+    uint8_t b = (uint8_t)(g_i2c_buttons | k64_hid_buttons());
     for (i = 0; i < LIN_SOURCES; ++i)
         if (g_source[i].id) b |= g_source[i].buttons;
     return b;
@@ -135,12 +136,13 @@ static void on_i2c_pointer(int32_t dx, int32_t dy, uint8_t buttons, int32_t whee
     g_i2c_buttons = buttons;
     gin_hw_pointer(dx, dy, 0, all_buttons(), wheel);
 }
-static void on_i2c_touch(uint16_t x, uint16_t y, uint8_t down)
+static void on_i2c_touch(uint16_t id, uint16_t x, uint16_t y, uint8_t state)
 {
-    g_i2c_finger = down;
+    const uint32_t contact = 0x7F000000u | id;              /* apart from the USB screens' (device + 1) << 16 */
     if (!g_fb.width || !g_fb.height) return;
-    gin_hw_pointer((int32_t)((uint32_t)x * (g_fb.width - 1u) / 0xffffu),
-                   (int32_t)((uint32_t)y * (g_fb.height - 1u) / 0xffffu), 1, all_buttons(), 0);
+    if (state == SHZ_I2CTP_LOST) gin_touch_cancel(contact);
+    else gin_touch_report(contact, (int32_t)((uint32_t)x * (g_fb.phys_w - 1u) / 0xffffu),
+                          (int32_t)((uint32_t)y * (g_fb.phys_h - 1u) / 0xffffu), state);
 }
 /* Absolute devices (tablets, touch screens) cover the whole screen. */
 static int32_t scale(int32_t v, int32_t min, int32_t max, uint32_t pixels)
@@ -180,8 +182,10 @@ static void on_detached(void *c, uint32_t id)
     struct lin_controller *k = c;
     struct lin_source *s = source(k->base + id);
     if (!s) return;
-    if (s->keyboard) hidkbd_release(&s->kbd, &g_keys);
-    else if (s->buttons) {
+    if (s->keyboard) {
+        hidkbd_release(&s->kbd, &g_keys);
+        gin_hw_keyboard_gone();
+    } else if (s->buttons) {
         s->buttons = 0;
         gin_hw_pointer(0, 0, 0, all_buttons(), 0);
     }
