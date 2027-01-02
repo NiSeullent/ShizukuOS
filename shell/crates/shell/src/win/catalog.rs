@@ -56,6 +56,7 @@ pub const ALL: &[Program] = &[
     p("sudoku", "스도쿠", "C:\\SHZ\\SYS64\\SUDOKU.EXE", "", "sudoku puzzle 퍼즐 게임", false),
     p("vm", "가상 머신", "C:\\SHZ\\SYS64\\SHZVM.EXE", "", "vm virtual machine iso linux 가상머신 가상 머신 리눅스", false),
     p("ease", "손쉬운 사용", "C:\\SHZ\\SYS64\\EASE.EXE", "", "accessibility magnifier zoom invert night light sticky keys mouse keyboard 접근성 돋보기 확대 색 반전 회색조 야간 조명 고정 키 마우스 키보드 왼손", false),
+    p("events", "이벤트 뷰어", "C:\\SHZ\\SYS64\\EVENTS.EXE", "", "events eventvwr viewer log crash security 이벤트 로그 오류 충돌 문제 로그인 기록", false),
     p("terminal", "터미널", "C:\\SHZ\\SYS64\\CMD.EXE", "", "terminal cmd console 명령 콘솔", false),
     p("sandbox", "샌드박스", SANDBOX_EXE, "", "sandbox secure folder private 보안 폴더 비밀", false),
     p("settings", "설정", SELF_EXE, "--settings", "settings control 환경설정 테마", true),
