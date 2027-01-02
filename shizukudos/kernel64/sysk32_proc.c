@@ -8,8 +8,8 @@
  *  - Working set: the present user pages of the address space (page-table walk). Private bytes: committed non-image memory of
  *    the descriptors. Both peaks are exact: a working set / commit only shrinks when memory is unmapped, and the value is
  *    measured right before every unmap (k32_before_unmap) and at every query, so no maximum is missed.
- *  - VirtualLock: pages are made present and recorded per process; freeing the memory unlocks them. Nothing is ever paged out
- *    by Kernel64, so a locked page stays resident as documented.
+ *  - VirtualLock: pages are made present and recorded per process; freeing the memory unlocks them. The memory compressor
+ *    (vm_swap.c) skips a recorded page, so a locked page stays resident as documented.
  *  - Process and module lists come from the process table and the loader's module list.
  */
 #include "ipc.h"
@@ -429,6 +429,9 @@ int32_t k32_system_process_information(process_t *cur, uint64_t buf, uint64_t le
 #define MAX_VLOCKS 2048
 typedef struct { const process_t *p; int pid; uint64_t page; } vlock_t;                   /* p == 0: free */
 static vlock_t *vlocks;
+
+static int vlock_find(const process_t *p, uint64_t page);
+int k32_page_locked(const process_t *p, uint64_t page) { return vlock_find(p, page) >= 0; }
 
 static int vlock_find(const process_t *p, uint64_t page)
 {

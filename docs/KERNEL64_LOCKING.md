@@ -34,6 +34,15 @@
   프레임의 사용자 매핑은 항상 읽기 전용이다(`vm_map`이 `PT_W`를 지운다). 커널이 direct map으로 사용자 이미지 페이지에 쓸 때는
   반드시 `image_kpage`/`image_poke`를 쓴다. 쓰기 fault와 이 경로가 먼저 사본을 만든다. `pmm_free()`는 공유 프레임의 매핑 하나만 뺀다.
   `vm_lookup`으로 얻은 포인터에 직접 쓰면 다른 프로세스의 코드나 데이터를 바꾼다.
+- 메모리가 모자라면 오래 안 쓴 개인·스택 페이지를 압축해 메모리에 둔다(`vm_swap.c`, 디스크에는 쓰지 않는다. `shz.noswap`으로 끈다).
+  압축된 페이지의 PTE는 present가 아니고 `PT_SWAPPED`를 가진다. 그래서 `vm_lookup`은 0을 돌려주지만 비어 있는 것이 아니다. 새
+  페이지를 만들기 전에 `vm_swapped`를 보고 `vm_swap_in`으로 되살린다(`vm_map`은 압축 항목을 덮어쓰지 않는다). 압축 대상은 그
+  프로세스의 `vad_lock` 아래에서 고르므로, `vm_lookup`으로 얻은 사용자 페이지 포인터는 lock을 놓는 순간 무효다. TEB, PEB, 이미지,
+  view, `VirtualLock`한 페이지는 압축하지 않는다. 지금은 pageout 스레드를 BSP만 쓰는 구성(`shz.smp` 없음, `shz.smp=user`)에서만
+  띄운다. 시험: `win64/tests/t_swap.c`, `tests/test_k64_vm_lz.py`.
+- 커널 자신의 할당(프로그램 적재, 스레드 스택, 페이지 테이블)은 주소 공간 lock을 잡고 하므로 스스로 압축할 수 없다. 그래서 ring 3의
+  page fault는 여유 페이지가 pageout 기준의 절반보다 적으면 먼저 `vm_keep_reserve`로 조금 압축한다. 이 함수와 `vm_reclaim`은 주소 공간
+  lock 없이 부른다. 한 번 lock을 잡는 동안 보는 페이지(`SCAN_BATCH`)는 적게 둔다. 압축은 인터럽트를 끈 채 하므로 길면 시계가 늦어진다.
 
 ## 객체 잠금 (`ob_lock`)
 

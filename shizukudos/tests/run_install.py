@@ -5,7 +5,7 @@ verify the installed disk ON THE HOST, then boot the installed disk a second tim
 
 1. Build (--build): kbuild.py, win64/build.py (SHZSETUP.EXE), install/mkpayload.py --answer install/tests/install-test.ini.
 2. Install boot, QEMU TCG (no Supervisor, no VMX): Multiboot stub -> KERNEL64S.BIN + INSTALL.IMG, kernel command line
-   `shz.setup=auto`. Target: a 512 MiB RAM block device (QEMU ivshmem-plain at PCI 00:05.0) whose memory is the host file
+   `shz.setup=auto`. Target: a 2 GiB RAM block device (QEMU ivshmem-plain at PCI 00:05.0) whose memory is the host file
    target.img (memory-backend-file, share=on); a 256 MiB decoy at 00:06.0 must stay zero. Kernel64 runs its self-tests,
    then SHZSETUP.EXE, which selects the target by serial, installs, verifies, and requests shutdown.
    The RAM block device is the interim target until the AHCI/NVMe drivers (storage track) are merged.
@@ -43,7 +43,7 @@ INSTALL = BUILD / "install"
 OUT = INSTALL / "vm-test"
 K64S = BUILD / "kernel64s"
 ANSWER = SHZ / "install" / "tests" / "install-test.ini"
-TARGET_MIB, DECOY_MIB = 512, 256
+TARGET_MIB, DECOY_MIB = 2048, 256   # the ESP alone is 1 GiB (two 256 MiB update slots)
 cells = []
 
 
@@ -134,7 +134,7 @@ def install_boot(args):
     check("install boot: SHZSETUP.EXE exit code 0, no fault", bool(m) and m.group(1) == "0" and m.group(2) == "0",
           m.group(0) if m else "no exit line")
     check("install boot: the target was chosen by the answer file's serial selector",
-          "target: [0] ram0" in text or re.search(r"target: \[\d+\] ram0, 512 MiB, serial 'IVSHMEM-00:05.0'", text) is not None,
+          "target: [0] ram0" in text or re.search(r"target: \[\d+\] ram0, 2048 MiB, serial 'IVSHMEM-00:05.0'", text) is not None,
           [l for l in text.splitlines() if "target:" in l])
     check("install boot: Kernel64 self-tests before setup: 0 failures", "done, 0 self-test failure(s)" in text,
           [l for l in text.splitlines() if "self-test failure" in l or "FAIL" in l][:8])
@@ -144,6 +144,14 @@ def install_boot(args):
     check("install boot: decoy RAM disk (00:06.0) untouched", all_zero(decoy))
     decoy.unlink()
     return target, text
+
+
+DESKTOP_READY = "SHZ-SHELL READY"    # an installed disk starts the desktop (production profile, no self-tests)
+
+
+def started(text):
+    """The installed Kernel64 got all the way up: its desktop shell is ready, or (older profile) self-tests passed."""
+    return "PANIC" not in text and (DESKTOP_READY in text or "done, 0 self-test failure(s)" in text)
 
 
 def uefi_second_boot(args, target):
@@ -171,7 +179,8 @@ def uefi_second_boot(args, target):
     banner = "Supervisor loader (UEFI x64)"
 
     def done(t):
-        return banner in t and ("REFUSED" in t or "SHZ-EXIT" in t or "Handing over" in t or "self-test failure" in t)
+        return banner in t and ("REFUSED" in t or "SHZ-EXIT" in t or "Handing over" in t or "self-test failure" in t
+                               or DESKTOP_READY in t)
     rc, timed_out, secs, out = run_vm(cmd, serial, 900 if direct else 300, done)
     text = strip_ansi(serial.read_bytes()) if serial.exists() else ""
     (work / "qemu.txt").write_text(" ".join(str(c) for c in cmd) + "\n" + out)
@@ -183,8 +192,8 @@ def uefi_second_boot(args, target):
              "the loader in this tree has no Kernel64 direct boot (agent C2's boot manager is not merged); it "
              "started the Supervisor path, which needs Intel VMX: " + "; ".join(l for l in seen if "REFUSED" in l)[:300])
     else:
-        check("second boot UEFI: Kernel64 starts from the installed disk and finishes its self-tests",
-              "done, 0 self-test failure(s)" in text, seen or text[-600:])
+        check("second boot UEFI: Kernel64 starts from the installed disk and reaches the desktop",
+              started(text), seen or text[-600:])
     disk.unlink()
 
 
@@ -206,7 +215,7 @@ def bios_second_boot(args, target):
     try:
         ok = qemu.wait_for(serial, "->VBR", 120) or qemu.wait_for(serial, "FAIL:", 1)
         if esp_syslinux:
-            qemu.wait_for(serial, "SHZ-EXIT:", 900)          # syslinux menu (5 s) -> Kernel64 self-tests
+            qemu.wait_for(serial, DESKTOP_READY, 900)        # syslinux menu (5 s) -> Kernel64 -> desktop
         else:
             time.sleep(4)                                    # let the ESP boot sector print its message
         if proc.poll() is None:
@@ -240,8 +249,8 @@ def bios_second_boot(args, target):
               "SYSLINUX 6.04" in text, [l for l in text.splitlines() if "SYSLINUX" in l or "SHZ-MBR" in l][:4])
         check("second boot BIOS: the installed syslinux.cfg's default entry started the Kernel64 Multiboot stub",
               "SHZ-STUB: kernel" in text, [l for l in text.splitlines() if "SHZ-STUB" in l][:4])
-        check("second boot BIOS: Kernel64 starts from the installed disk and finishes its self-tests (SHZ-EXIT:0)",
-              "done, 0 self-test failure(s)" in text and bool(exit_m) and exit_m.group(1) == "0",
+        check("second boot BIOS: Kernel64 starts from the installed disk and reaches the desktop",
+              started(text) and not (exit_m and exit_m.group(1) != "0"),
               [l for l in text.splitlines() if "self-test failure" in l or "SHZ-EXIT" in l][:4] or text[-400:])
     disk.unlink()
 
