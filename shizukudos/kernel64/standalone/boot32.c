@@ -32,9 +32,9 @@
 #else
 #define STUB_DOMAIN SHZ_DOM_KERNEL64
 #define MAX_RAM 0xE0000000u                        /* 3.5 GiB: the most a QEMU pc guest has below 4 GiB; mem.c manages up to 4 GiB */
-#define KERNEL_WINDOW_END SHZ_K64_KERNEL_END        /* Kernel64: memholes.h [1 MiB, 4 MiB) window, heap from 4 MiB */
+#define KERNEL_WINDOW_END SHZ_K64_KERNEL_END        /* Kernel64: memholes.h [1 MiB, 6 MiB) window, heap from 6 MiB */
 #define KERNEL_FILE_MAX SHZ_K64_KERNEL_FILE_MAX
-#define KERNEL_SIZE_WHY "kernel image size (file + bss must stay below 4 MiB), "
+#define KERNEL_SIZE_WHY "kernel image size (file at most 3 MiB, file + bss below 6 MiB), "
 #endif
 #define KERNEL_GPA SHZ_STUB_KERNEL_GPA
 #define INITRD_GPA 0x2000000u

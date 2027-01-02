@@ -48,6 +48,24 @@ DLLAPI DWORD WINAPI ShzBluetoothSnapshot(shzbt_snapshot *out)
     return exchange(&q, out);
 }
 
+DLLAPI DWORD WINAPI ShzBluetoothFile(shzbt_file_request *q, shzbt_file_reply *out)
+{
+    HANDLE port;
+    uint32_t got = 0;
+    NTSTATUS st;
+    if (!q || !out) return ERROR_INVALID_PARAMETER;
+    q->size = sizeof *q;
+    q->protocol = SHZBT_PROTOCOL;
+    if (NtShzPortOpen(&port, SHZBT_PORT, 0) < 0) return ERROR_DEVICE_NOT_CONNECTED;
+    st = shz_port_request(port, SHZBT_FILE_MSG, q, sizeof *q, out, sizeof *out, &got, 5000);
+    CloseHandle(port);
+    if (st < 0 || got != sizeof *out || out->size != sizeof *out || out->protocol != SHZBT_PROTOCOL ||
+        out->length > SHZBT_FILE_CHUNK)
+        return ERROR_DEVICE_NOT_CONNECTED;
+    out->name[SHZBT_FILE_NAME - 1] = 0;
+    return ERROR_SUCCESS;
+}
+
 static DWORD error_of(int status)
 {
     switch (status) {

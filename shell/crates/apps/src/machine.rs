@@ -72,7 +72,7 @@ impl Volume {
 }
 
 #[cfg(windows)]
-pub use crate::win::bluetooth::bluetooth;
+pub use crate::win::bluetooth::{bluetooth, bluetooth_file, downloads, user_folders};
 #[cfg(windows)]
 pub use crate::win::sys::{about, account, adapters, display_modes, run, renew, screen, set_display, set_volume, volume, volumes};
 
@@ -80,12 +80,22 @@ pub use crate::win::sys::{about, account, adapters, display_modes, run, renew, s
 mod none {
     use super::{Account, Adapter, Volume};
     use crate::bluetooth::{Command, Snapshot};
+    use crate::bluetooth_files::{FileReply, FileRequest};
 
     pub fn about() -> Vec<(String, String)> {
         vec![("운영체제".to_string(), "ShizukuOS".to_string())]
     }
     pub fn bluetooth(_: Option<&Command>) -> (Option<Box<Snapshot>>, u32) {
         (None, 1167)
+    }
+    pub fn bluetooth_file(_: &mut FileRequest) -> Option<Box<FileReply>> {
+        None
+    }
+    pub fn downloads() -> Option<std::path::PathBuf> {
+        None
+    }
+    pub fn user_folders() -> Vec<std::path::PathBuf> {
+        Vec::new()
     }
     pub fn account() -> Option<Account> {
         None

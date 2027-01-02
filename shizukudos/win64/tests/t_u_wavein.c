@@ -189,7 +189,8 @@ static void wasapi_capture(int hearing)
     HeapFree(GetProcessHeap(), 0, keep);
 }
 
-int main(void)
+/* "usb" (run_k64_usb_mic.py): the microphone is a USB device, there once input and with it USB has started. */
+int main(int argc, char **argv)
 {
     WAVEINCAPSA caps;
     rec_t a, b;
@@ -203,6 +204,10 @@ int main(void)
     unsigned level = 0;
     BOOL muted = 1, busy = 1;
 
+    if (argc > 1 && !strcmp(argv[1], "usb")) {
+        (void)GetAsyncKeyState(VK_SHIFT);
+        Sleep(3000);
+    }
     if (!waveInGetNumDevs()) {
         U_CHECK("without a microphone, opening fails", rec_open(&a, 48000, 1, 480, 1) == MMSYSERR_BADDEVICEID);
         printf("t_u_wavein: %d checks, %d failed (no recording device)\n", u_checks, u_failures);
@@ -234,7 +239,9 @@ int main(void)
     U_CHECK("close", rec_close(&a) == 0);
 
     /* two recorders at once, in different formats */
-    U_CHECK("open two", rec_open(&a, 48000, 1, 4800, 5) == 0 && rec_open(&b, 16000, 2, 1600, 5) == 0);
+    i = rec_open(&a, 48000, 1, 4800, 5) == 0 && rec_open(&b, 16000, 2, 1600, 5) == 0;
+    U_CHECK("open two", i);
+    if (!i) return u_failures;                      /* nothing below works without them (USB: unplugged) */
     waveInStart(a.h);
     waveInStart(b.h);
     U_CHECK("both fill", rec_wait(&a, 5000) && rec_wait(&b, 5000));

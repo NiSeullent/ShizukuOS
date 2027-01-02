@@ -39,6 +39,7 @@ static void write_cr3(uint64_t v) { cr3=v; }
 static uint64_t rdmsr(uint32_t m) { (void)m;return 0; }
 static void wrmsr(uint32_t m,uint64_t v) { (void)m;(void)v; }
 extern void sched_set_current_kstack(uint64_t) __attribute__((weak));
+void arch_wow_segments(uint64_t teb32) { (void)teb32; }   /* arch.c: 32-bit segments, no thread here is one */
 #include "../kernel64/sched.c"
 #undef ready_count
 #include "../kernel64/smp_boot.c"

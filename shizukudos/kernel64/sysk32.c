@@ -26,12 +26,9 @@ static file_t *k32_file_of(process_t *p, uint64_t h)
 /* Copies `len` bytes of a result into the caller's buffer and reports the size in the IO_STATUS_BLOCK (status + information). */
 static int32_t put_result(process_t *p, uint64_t iosb, uint64_t buf, uint64_t buflen, const void *v, uint32_t len, int32_t st)
 {
-    uint64_t io[2];
     const uint64_t n = len < buflen ? len : buflen;
     if (copy_to_user(p, buf, v, n)) return STATUS_ACCESS_VIOLATION;
-    io[0] = (uint64_t)(int64_t)st;
-    io[1] = n;
-    if (iosb && copy_to_user(p, iosb, io, sizeof io)) return STATUS_ACCESS_VIOLATION;
+    if (iosb && proc_put_iosb(p, iosb, st, n)) return STATUS_ACCESS_VIOLATION;
     return st;
 }
 
@@ -208,7 +205,7 @@ static int32_t sys_lock_file(process_t *p, struct regs *r, uint64_t handle)
     if (slot < 0) { irq_restore(fl); return STATUS_INSUFFICIENT_RESOURCES; }
     locks[slot].owner = f; locks[slot].node_id = f->node->id; locks[slot].off = off; locks[slot].len = len; locks[slot].excl = excl;
     irq_restore(fl);
-    if (iosb) { uint64_t io[2] = { 0, 0 }; copy_to_user(p, iosb, io, sizeof io); }
+    if (iosb) proc_put_iosb(p, iosb, 0, 0);
     return STATUS_SUCCESS;
 }
 
@@ -227,7 +224,7 @@ static int32_t sys_unlock_file(process_t *p, struct regs *r, uint64_t handle, ui
         if (locks[i].owner == f && locks[i].off == off && locks[i].len == len) { locks[i].owner = 0; found = 1; }
     irq_restore(fl);
     if (!found) return STATUS_RANGE_NOT_LOCKED;
-    if (iosb) { uint64_t io[2] = { 0, 0 }; copy_to_user(p, iosb, io, sizeof io); }
+    if (iosb) proc_put_iosb(p, iosb, 0, 0);
     return STATUS_SUCCESS;
 }
 

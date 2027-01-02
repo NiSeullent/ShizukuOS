@@ -426,12 +426,14 @@ static void headset_search(struct sim *m, uint16_t offset)
     if (offset) { q[n++] = 2; wr16be(q + n, offset); n += 2; }
     else q[n++] = 0;
     wr16be(q + 3, (uint16_t)(n - 5));
+    wr16be(q + 8, m->hs_search_uuid);
     l2cap(m, HS_HANDLE, m->hs_sdp_peer, q, n);
 }
 void sim_headset_searches(struct sim *m)
 {
     m->hs_sdp_length = m->hs_sdp_parts = 0;
     m->hs_sdp_done = 0;
+    m->hs_search_uuid = 0x110c;
     headset_open(m, 0x0001, HS_SDP_CID);
 }
 
@@ -460,6 +462,26 @@ void sim_headset_button(struct sim *m, uint8_t operation)
     sim_headset_command(m, f, sizeof f);
 }
 
+#include "sim_phone.h"
+
+void sim_phone_searches(struct sim *m)
+{
+    sim_headset_searches(m);
+    m->hs_search_uuid = 0x1105;
+}
+void sim_phone_sends(struct sim *m, const uint8_t *name_utf16, uint32_t name_length, uint32_t size)
+{
+    assert(name_length <= sizeof m->ph_name_utf16);
+    ph_reset(m);
+    memcpy(m->ph_name_utf16, name_utf16, name_length);
+    m->ph_name_length = name_length;
+    m->ph_size = size;
+    m->ph_sent = 0;
+    m->ph_result = 0;
+    m->ph_initiator = 1;
+    headset_open(m, 0x0003, PH_OUT_CID);
+}
+
 static void headset_media(struct sim *m, const uint8_t *p, uint16_t n)
 {
     uint16_t sequence;
@@ -480,6 +502,8 @@ static void headset_l2cap(struct sim *m, const uint8_t *p, uint16_t n, uint16_t 
         if (cid == 0x70) avdtp(m, p, n);
         else if (cid == 0x71) headset_media(m, p, n);
         else if (cid == HS_SDP_CID) headset_sdp(m, p, n);
+        else if (m->phone && cid == PH_SDP_CID) ph_sdp(m, p, n);
+        else if (m->phone && (cid == PH_IN_CID || cid == PH_OUT_CID)) ph_rfcomm(m, p, n);
         else if (cid == HS_AVCTP_CID && n >= 3 && (p[0] & 2)) {
             ++m->hs_responses;
             m->hs_response_length = n < sizeof m->hs_response ? n : sizeof m->hs_response;
@@ -503,6 +527,16 @@ static void headset_l2cap(struct sim *m, const uint8_t *p, uint16_t n, uint16_t 
                 wr16(q, scid); wr16(q + 2, 0); sig(m, HS_HANDLE, 4, HS_AVCTP_CID, q, 4);
                 return;
             }
+            if (m->phone && (psm == 0x01 || psm == 0x03)) {
+                const uint16_t mine = psm == 0x01 ? PH_SDP_CID : PH_IN_CID;
+                uint8_t q[4];
+                if (psm == 0x01) m->ph_sdp_peer = scid;
+                else { ph_reset(m); m->ph_initiator = 0; m->ph_rf_peer = scid; }
+                wr16(r, mine);
+                sig(m, HS_HANDLE, 3, id, r, 8);
+                wr16(q, scid); wr16(q + 2, 0); sig(m, HS_HANDLE, 4, (uint8_t)mine, q, 4);
+                return;
+            }
             if (psm != 0x19 || m->hs_cids >= 2) { wr16(r + 4, 2); sig(m, HS_HANDLE, 3, id, r, 8); return; }
             m->hs_peer[m->hs_cids] = scid;
             wr16(r, (uint16_t)(0x70 + m->hs_cids));
@@ -512,16 +546,24 @@ static void headset_l2cap(struct sim *m, const uint8_t *p, uint16_t n, uint16_t 
         } else if (code == 3) {                           /* it answers a channel we open */
             const uint16_t dcid = rd16(d), scid = rd16(d + 2);
             uint8_t q[4];
-            if (rd16(d + 4) || (scid != HS_AVCTP_CID && scid != HS_SDP_CID)) return;   /* pending or refused */
-            if (scid == HS_AVCTP_CID) m->hs_avctp_peer = dcid;
+            if (scid == PH_OUT_CID && rd16(d + 4) > 1) ++m->ph_refused;
+            if (rd16(d + 4) || (scid != HS_AVCTP_CID && scid != HS_SDP_CID && scid != PH_OUT_CID)) return;
+            if (scid == PH_OUT_CID) m->ph_rf_peer = dcid;
+            else if (scid == HS_AVCTP_CID) m->hs_avctp_peer = dcid;
             else m->hs_sdp_peer = dcid;
             wr16(q, dcid); wr16(q + 2, 0); sig(m, HS_HANDLE, 4, (uint8_t)scid, q, 4);
         } else if (code == 5) {                           /* it accepted our configuration */
             const uint16_t scid = rd16(d);
             if (scid == HS_AVCTP_CID) m->hs_avctp_open = 1;
             if (scid == HS_SDP_CID) headset_search(m, 0);
+            if (scid == PH_OUT_CID) ph_frame(m, 0, 0x3F, 1, 0, 0, -1);        /* SABM */
         } else if (code == 4) {                           /* its configuration request */
             const uint16_t dcid = rd16(d);
+            if (dcid >= PH_SDP_CID && dcid <= PH_OUT_CID) {
+                uint8_t r[6] = {0};
+                wr16(r, dcid == PH_SDP_CID ? m->ph_sdp_peer : m->ph_rf_peer);
+                sig(m, HS_HANDLE, 5, id, r, 6);
+            }
             if (dcid == HS_AVCTP_CID || dcid == HS_SDP_CID) {
                 uint8_t r[6] = {0};
                 wr16(r, dcid == HS_AVCTP_CID ? m->hs_avctp_peer : m->hs_sdp_peer);
@@ -550,6 +592,10 @@ static int headset_command(struct sim *m, uint16_t op, const uint8_t *a)
             uint8_t e[255] = { 1 };
             memcpy(e + 1, SIM_HEADSET, 6); e[7] = 1; e[9] = 0x04; e[10] = 0x04; e[11] = 0x24; e[14] = (uint8_t)-45;
             e[15] = 11; e[16] = 0x09; memcpy(e + 17, "Headphones", 10);
+            if (m->phone) {
+                e[9] = 0x0c; e[10] = 0x02; e[11] = 0x5a;
+                memset(e + 15, 0, 20); e[15] = 6; e[16] = 0x09; memcpy(e + 17, "Phone", 5);
+            }
             sim_event(m, 0x2f, e, 255);
         }
         return 1;

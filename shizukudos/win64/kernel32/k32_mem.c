@@ -363,7 +363,7 @@ K32API DWORD WINAPI GetModuleFileNameA(HMODULE m, LPSTR buf, DWORD cap)
 K32API LPWSTR WINAPI GetCommandLineW(void)
 {
     const uint8_t *params = PEB_PARAMS(shz_peb());
-    return *(LPWSTR *)(params + 0x78);
+    return *(LPWSTR *)(params + PP_COMMAND_LINE_BUFFER);
 }
 K32API LPSTR WINAPI GetCommandLineA(void)
 {
@@ -383,7 +383,7 @@ static WCHAR *g_env;                                  /* private copy once the e
 static WCHAR *env_block(void)
 {
     if (g_env) return g_env;
-    return *(WCHAR **)(PEB_PARAMS(shz_peb()) + 0x80);
+    return *(WCHAR **)(PEB_PARAMS(shz_peb()) + PP_ENVIRONMENT);
 }
 K32API LPWCH WINAPI GetEnvironmentStringsW(void) { return env_block(); }
 K32API BOOL WINAPI FreeEnvironmentStringsW(LPWCH p) { (void)p; return TRUE; }
@@ -469,9 +469,9 @@ K32API VOID WINAPI GetStartupInfoW(LPSTARTUPINFOW si)
     memset(si, 0, sizeof *si);
     si->cb = sizeof *si;
     si->dwFlags = STARTF_USESTDHANDLES;
-    si->hStdInput = *(HANDLE *)(params + 0x20);
-    si->hStdOutput = *(HANDLE *)(params + 0x28);
-    si->hStdError = *(HANDLE *)(params + 0x30);
+    si->hStdInput = *(HANDLE *)(params + PP_STDIN);
+    si->hStdOutput = *(HANDLE *)(params + PP_STDOUT);
+    si->hStdError = *(HANDLE *)(params + PP_STDERR);
 }
 K32API VOID WINAPI GetStartupInfoA(LPSTARTUPINFOA si)
 {

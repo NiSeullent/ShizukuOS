@@ -26,7 +26,7 @@
 #define KERNEL_GPA 0x100000ull
 #define INITRD_GPA 0x02000000ull
 #define K64_VIRT_BASE 0xffffffff80000000ull
-/* Kernel64 image + BSS window is [SHZ_K64_KERNEL_GPA, SHZ_K64_KERNEL_END) = [1 MiB, 4 MiB); its heap starts at
+/* Kernel64 image + BSS window is [SHZ_K64_KERNEL_GPA, SHZ_K64_KERNEL_END) = [1 MiB, 6 MiB); its heap starts at
  * SHZ_K64_HEAP_GPA. The Supervisor zeroes the entire domain RAM, so only the file bound needs a check here
  * (kernel64/link.ld asserts file + BSS <= the window). Kernel32 keeps its own unchanged contract. */
 _Static_assert(KERNEL_GPA == SHZ_K64_KERNEL_GPA && SHZ_K64_KERNEL_GPA + SHZ_K64_KERNEL_FILE_MAX <= SHZ_K64_HEAP_GPA &&
@@ -126,10 +126,10 @@ int kernel_domain_create(shz_info_t *info, const shz_caps_t *caps, dom_kind_t ki
         log_capture(info->last_error, sizeof info->last_error, "%s: RAM/kernel/initrd geometry invalid", d->name);
         return -1;
     }
-    /* Validated copy: the K64 file must end before the kernel heap boundary (4 MiB), never inside it. */
+    /* Validated copy: the K64 file must end before the kernel heap boundary (6 MiB), never inside it. */
     if (lm && (kernel->size == 0 || kernel->size > SHZ_K64_KERNEL_FILE_MAX || size < SHZ_K64_HEAP_GPA)) {
         log_capture(info->last_error, sizeof info->last_error,
-                    "%s: kernel file %llu bytes outside the [1 MiB, 4 MiB) image window", d->name, kernel->size);
+                    "%s: kernel file %llu bytes outside the [1 MiB, 6 MiB) image window", d->name, kernel->size);
         return -1;
     }
     ram = (uint8_t *)(uintptr_t)base;

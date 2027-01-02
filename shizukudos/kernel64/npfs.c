@@ -517,7 +517,7 @@ static int32_t sys_create_pipe(process_t *p, struct regs *r, uint64_t ph, uint64
     ++pp->instances;
     irq_restore(f);
     st = ipc_give_handle(p, o, (uint32_t)access, (a.attributes & OBJ_INHERIT_ATTR) != 0, ph, 0);
-    if (!st && piosb) { struct ipc_iosb v = { 0, 2 /* FILE_CREATED */ }; copy_to_user(p, piosb, &v, sizeof v); }
+    if (!st && piosb) { proc_put_iosb(p, piosb, 0, 2 /* FILE_CREATED */); }
     return st;
 }
 
@@ -542,7 +542,7 @@ static int32_t open_client(process_t *p, struct regs *r, uint32_t num, uint64_t 
         if (!o) return STATUS_INSUFFICIENT_RESOURCES;
         ((npend_t *)o->u.file.file)->root = 1;
         st = ipc_give_handle(p, o, (uint32_t)access, (a.attributes & OBJ_INHERIT_ATTR) != 0, ph, 0);
-        if (!st && piosb) { struct ipc_iosb v = { 0, 1 }; copy_to_user(p, piosb, &v, sizeof v); }
+        if (!st && piosb) { proc_put_iosb(p, piosb, 0, 1); }
         return st;
     }
     o = new_end(0, 0, options & 0x30, (uint64_t)p->pid);
@@ -572,7 +572,7 @@ static int32_t open_client(process_t *p, struct regs *r, uint32_t num, uint64_t 
     }
     irq_restore(f);
     st = ipc_give_handle(p, o, (uint32_t)access, (a.attributes & OBJ_INHERIT_ATTR) != 0, ph, 0);
-    if (!st && piosb) { struct ipc_iosb v = { 0, 1 /* FILE_OPENED */ }; copy_to_user(p, piosb, &v, sizeof v); }
+    if (!st && piosb) { proc_put_iosb(p, piosb, 0, 1 /* FILE_OPENED */); }
     return st;
 }
 
@@ -726,7 +726,7 @@ static int32_t pipe_fsctl(process_t *p, struct regs *r, uint64_t h, uint64_t eve
         ob_deref(o);
         if (code != FSCTL_PIPE_WAIT) return STATUS_INVALID_DEVICE_REQUEST;
         st = pipe_wait(p, in_buf, in_len);
-        if (iosb) { struct ipc_iosb v = { (uint64_t)(int64_t)st, 0 }; copy_to_user(p, iosb, &v, sizeof v); }
+        if (iosb) { proc_put_iosb(p, iosb, (uint64_t)(int64_t)st, 0); }
         return st;
     }
     switch (code) {
@@ -769,7 +769,7 @@ static int32_t pipe_fsctl(process_t *p, struct regs *r, uint64_t h, uint64_t eve
         serve_readers(&in->to_server, 0, STATUS_PIPE_DISCONNECTED);
         irq_restore(f);
         ob_deref(o);
-        if (iosb) { struct ipc_iosb v = { 0, 0 }; copy_to_user(p, iosb, &v, sizeof v); }
+        if (iosb) { proc_put_iosb(p, iosb, 0, 0); }
         return STATUS_SUCCESS;
     }
     case FSCTL_PIPE_PEEK: {
@@ -811,7 +811,7 @@ static int32_t pipe_fsctl(process_t *p, struct regs *r, uint64_t h, uint64_t eve
         }
         kfree(tmp);
         st = (hd.msg_len > copied && type_message(in)) ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
-        if (iosb) { struct ipc_iosb v = { (uint64_t)(int64_t)st, sizeof hd + copied }; copy_to_user(p, iosb, &v, sizeof v); }
+        if (iosb) { proc_put_iosb(p, iosb, (uint64_t)(int64_t)st, sizeof hd + copied); }
         return st;
     }
     case FSCTL_PIPE_TRANSCEIVE: {
@@ -887,7 +887,7 @@ static int32_t pipe_fsctl(process_t *p, struct regs *r, uint64_t h, uint64_t eve
         if (st) return st;
         if (out_len < 4) return STATUS_BUFFER_TOO_SMALL;
         if (copy_to_user(p, out_buf, &v, out_len >= 8 ? 8 : 4)) return STATUS_ACCESS_VIOLATION;
-        if (iosb) { struct ipc_iosb io = { 0, out_len >= 8 ? 8 : 4 }; copy_to_user(p, iosb, &io, sizeof io); }
+        if (iosb) proc_put_iosb(p, iosb, 0, out_len >= 8 ? 8 : 4);
         return STATUS_SUCCESS;
     }
     case FSCTL_PIPE_IMPERSONATE:
@@ -935,7 +935,7 @@ static int32_t pipe_query_info(process_t *p, npend_t *e, uint32_t cls, uint64_t 
         total = 4 + chars * 2;
         copy = total <= len ? total : (uint32_t)len;             /* a short buffer gets the length and a truncated name */
         if (copy_to_user(p, buf, nb, copy)) return STATUS_ACCESS_VIOLATION;
-        if (iosb) { struct ipc_iosb v = { total <= len ? 0 : (int64_t)(int32_t)0x80000005, copy }; copy_to_user(p, iosb, &v, sizeof v); }
+        if (iosb) { proc_put_iosb(p, iosb, total <= len ? 0 : (int64_t)(int32_t)0x80000005, copy); }
         return total <= len ? STATUS_SUCCESS : (int32_t)0x80000005;   /* STATUS_BUFFER_OVERFLOW */
     }
     case 5: {                                            /* FileStandardInformation: a pipe is a zero-size non-directory */
@@ -946,7 +946,7 @@ static int32_t pipe_query_info(process_t *p, npend_t *e, uint32_t cls, uint64_t 
             *(uint32_t *)(s + 16) = 1;
             if (len < sizeof s) return STATUS_INFO_LENGTH_MISMATCH;
             if (copy_to_user(p, buf, s, sizeof s)) return STATUS_ACCESS_VIOLATION;
-            if (iosb) { struct ipc_iosb v = { 0, sizeof s }; copy_to_user(p, iosb, &v, sizeof v); }
+            if (iosb) { proc_put_iosb(p, iosb, 0, sizeof s); }
             return STATUS_SUCCESS;
         }
     }
@@ -957,7 +957,7 @@ static int32_t pipe_query_info(process_t *p, npend_t *e, uint32_t cls, uint64_t 
     irq_restore(f);
     if (len < n) return STATUS_INFO_LENGTH_MISMATCH;
     if (copy_to_user(p, buf, out, n)) return STATUS_ACCESS_VIOLATION;
-    if (iosb) { struct ipc_iosb v = { 0, n }; copy_to_user(p, iosb, &v, sizeof v); }
+    if (iosb) { proc_put_iosb(p, iosb, 0, n); }
     return STATUS_SUCCESS;
 }
 
@@ -971,7 +971,7 @@ static int32_t pipe_set_info(process_t *p, npend_t *e, uint32_t cls, uint64_t bu
     if (v[0] == FILE_PIPE_MESSAGE && (!e->inst || !type_message(e->inst))) return STATUS_INVALID_PARAMETER;
     e->read_mode = v[0];
     e->completion_mode = v[1];
-    if (iosb) { struct ipc_iosb io = { 0, 0 }; copy_to_user(p, iosb, &io, sizeof io); }
+    if (iosb) proc_put_iosb(p, iosb, 0, 0);
     return STATUS_SUCCESS;
 }
 
@@ -1041,7 +1041,7 @@ int32_t npfs_syscall(process_t *p, struct regs *r, uint32_t num, uint64_t a1, ui
         if (st) return st;
         st = pipe_flush(e);
         ob_deref(o);
-        if (!st && a2) { struct ipc_iosb v = { 0, 0 }; copy_to_user(p, a2, &v, sizeof v); }
+        if (!st && a2) { proc_put_iosb(p, a2, 0, 0); }
         return st;
     }
     default: break;

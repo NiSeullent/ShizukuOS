@@ -7,6 +7,7 @@
  * kbuild.py links the kernel once, collects every absolute relocation and links again with that table in .kreloc
  * (link.ld). A kernel linked without the table (empty .kreloc) does not move. */
 #include "k64.h"
+#include "standalone/memholes.h"
 
 uint64_t k64_image_base = K64_VIRT_BASE;
 uint64_t k64_direct_base = K64_DIRECT_NOMINAL;
@@ -14,13 +15,13 @@ uint64_t k64_direct_base = K64_DIRECT_NOMINAL;
 /* Two counts, then that many offsets (from K64_VIRT_BASE) of 64-bit and of sign-extended 32-bit addresses. */
 extern const uint32_t __kreloc_start[], __kreloc_end[];
 
-#define IMAGE_SPAN 0x400000ull                    /* [physical 0, 4 MiB): link.ld keeps the image below this */
+#define IMAGE_SPAN ((uint64_t)SHZ_K64_KERNEL_END) /* [physical 0, 6 MiB): link.ld keeps the image below this */
 #define SLOT_VA 0x40000000ull                     /* PDPT entry 511 starts 1 GiB above the link window */
 #define SLOT_BYTES (0x40000000ull - 0x200000ull - IMAGE_SPAN)     /* the last 2 MiB of the address space stay unused */
 #define DIRECT_SLOTS 64u                          /* PML4 entries 256..319 */
 
 static uint64_t early_pd[512] __attribute__((aligned(4096)));
-static uint64_t early_pt[3][512] __attribute__((aligned(4096)));       /* 4 MiB at any 4 KiB offset spans 3 */
+static uint64_t early_pt[SHZ_K64_KERNEL_END / 0x200000u + 1][512] __attribute__((aligned(4096)));  /* any 4 KiB offset */
 
 __attribute__((no_stack_protector)) static uint64_t entropy(void)
 {

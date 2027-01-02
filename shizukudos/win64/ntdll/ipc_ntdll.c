@@ -12,6 +12,14 @@
 #include "nt_ipc.h"
 #include "ntdll_int.h"
 
+#ifdef __i386__
+/* Kernel64 builds no x86 APC frame yet (kernel64/ipc_core.c), so a 32-bit process never enters here. */
+SHZ_EXPORT VOID NTAPI KiUserApcDispatcher(PCONTEXT ctx)
+{
+    (void)ctx;
+    RtlExitUserProcess(STATUS_NOT_IMPLEMENTED);
+}
+#else
 SHZ_EXPORT VOID NTAPI KiUserApcDispatcher(PCONTEXT ctx)
 {
     SHZ_PKNORMAL_ROUTINE routine = (SHZ_PKNORMAL_ROUTINE)(ULONG_PTR)ctx->P4Home;
@@ -19,6 +27,7 @@ SHZ_EXPORT VOID NTAPI KiUserApcDispatcher(PCONTEXT ctx)
     NtContinue(ctx, TRUE);
     RtlExitUserProcess(STATUS_INVALID_PARAMETER);          /* NtContinue only fails on a corrupted context */
 }
+#endif
 
 static const struct { NTSTATUS status; ULONG error; } ipc_map[] = {
     {(NTSTATUS)0x40000000, ERROR_ALREADY_EXISTS},              /* STATUS_OBJECT_NAME_EXISTS */

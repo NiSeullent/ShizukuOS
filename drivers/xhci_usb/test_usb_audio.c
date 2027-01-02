@@ -37,6 +37,94 @@ static const uint8_t headset[] = {
     9, 5, 0x82, 0x05, 96, 0, 1, 0, 0,
 };
 
+/* A webcam microphone: input terminal 4, selector 8, feature unit 6 (mute), USB streaming output terminal 7.
+ * Alternates: 16 kHz mono, 32 kHz stereo, 48 kHz stereo in too small a packet. */
+static const uint8_t webcam_mic[] = {
+    9, 2, 0, 0, 2, 1, 0, 0x80, 50,
+    9, 4, 2, 0, 0, 1, 1, 0, 0,
+    9, 0x24, 1, 0x00, 0x01, 44, 0, 1, 3,
+    12, 0x24, 2, 4, 0x01, 0x02, 0, 2, 3, 0, 0, 0,
+    8, 0x24, 6, 6, 4, 1, 0x01, 0x00,
+    7, 0x24, 5, 8, 1, 6, 0,
+    9, 0x24, 3, 7, 0x01, 0x01, 0, 8, 0,
+    9, 4, 3, 0, 0, 1, 2, 0, 0,
+    9, 4, 3, 1, 1, 1, 2, 0, 0,
+    7, 0x24, 1, 7, 1, 1, 0,
+    11, 0x24, 2, 1, 1, 2, 16, 1, 0x80, 0x3e, 0x00,
+    9, 5, 0x83, 0x05, 34, 0, 4, 0, 0,
+    7, 0x25, 1, 1, 0, 0, 0,
+    9, 4, 3, 2, 1, 1, 2, 0, 0,
+    7, 0x24, 1, 7, 1, 1, 0,
+    11, 0x24, 2, 1, 2, 2, 16, 1, 0x00, 0x7d, 0x00,
+    9, 5, 0x83, 0x05, 132, 0, 4, 0, 0,
+    9, 4, 3, 3, 1, 1, 2, 0, 0,
+    7, 0x24, 1, 7, 1, 1, 0,
+    11, 0x24, 2, 1, 2, 2, 16, 1, 0x80, 0xbb, 0x00,
+    9, 5, 0x83, 0x05, 96, 0, 4, 0, 0,
+};
+struct sink { int16_t frames[2 * 2048]; unsigned count; };
+static void push(void *context, const int16_t frame[2])
+{
+    struct sink *s = context;
+    if (s->count >= 2048) return;
+    s->frames[s->count * 2] = frame[0];
+    s->frames[s->count * 2 + 1] = frame[1];
+    ++s->count;
+}
+static void microphones(void)
+{
+    struct shzua_input in;
+    struct shzua_capture c;
+    static struct sink s;
+    uint8_t data[640], junk[sizeof headset];
+    unsigned i, k, n, seed = 7;
+
+    CHECK(shzua_parse_input(webcam_mic, sizeof webcam_mic, 3, 8, &in));
+    CHECK(in.alternate == 2 && in.endpoint == 0x83 && in.rate == 32000 && in.channels == 2 && in.interval == 4);
+    CHECK(in.ac_interface == 2 && in.feature_unit == 6 && in.has_mute && in.max_packet == 132);
+    CHECK(!shzua_parse_input(webcam_mic, sizeof webcam_mic, 2, 8, &in));
+    CHECK(shzua_parse_input(headset, sizeof headset, 2, 1, &in) && in.alternate == 1 && in.channels == 1 &&
+          in.rate == 48000 && in.endpoint == 0x82);
+    CHECK(!shzua_parse_input(headset, sizeof headset, 1, 1, &in));            /* playback only */
+    CHECK(!shzua_parse_input(0, 10, 2, 1, &in) && !shzua_parse_input(headset, sizeof headset, 2, 3, &in));
+
+    for (i = 0; i < 160; ++i) {                                                /* 10 ms of 16 kHz mono ramp */
+        data[i * 2] = (uint8_t)(i * 100);
+        data[i * 2 + 1] = (uint8_t)(i * 100 >> 8);
+    }
+    shzua_capture_init(&c, 16000, 1);
+    s.count = 0;
+    shzua_capture_bytes(&c, data, 320, push, &s);
+    CHECK(s.count >= 479 && s.count <= 481);
+    CHECK(s.frames[0] == 0 && s.frames[1] == 0 && s.frames[2 * 303] == s.frames[2 * 303 + 1]);
+    for (i = 1; i < s.count; ++i) CHECK(s.frames[i * 2] >= s.frames[i * 2 - 2]);
+    CHECK(s.frames[2 * (s.count - 1)] > 15500);
+    shzua_capture_init(&c, 48000, 2);                                          /* unchanged, one frame late */
+    s.count = 0;
+    shzua_capture_bytes(&c, data, 162, push, &s);                             /* 40 frames and half a frame */
+    CHECK(s.count == 40 && s.frames[2] == 0 && s.frames[3] == 100 && s.frames[4] == 200 && s.frames[5] == 300);
+    shzua_capture_init(&c, 44100, 2);                                          /* 44.1 kHz keeps its time */
+    n = 0;
+    for (i = 0; i < 100; ++i) {
+        s.count = 0;
+        shzua_capture_bytes(&c, data, i % 10 == 9 ? 45 * 4 : 44 * 4, push, &s);
+        n += s.count;
+    }
+    CHECK(n >= 4799 && n <= 4801);
+
+    for (i = 0; i < 100000; ++i) {
+        const uint8_t *from = i & 1 ? webcam_mic : headset;
+        const unsigned size = i & 1 ? sizeof webcam_mic : sizeof headset;
+        memcpy(junk, from, size);
+        for (k = 0; k < 6; ++k) { seed = seed * 1103515245u + 12345u; junk[(seed >> 8) % size] = (uint8_t)seed; }
+        seed = seed * 1103515245u + 12345u;
+        n = i & 2 ? size : (seed >> 8) % size;
+        if (shzua_parse_input(junk, n, i & 1 ? 3 : 2, i & 4 ? 8u : 1u, &in))
+            CHECK(in.alternate && (in.endpoint & 0x80) && in.channels >= 1 && in.channels <= 8 &&
+                  in.rate >= 8000 && in.rate <= 48000 && in.max_packet && in.max_packet <= 1024);
+    }
+}
+
 struct source { const int16_t *frames; unsigned count, at; };
 static int pull(void *context, int16_t frame[2])
 {
@@ -96,6 +184,7 @@ int main(void)
         if (shzua_parse(junk, n, 1, i & 2 ? 8u : 1u, &f))
             CHECK(f.alternate && f.endpoint && (f.channels == 1 || f.channels == 2));
     }
+    microphones();
     printf("USB audio: %u checks, %u failed\n", checks, failed);
     return failed != 0;
 }

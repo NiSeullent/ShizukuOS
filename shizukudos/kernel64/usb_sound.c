@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * USB Audio Class 1 playback as a backend of the PCM service (audio.c, audio.h), and the choice between it and the PCI
+ * USB Audio Class 1: the AudioStreaming class (recording interfaces go to usb_mic.c), and playback as a backend of the PCM service (audio.c, audio.h), and the choice between it and the PCI
  * sound device.
  *
  * The service fills the same ring of 48 kHz stereo slots it would give an AC97 engine. The USB thread plays the part of
@@ -9,6 +9,7 @@
  * A device unplugged while a stream is open leaves the ring running on the clock, silently, so that programs finish
  * instead of hanging; the next stream goes to whatever is there then. */
 #include "usb_sound.h"
+#include "usb_mic.h"
 
 #ifdef SHZ_STANDALONE
 #include "k64.h"
@@ -189,9 +190,10 @@ static int attach(void *context, struct xhcih_function *fn, const struct xhcih_u
     struct shzua_format f;
     uint32_t scale = id->speed >= 3u ? 8u : 1u;
     (void)context;
+    if (!shzua_parse(config, length, intf->number, scale, &f))           /* not an output: a microphone? */
+        return k64_usbmic_attach(fn, id, intf, config, length);
     if (g_dev.fn) return -1;                                             /* one output device */
     if (!g_slots && !(g_slots = kmalloc_large((uint64_t)AUDIO_RING_SLOTS * AUDIO_SLOT_BYTES))) return -1;
-    if (!shzua_parse(config, length, intf->number, scale, &f)) return -1;    /* a microphone, or an odd format */
     if (xhcih_fn_iso_open(fn, f.alternate, f.endpoint, f.max_packet, f.interval)) return -1;
     if (f.rate_control) {
         uint8_t rate[3] = { (uint8_t)f.rate, (uint8_t)(f.rate >> 8), (uint8_t)(f.rate >> 16) };
@@ -223,7 +225,7 @@ static int attach(void *context, struct xhcih_function *fn, const struct xhcih_u
 static void detach(void *context, struct xhcih_function *fn)
 {
     (void)context;
-    if (fn != g_dev.fn) return;
+    if (fn != g_dev.fn) { k64_usbmic_detach(fn); return; }
     mutex_lock(&g_lock);
     g_present = 0;
     g_dev.fn = 0;
@@ -236,7 +238,7 @@ static void poll(void *context, struct xhcih_function *fn)
     uint32_t queued, frames, bytes, sent = 0;
     const uint64_t now = shz_time_ns();
     (void)context;
-    if (fn != g_dev.fn) return;
+    if (fn != g_dev.fn) { k64_usbmic_poll(fn); return; }
     queued = xhcih_fn_iso_queued(fn);
     if (!queued || queued < g_dev.queued) g_dev.progress_ns = now;
     else if (now - g_dev.progress_ns > STUCK_NS) {
@@ -257,7 +259,12 @@ static void poll(void *context, struct xhcih_function *fn)
     if (sent) (void)xhcih_fn_iso_start(fn);
     g_dev.queued = queued + sent;
 }
-const struct xhcih_class k64_usbsound_class = { "usb-audio", claim, attach, 0, detach, poll, 0, 1 };
+static void data(void *context, struct xhcih_function *fn, uint8_t endpoint, const uint8_t *bytes, uint32_t length)
+{
+    (void)context; (void)endpoint;
+    k64_usbmic_data(fn, bytes, length);                                  /* only microphones receive */
+}
+const struct xhcih_class k64_usbsound_class = { "usb-audio", claim, attach, data, detach, poll, 0, 1 };
 #else
 typedef int k64_usb_sound_is_standalone_only;
 #endif
