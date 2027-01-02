@@ -355,6 +355,24 @@ DLLAPI HKL WINAPI LoadKeyboardLayoutW(LPCWSTR name, UINT flags)
     return 0;
 }
 
+DLLAPI HKL WINAPI LoadKeyboardLayoutA(LPCSTR name, UINT flags)
+{
+    WCHAR wide[16];
+    unsigned i;
+    for (i = 0; name && name[i] && i < 15; ++i) wide[i] = (WCHAR)(unsigned char)name[i];
+    wide[i] = 0;
+    return LoadKeyboardLayoutW(name ? wide : 0, flags);
+}
+
+/* Each thread keeps its own input state here and there is no way to join two of them, so this reports that instead of
+ * pretending; foreground activation does not depend on it. */
+DLLAPI BOOL WINAPI AttachThreadInput(DWORD attach, DWORD to, BOOL join)
+{
+    (void)join;
+    SetLastError(attach == to ? ERROR_INVALID_PARAMETER : ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+
 DLLAPI HKL WINAPI ActivateKeyboardLayout(HKL hkl, UINT flags)
 {
     (void)flags;
@@ -513,6 +531,7 @@ DLLAPI UINT WINAPI MapVirtualKeyExW(UINT code, UINT type, HKL hkl)
     }
 }
 
+DLLAPI UINT WINAPI MapVirtualKeyExA(UINT code, UINT type, HKL hkl) { return MapVirtualKeyExW(code, type, hkl); }
 DLLAPI UINT WINAPI MapVirtualKeyW(UINT code, UINT type) { return MapVirtualKeyExW(code, type, US_HKL); }
 DLLAPI UINT WINAPI MapVirtualKeyA(UINT code, UINT type) { return MapVirtualKeyExW(code, type, US_HKL); }
 

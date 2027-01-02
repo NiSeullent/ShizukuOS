@@ -145,6 +145,13 @@ K32API int WINAPI MultiByteToWideChar(UINT cp, DWORD flags, LPCCH s, int n, LPWS
     int r;
     if (!s || !n || (cp != 65001 && cp != 0 && cp != 1 && cp != 20127 && cp != 65000)) { shz_set_last_error(ERROR_INVALID_PARAMETER); return 0; }
     if (n < 0) { n = 0; while (s[n]) ++n; ++n; }
+    if (cp == 20127) {                                            /* US-ASCII: one unit per byte, the high bit dropped */
+        int i;
+        if (!cap) return n;
+        if (cap < n) { shz_set_last_error(ERROR_INSUFFICIENT_BUFFER); return 0; }
+        for (i = 0; i < n; ++i) w[i] = (WCHAR)(s[i] & 0x7f);
+        return n;
+    }
     if (flags & MB_ERR_INVALID_CHARS) {                           /* validate strictly */
         int i = 0;
         while (i < n) {
@@ -175,10 +182,21 @@ K32API int WINAPI MultiByteToWideChar(UINT cp, DWORD flags, LPCCH s, int n, LPWS
 K32API int WINAPI WideCharToMultiByte(UINT cp, DWORD flags, LPCWCH w, int n, LPSTR s, int cap, LPCCH def, LPBOOL used)
 {
     int r;
-    (void)flags; (void)def;
+    (void)flags;
     if (used) *used = FALSE;
-    if (!w || !n || (cp != 65001 && cp != 0 && cp != 1 && cp != 65000)) { shz_set_last_error(ERROR_INVALID_PARAMETER); return 0; }
+    if (!w || !n || (cp != 65001 && cp != 0 && cp != 1 && cp != 20127 && cp != 65000)) { shz_set_last_error(ERROR_INVALID_PARAMETER); return 0; }
     if (n < 0) { n = 0; while (w[n]) ++n; ++n; }
+    if (cp == 20127) {
+        const char fill = def ? *def : '?';
+        int i;
+        if (!cap) return n;
+        if (cap < n) { shz_set_last_error(ERROR_INSUFFICIENT_BUFFER); return 0; }
+        for (i = 0; i < n; ++i) {
+            if (w[i] < 128) s[i] = (char)w[i];
+            else { s[i] = fill; if (used) *used = TRUE; }
+        }
+        return n;
+    }
     if (!cap) {
         char tmp[4096];
         int total = 0, off = 0;

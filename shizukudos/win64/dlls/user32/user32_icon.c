@@ -7,7 +7,7 @@
  * IDC_UPARROW, IDC_SIZENWSE, IDC_SIZENESW, IDC_SIZEWE, IDC_SIZENS, IDC_SIZEALL (= IDC_SIZE), IDC_NO, IDC_HAND,
  * IDC_APPSTARTING, IDC_HELP and icons IDI_APPLICATION (= IDI_WINLOGO), IDI_HAND, IDI_QUESTION, IDI_EXCLAMATION,
  * IDI_ASTERISK, each 32x32 with alpha 0 or 255, drawn from code and glyphs of the built-in font (our own artwork). Any other system identifier, and any
- * resource of a module, fails with ERROR_RESOURCE_NAME_NOT_FOUND: there is no resource loader.
+ * named system resource, fails with ERROR_RESOURCE_NAME_NOT_FOUND; module resources are loaded by user32_res.c.
  * CreateIconIndirect accepts a 32 bpp colour bitmap (its alpha channel is used when it is not all zero, otherwise the AND
  * mask decides transparency, as on Windows) or a colour-less (monochrome-style, double height) mask given as a 32 bpp bitmap
  * whose white pixels are the "1" bits. There is no pointing device yet, so no cursor is ever shown on screen; SetCursor only
@@ -361,15 +361,14 @@ DLLAPI HICON WINAPI CreateIconIndirect(PICONINFO ii)
     return (HICON)r;
 }
 
-DLLAPI HICON WINAPI CreateIcon(HINSTANCE inst, int w, int h, BYTE planes, BYTE bpp, const BYTE *andbits, const BYTE *xorbits)
+/* A monochrome icon or cursor from WORD-aligned 1 bpp AND and XOR masks. */
+static HICON mono_icon(int w, int h, const BYTE *andbits, const BYTE *xorbits, int cursor, int hot_x, int hot_y)
 {
-    /* only 1 bpp monochrome icons (planes 1, bpp 1): WORD-aligned AND and XOR masks */
     const int stride = ((w + 15) / 16) * 2;
     uint32_t *a;
     int x, y;
     HANDLE r;
-    (void)inst;
-    if (w <= 0 || h <= 0 || w > 256 || h > 256 || planes != 1 || bpp != 1 || !andbits || !xorbits) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    if (w <= 0 || h <= 0 || w > 256 || h > 256 || !andbits || !xorbits) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
     a = HeapAlloc(GetProcessHeap(), 0, (size_t)w * (size_t)h * 4);
     if (!a) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
     for (y = 0; y < h; ++y)
@@ -378,10 +377,24 @@ DLLAPI HICON WINAPI CreateIcon(HINSTANCE inst, int w, int h, BYTE planes, BYTE b
             a[y * w + x] = an ? 0 : (xo ? WHITE : BLACK);
         }
     icon_lock();
-    r = icon_new(a, w, h, 0, w / 2, h / 2, 0, 0);
+    r = icon_new(a, w, h, cursor, hot_x, hot_y, 0, 0);
     icon_unlock();
     if (!r) HeapFree(GetProcessHeap(), 0, a);
     return (HICON)r;
+}
+
+DLLAPI HICON WINAPI CreateIcon(HINSTANCE inst, int w, int h, BYTE planes, BYTE bpp, const BYTE *andbits, const BYTE *xorbits)
+{
+    (void)inst;
+    if (planes != 1 || bpp != 1) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }      /* monochrome only */
+    return mono_icon(w, h, andbits, xorbits, 0, w / 2, h / 2);
+}
+
+DLLAPI HCURSOR WINAPI CreateCursor(HINSTANCE inst, int hot_x, int hot_y, int w, int h, const void *andbits, const void *xorbits)
+{
+    (void)inst;
+    if (hot_x < 0 || hot_y < 0 || hot_x >= w || hot_y >= h) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    return (HCURSOR)mono_icon(w, h, andbits, xorbits, 1, hot_x, hot_y);
 }
 
 /* A copy is always a new, non-shared object, also for system images. */

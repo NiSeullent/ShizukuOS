@@ -51,6 +51,7 @@ DLLAPI ATOM WINAPI RegisterClassExA(const WNDCLASSEXA *wc)
     w.lpszClassName = name_or_atom(wc->lpszClassName, n);
     w.lpszMenuName = name_or_atom(wc->lpszMenuName, m);
     a = RegisterClassExW(&w);
+    if (a) u32_ansi_proc_add((uint64_t)(uintptr_t)w.lpfnWndProc);
     wfree(n);
     wfree(m);
     return a;
