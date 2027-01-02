@@ -83,6 +83,7 @@ static void sock_free(sock_t *s)
         s->dq_head = d->next;
         kfree(d);
     }
+    net_fw_sock_free(s);
     kfree(s);
 }
 
@@ -437,17 +438,23 @@ static int32_t op_socket(process_t *p, uint64_t family, uint64_t type, uint64_t 
     uint32_t h = 0;
     uint64_t hv;
     int32_t st;
+    char *program;
     if (family != SHZ_AF_INET && family != SHZ_AF_INET6) return NET_ERR(WSAEAFNOSUPPORT);
     if (type == SK_STREAM) { if (proto && proto != 6) return NET_ERR(WSAEPROTONOSUPPORT); }
     else if (type == SK_DGRAM) { if (proto && proto != 17) return NET_ERR(WSAEPROTONOSUPPORT); }
     else return NET_ERR(WSAESOCKTNOSUPPORT);
+    program = net_fw_program_of(p);                         /* firewall program= rules match the owner */
     net_lock();
     s = sock_new((int)type, 0);
-    if (s)
+    if (s) {
         s->family = (uint8_t)family;
+        net_fw_sock_set_program(s, program);
+    }
     net_unlock();
-    if (!s)
+    if (!s) {
+        if (program) kfree(program);
         return NET_ERR(WSAENOBUFS);
+    }
     st = new_handle(p, s, &h);
     if (st) {
         net_lock();
@@ -468,21 +475,24 @@ static int32_t op_bind(process_t *p, uint64_t h, uint64_t sa_uva, uint64_t sa_le
     ip6_t ip;
     uint16_t port, family;
     sock_t *s;
+    char *program;
     int32_t st = read_sa(p, sa_uva, sa_len, &family, &ip, &port);
     if (st)
         return st;
+    program = net_fw_program_of(p);
     net_lock();
     s = get_sock(p, h);
-    if (!s) { net_unlock(); return STATUS_INVALID_HANDLE; }
+    if (!s) { net_unlock(); if (program) kfree(program); return STATUS_INVALID_HANDLE; }
     if ((st = sa_family_check(s, family))) {}
     else if (s->bound || s->tcb || s->listening) st = NET_ERR(WSAEINVAL);
     else if (s->family == SHZ_AF_INET6 && s->v6only && ip6_is_v4(&ip)) st = NET_ERR(WSAEINVAL);
     else if (!ip6_is_null(&ip) && !net_is_local(&ip)) st = NET_ERR(WSAEADDRNOTAVAIL);
     else if (!port && !(port = sock_alloc_port(s->type))) st = NET_ERR(WSAEADDRINUSE);
     else if (sock_port_in_use(s, &ip, port, s->reuse)) st = NET_ERR(WSAEADDRINUSE);
-    else { s->lip = ip; s->lport = port; s->bound = 1; }
+    else { s->lip = ip; s->lport = port; s->bound = 1; net_fw_sock_set_program(s, program); program = 0; }
     sock_release(s);
     net_unlock();
+    if (program) kfree(program);
     return st;
 }
 
@@ -490,15 +500,18 @@ static int32_t op_listen(process_t *p, uint64_t h, uint64_t backlog)
 {
     sock_t *s;
     int32_t st = 0;
+    char *program = net_fw_program_of(p);
     net_lock();
     s = get_sock(p, h);
-    if (!s) { net_unlock(); return STATUS_INVALID_HANDLE; }
+    if (!s) { net_unlock(); if (program) kfree(program); return STATUS_INVALID_HANDLE; }
     if (s->type != SK_STREAM) st = NET_ERR(WSAEOPNOTSUPP);
     else if (!s->bound || s->tcb) st = NET_ERR(WSAEINVAL);
     else if (s->listening) st = 0;                          /* re-listen just adjusts the backlog */
     if (!st) st = tcp_listen(s, backlog > 0x7fffffffu ? 128 : (uint32_t)backlog);
+    if (!st) { net_fw_sock_set_program(s, program); program = 0; }
     sock_release(s);
     net_unlock();
+    if (program) kfree(program);
     return st;
 }
 

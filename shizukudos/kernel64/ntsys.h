@@ -60,11 +60,13 @@
 #define SYSCALL_LIST_K32(X) \
     X(NtQueryVolumeInformationFile, 0x90) X(NtLockFile, 0x91) X(NtUnlockFile, 0x92) X(NtShzQueryK32, 0x93) X(NtShzSetK32, 0x94) \
     X(NtShzWlan, 0x95) /* Wi-Fi control, kernel64/wlan_core.c; abi/shz_wlan.h */ \
-    X(NtShzBox, 0x96) X(NtShzToken, 0x9d) X(NtShzSecurityObject, 0x9e) X(NtShutdownSystem, 0x9f)
+    X(NtShzBox, 0x96) \
+    X(NtShzFirewall, 0x97) /* host firewall, kernel64/net_fw.c; abi/shz_fw.h */ \
+    X(NtShzToken, 0x9d) X(NtShzSecurityObject, 0x9e) X(NtShutdownSystem, 0x9f)
 /* 0x9d-0x9e (kernel64/sysk32_sec.c): access tokens and stored security descriptors for advapi32, multiplexed by an
  * operation code in the first argument (ntdll exposes NtOpenProcessToken[Ex], NtOpenThreadToken[Ex], NtDuplicateToken).
  * 0x95 (NtShzWlan) is served by kernel64/wlan_core.c. 0x96: NtShzBox(shz_box_request *, size), sandbox compartments
- * (box.c, abi/shz_box.h). 0x97-0x9c are free. 0x9f: NtShutdownSystem (SHUTDOWN_ACTION: 0 no restart, 1 restart, 2 power off). */
+ * (box.c, abi/shz_box.h). 0x97 (NtShzFirewall) by kernel64/net_fw.c. 0x98-0x9c are free. 0x9f: NtShutdownSystem (SHUTDOWN_ACTION: 0 no restart, 1 restart, 2 power off). */
 #define SHZ_TOK_OPEN_PROCESS 1  /* (op, process, ACCESS_MASK, PHANDLE) */
 #define SHZ_TOK_OPEN_THREAD 2   /* (op, thread, ACCESS_MASK, PHANDLE): STATUS_NO_TOKEN when the thread does not impersonate */
 #define SHZ_TOK_QUERY 3         /* (op, token, shz_token_info *, length) */
@@ -126,6 +128,10 @@
     X(NtShzSetupBlkQuery, 0xb0) X(NtShzSetupBlkRead, 0xb1) X(NtShzSetupBlkWrite, 0xb2) X(NtShzSetupBlkFlush, 0xb3) \
     X(NtShzSetupPower, 0xb4) X(NtShzSetupNative, 0xb5) X(NtShzSetupTarget, 0xb6)
 
+/* Signed system updates into the A/B slots (kernel64/update_slots.c, abi/shz_slot.h) */
+#define SYSCALL_LIST_UPDATE(X) \
+    X(NtShzUpdate, 0x14a)
+
 /* Raw block devices 0xf0-0xff (kernel64/sysblk.c) */
 #define SYSCALL_LIST_BLK(X) \
     X(NtShzBlkQuery, 0xf0) X(NtShzBlkRead, 0xf1) X(NtShzBlkWrite, 0xf2) X(NtShzBlkFlush, 0xf3) \
@@ -166,6 +172,7 @@ enum {
     SYSCALL_LIST_AUDIO(X)
     SYSCALL_LIST_CAMERA(X)
     SYSCALL_LIST_SETUP(X)
+    SYSCALL_LIST_UPDATE(X)
     SYSCALL_LIST_BLK(X)
     SYSCALL_LIST_NTDRV(X)
     SYSCALL_LIST_IPC_MISC(X)

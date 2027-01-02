@@ -221,7 +221,23 @@ DLLAPI VOID WINAPI mouse_event(DWORD flags, DWORD dx, DWORD dy, DWORD data, ULON
 
 /* There is no audio device in this system: the beep is silent, but the call succeeds as it does on a machine without a
  * sound card. */
-DLLAPI BOOL WINAPI MessageBeep(UINT type) { (void)type; return TRUE; }
+/* The event sound for a message box icon (or the default one), through winmm's sound scheme. winmm is loaded on first
+ * use: user32 does not depend on it. SND_NOSTOP keeps a program's own sound playing. */
+DLLAPI BOOL WINAPI MessageBeep(UINT type)
+{
+    typedef BOOL (WINAPI *play_fn)(LPCWSTR, HMODULE, DWORD);
+    const UINT icon = type == 0xffffffffu ? 0 : type & MB_ICONMASK;
+    const WCHAR *event = icon == MB_ICONHAND ? L"SystemHand" : icon == MB_ICONEXCLAMATION ? L"SystemExclamation"
+                       : icon == MB_ICONASTERISK || icon == MB_ICONQUESTION ? L"SystemAsterisk" : L".Default";
+    static play_fn play;
+    if (!play) {
+        HMODULE winmm = LoadLibraryW(L"winmm.dll");
+        if (winmm) play = (play_fn)(void *)GetProcAddress(winmm, "PlaySoundW");
+    }
+    if (play) play(event, 0, 0x00010000u /* SND_ALIAS */ | 0x0001u /* SND_ASYNC */ | 0x0002u /* SND_NODEFAULT */ |
+                             0x0010u /* SND_NOSTOP */);
+    return TRUE;
+}
 
 DLLAPI BOOL WINAPI BlockInput(BOOL block)
 {

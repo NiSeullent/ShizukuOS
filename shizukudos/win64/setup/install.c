@@ -911,7 +911,7 @@ static int verify_boot_manifest(ctx_t *C, fat32_vol *v, uint8_t *cbuf, const uin
         sk.C = C;
         sk.cap = 0;
         sk.sha = C->P->sha_begin(C->P->ctx);
-        st = fat32_stream(v, first, size, cbuf, esp_sink, &sk);
+        st = fat32_stream(v, first, size, cbuf, IOBUF, esp_sink, &sk);
         C->P->sha_end(C->P->ctx, sk.sha, got);
         if (st || memcmp(got, e.sha256, 32))
             return failf(C, "p1 verify: SHZBOOT.MAN %s (%s) read back with a different sha256", e.component, path);
@@ -939,7 +939,7 @@ static int verify_esp_files(ctx_t *C)
         return failf(C, "p1 verify: ESP BPB hidden sectors %u differ from p1 LBA %llu (BIOS chain-load would fail)", v->hidden,
                      (unsigned long long)C->pfirst[0]);
     }
-    cbuf = C->P->alloc(C->P->ctx, (size_t)v->spc * 512u);
+    cbuf = C->P->alloc(C->P->ctx, IOBUF);
     if (!cbuf) { C->P->free(C->P->ctx, v); return failf(C, "out of memory"); }
     for (x = json_get(json_get(C->man.root, "esp"), "files")->kid; x; x = x->next) {
         const char *path = json_str(x, "path");
@@ -961,7 +961,7 @@ static int verify_esp_files(ctx_t *C)
         k.cap_max = SHZ_BMAN_MAX_BYTES;
         if (text_ieq(path, "/SHZDOS/" SHZ_BMAN_BLOB_NAME) && !bman) k.cap = bman = C->P->alloc(C->P->ctx, SHZ_BMAN_MAX_BYTES);
         k.sha = C->P->sha_begin(C->P->ctx);
-        st = fat32_stream(v, first, size, cbuf, esp_sink, &k);
+        st = fat32_stream(v, first, size, cbuf, IOBUF, esp_sink, &k);
         if (k.cap) bman_len = k.cap_len;
         C->P->sha_end(C->P->ctx, k.sha, got);
         if (st || memcmp(got, want, 32)) {
@@ -1005,7 +1005,7 @@ static int read_bman_file(ctx_t *C, fat32_vol *v, uint8_t **cbuf, uint8_t *m, ui
     io.sectors = C->plast[0] - C->pfirst[0] + 1;
     if ((st = fat32_mount(v, &io))) return st;
     if (v->hidden != C->pfirst[0]) return FAT32R_EBPB;
-    if (!*cbuf && !(*cbuf = C->P->alloc(C->P->ctx, (size_t)v->spc * 512u))) return FAT32R_EIO;
+    if (!*cbuf && !(*cbuf = C->P->alloc(C->P->ctx, IOBUF))) return FAT32R_EIO;
     if ((st = fat32_lookup(v, BMAN_ESP_PATH, &first, &size, &is_dir))) return st;
     if (is_dir || size < sizeof(shz_bman_header_t) || size > SHZ_BMAN_MAX_BYTES) return FAT32R_ESIZE;
     k.C = C;
@@ -1013,7 +1013,7 @@ static int read_bman_file(ctx_t *C, fat32_vol *v, uint8_t **cbuf, uint8_t *m, ui
     k.cap_len = 0;
     k.cap_max = SHZ_BMAN_MAX_BYTES;
     k.sha = C->P->sha_begin(C->P->ctx);
-    st = fat32_stream(v, first, size, *cbuf, esp_sink, &k);
+    st = fat32_stream(v, first, size, *cbuf, IOBUF, esp_sink, &k);
     C->P->sha_end(C->P->ctx, k.sha, (uint8_t[32]){0});
     *len = k.cap_len;
     return st;
