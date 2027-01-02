@@ -6,7 +6,7 @@ QEMU's wav audio backend writes the device output to a file; the guest test repo
 runner then checks levels, frequencies, lengths and dropouts in that file. Needs numpy, mtools, and a finished
 kbuild.py + win64/build.py. Evidence grade: GUEST_RUN (QEMU), never hardware.
 
-  python3 shizukudos/tests/run_k64_audio.py [--card ac97|hda] [--test mix|midi|api|winmm|wasapi|dsound|xaudio2]
+  python3 shizukudos/tests/run_k64_audio.py [--card ac97|hda] [--test mix|midi|api|winmm|wasapi|dsound|xaudio2|beep]
 """
 import argparse
 import json
@@ -272,7 +272,31 @@ def analyse_xaudio2(x, results, card="ac97"):
     check(results, "E: on the right at half level", abs(right - 0.15) < 0.015 and left < 0.003, f"left {left:.3f} right {right:.3f}")
 
 
-TESTS = {"xaudio2": ("C:\\SHZ\\TESTS\\T_U_XAUDIO2.EXE", "t_u_xaudio2", analyse_xaudio2),
+def analyse_beep(x, results, card="ac97"):
+    p = parts(x, 0.3 if card == "ac97" else 0.2)
+    check(results, "three sounds, one after the other", len(p) == 3, f"{len(p)} parts")
+    if len(p) != 3:
+        return
+    assets = Path(__file__).resolve().parents[2] / "integration" / "shizuku-sound" / "assets"
+    for (a, b), name in zip(p, ("ShizukuError", "ShizukuNotification", "ShizukuStartup")):
+        with wave.open(str(assets / (name + ".wav"))) as w:
+            rate, raw = w.getframerate(), np.frombuffer(w.readframes(w.getnframes()), "<i2") / 32768.0
+        want = np.interp(np.arange(int(len(raw) * 48000 / rate)) / 48000.0, np.arange(len(raw)) / rate, raw)
+        loud = np.flatnonzero(np.abs(want) > 0.003)
+        want = want[loud[0]:loud[-1] + 1]
+        got = x[max(0, a - 480):b + 480, 0]
+        size = 1 << int(np.ceil(np.log2(len(want) + len(got))))
+        corr = np.fft.irfft(np.fft.rfft(got, size) * np.conj(np.fft.rfft(want, size)), size)
+        lag = int(corr[:len(got)].argmax())
+        piece = got[lag:lag + len(want)]
+        want = want[:len(piece)]
+        same = float(np.dot(piece, want) / (np.linalg.norm(piece) * np.linalg.norm(want) + 1e-12))
+        check(results, f"{name}: it is this sound", same > 0.95, f"correlation {same:.3f}")
+        check(results, f"{name}: its length", abs((b - a) - len(want)) / 48000 < 0.12, f"{(b - a) / 48000:.3f} s")
+
+
+TESTS = {"beep": ("C:\\SHZ\\TESTS\\T_U_BEEP.EXE", "t_u_beep", analyse_beep),
+         "xaudio2": ("C:\\SHZ\\TESTS\\T_U_XAUDIO2.EXE", "t_u_xaudio2", analyse_xaudio2),
          "dsound": ("C:\\SHZ\\TESTS\\T_U_DSOUND.EXE", "t_u_dsound", analyse_dsound),
          "wasapi": ("C:\\SHZ\\TESTS\\T_U_WASAPI.EXE", "t_u_wasapi", analyse_wasapi),
          "midi": ("C:\\SHZ\\TESTS\\T_U_MIDI.EXE", "t_u_midi", analyse_midi),
