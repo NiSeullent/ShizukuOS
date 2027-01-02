@@ -17,6 +17,7 @@ extern LONG NTAPI NtShzBluetooth(ULONG op, shz_bt_call *call);
 
 #define SETTINGS_HEADER 8u                  /* 'S' 'H' 'Z' 'S', version 1, enabled, 0, 0 */
 #define HID_MAP 8u
+#define MIC_FRAMES 9600u                    /* 200 ms of the headset's microphone waiting for the mixer */
 
 static CRITICAL_SECTION lock;               /* the stack is single threaded */
 static struct bt_stack *stack;
@@ -26,6 +27,11 @@ static uint8_t settings[SETTINGS_HEADER + BT_KEYS_MAX];
 static volatile uint32_t audio_id;          /* the stack's name for the headphones now playing, or 0; under lock */
 static WCHAR audio_name[SHZA_NAME_CHARS];
 static HANDLE audio_event;
+static uint32_t voice_id;                   /* the stack's name for the headset with a microphone, or 0; under lock */
+static WCHAR voice_name[SHZA_NAME_CHARS];
+static HANDLE voice_event;
+static int16_t mic[2 * MIC_FRAMES];         /* a ring, under lock */
+static uint32_t mic_head, mic_count;
 
 static LONG kernel_call(ULONG op, shz_bt_call *c)
 {
@@ -104,12 +110,17 @@ static void port_changed(void *context) { (void)context; }
 
 /* ------------------------------------------------------------------------------------------------ headphones ------ */
 
+static void device_name(WCHAR out[SHZA_NAME_CHARS], const char *name)
+{
+    memset(out, 0, SHZA_NAME_CHARS * sizeof *out);
+    if (!name[0] || MultiByteToWideChar(CP_UTF8, 0, name, -1, out, SHZA_NAME_CHARS - 1) <= 0)
+        lstrcpynW(out, L"Bluetooth", SHZA_NAME_CHARS);
+}
+
 static void port_audio_start(void *context, uint32_t id, const char *name)
 {
     (void)context;
-    memset(audio_name, 0, sizeof audio_name);
-    if (!name[0] || MultiByteToWideChar(CP_UTF8, 0, name, -1, audio_name, SHZA_NAME_CHARS - 1) <= 0)
-        lstrcpynW(audio_name, L"Bluetooth", SHZA_NAME_CHARS);
+    device_name(audio_name, name);
     audio_id = id;
     SetEvent(audio_event);
 }
@@ -159,6 +170,93 @@ static DWORD WINAPI audio_thread(void *arg)
             else if (now - due > 200u) { start = now; done = 0; }     /* we stalled: do not race to catch up */
         }
         shza_output_close(out);
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------------------------------------ microphone ------ */
+
+static void port_voice_ready(void *context, uint32_t id, const char *name)
+{
+    (void)context;
+    device_name(voice_name, name);
+    voice_id = id;
+    mic_head = mic_count = 0;
+    SetEvent(voice_event);
+}
+
+static void port_voice_gone(void *context, uint32_t id)
+{
+    (void)context;
+    if (voice_id == id) voice_id = 0;
+    SetEvent(voice_event);
+}
+
+static void port_voice_input(void *context, uint32_t id, const int16_t *pcm, uint32_t frames)
+{
+    uint32_t i;
+    (void)context;
+    if (voice_id != id) return;
+    for (i = 0; i < frames; ++i) {
+        const uint32_t at = (mic_head + mic_count) % MIC_FRAMES;
+        mic[2 * at] = pcm[2 * i];
+        mic[2 * at + 1] = pcm[2 * i + 1];
+        if (mic_count < MIC_FRAMES) ++mic_count;
+        else mic_head = (mic_head + 1u) % MIC_FRAMES;       /* old sound is worth nothing */
+    }
+    SetEvent(voice_event);
+}
+
+static int port_voice_pipes(void *context, uint16_t handle, int on)
+{
+    (void)context;
+    return kernel_data(SHZ_BT_SCO, on ? 1u : 0u, handle, 0, 0) < 0 ? -1 : 0;
+}
+
+/* A connected headset is the mixer's microphone. The voice link, which takes the radio away from music, is only set up
+ * while a program records. */
+static DWORD WINAPI voice_thread(void *arg)
+{
+    static int16_t pcm[2 * 960];
+    shza_input *in = 0;
+    uint32_t id = 0;
+    int recording = 0;
+    (void)arg;
+    for (;;) {
+        WCHAR name[SHZA_NAME_CHARS];
+        uint32_t now, n, i;
+        int wanted;
+        WaitForSingleObject(voice_event, !id ? INFINITE : !in ? 1000 : recording ? 10 : 50);
+        EnterCriticalSection(&lock);
+        now = voice_id;
+        memcpy(name, voice_name, sizeof name);
+        LeaveCriticalSection(&lock);
+        if (now != id) {
+            if (in) shza_input_close(in);
+            in = 0;
+            id = now;
+            recording = 0;
+        }
+        if (!id || (!in && !(in = shza_input_register(name)))) continue;
+        wanted = shza_input_wanted(in);
+        if (wanted != recording) {
+            EnterCriticalSection(&lock);
+            if (bt_voice_mic(stack, id, wanted) == BT_OK) recording = wanted;
+            mic_head = mic_count = 0;
+            LeaveCriticalSection(&lock);
+        }
+        do {
+            EnterCriticalSection(&lock);
+            n = mic_count < 960u ? mic_count : 960u;
+            for (i = 0; i < n; ++i) {
+                pcm[2 * i] = mic[2 * mic_head];
+                pcm[2 * i + 1] = mic[2 * mic_head + 1];
+                mic_head = (mic_head + 1u) % MIC_FRAMES;
+            }
+            mic_count -= n;
+            LeaveCriticalSection(&lock);
+            if (n) (void)shza_input_write(in, pcm, n);
+        } while (n == 960u);
     }
     return 0;
 }
@@ -408,6 +506,12 @@ int main(int argc, char **argv)
     if (!audio_event) return 1;
     port.audio_start = port_audio_start;
     port.audio_stop = port_audio_stop;
+    voice_event = CreateEventW(0, FALSE, FALSE, 0);
+    if (!voice_event) return 1;
+    port.voice_ready = port_voice_ready;
+    port.voice_gone = port_voice_gone;
+    port.voice_input = port_voice_input;
+    port.voice_pipes = port_voice_pipes;
     bt_init(stack, &port, name);
     load_settings();
     if (open.id) {
@@ -419,6 +523,9 @@ int main(int argc, char **argv)
     if (!thread) return 1;
     CloseHandle(thread);
     thread = CreateThread(0, 0, audio_thread, 0, 0, 0);
+    if (!thread) return 1;
+    CloseHandle(thread);
+    thread = CreateThread(0, 0, voice_thread, 0, 0, 0);
     if (!thread) return 1;
     CloseHandle(thread);
     for (;;) {

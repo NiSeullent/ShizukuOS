@@ -525,6 +525,129 @@ static void files(void)
     sim_run(&sim, 2);
 }
 
+/* Plays `frames` of a square wave of `amplitude` through the headset, ten milliseconds at a time, while it sends the
+ * voice packets of the same time (3 ms each) that clock out ours. */
+static void talk(uint32_t frames, int amplitude, int mic_level)
+{
+    static int16_t pcm[2 * 480];
+    uint32_t i, done;
+    for (i = 0; i < 480; ++i) pcm[2 * i] = pcm[2 * i + 1] = (int16_t)((i / 24) & 1 ? amplitude : -amplitude);
+    for (done = 0; done < frames; done += 480) {
+        CHECK(bt_audio_write(stack, sim.audio_id ? sim.audio_id : sim.voice_id, pcm, 480) == 480);
+        sim_headset_speaks(&sim, 3, mic_level);
+        sim_run(&sim, 1);
+    }
+}
+
+static void pair_handsfree(struct bt_device_info *d)
+{
+    unsigned i;
+    fresh();
+    sim.headset = sim.handsfree = 1;
+    power_on();
+    CHECK(bt_scan(stack, 1) == BT_OK);
+    sim_run(&sim, 2);
+    CHECK(find("Headphones", d) && (d->flags & BT_DEV_AUDIO));
+    CHECK(bt_pair(stack, &d->addr) == BT_OK);
+    for (i = 0; i < 80 && !sim.hf_slc; ++i) sim_run(&sim, 1);
+    sim_run(&sim, 2);
+}
+
+static void handsfree(void)
+{
+    struct bt_device_info d;
+    uint32_t id, packets;
+    unsigned i;
+    pair_handsfree(&d);
+    /* The host found the headset's channel, opened the session and answered the commands. */
+    CHECK(sim.hf_slc && sim.voice_readies == 1 && sim.voice_id && !sim.hf_errors);
+    CHECK(sim.hs_started && sim.audio_id == sim.voice_id);
+    CHECK(strstr(sim.hf_text, "+BRSF: 0\r\n") && strstr(sim.hf_text, "\"callsetup\",(0-3)"));
+    CHECK(strstr(sim.hf_text, "+CIND: 1,0,0,0,5,0,5\r\n"));
+    CHECK(!sim.sco_setups);                              /* A2DP plays; no voice link yet */
+    id = sim.voice_id;
+    play(9600);
+    packets = sim.media_packets;
+    CHECK(packets > 0 && !sim.sco_setups);
+    /* The other commands a headset may send. */
+    sim_headset_at(&sim, "AT+VGS=9\r");
+    sim_headset_at(&sim, "AT+CHLD=?\r");
+    sim_headset_at(&sim, "AT+COPS?\r");
+    sim_headset_at(&sim, "ATD123;\r");
+    sim_run(&sim, 2);
+    CHECK(sim.hf_errors == 2 && strstr(sim.hf_text, "+COPS: 0"));
+    {
+        char longest[200];                               /* a line longer than the host keeps */
+        memset(longest, 'A', sizeof longest - 2);
+        longest[sizeof longest - 2] = '\r';
+        longest[sizeof longest - 1] = 0;
+        sim_headset_at(&sim, longest);
+        sim_run(&sim, 2);
+        CHECK(sim.hf_errors == 3);
+    }
+
+    /* Recording: the music stream is suspended, the voice link opens and carries both ways. */
+    CHECK(bt_voice_mic(stack, id + 100u, 1) == BT_E_NOT_FOUND);
+    CHECK(bt_voice_mic(stack, id, 1) == BT_OK);
+    sim_run(&sim, 3);
+    CHECK(sim.sco_setups == 1 && sim.sco_up && sim.pipes_open && !sim.hs_started && sim.audio_stops == 0);
+    CHECK(strstr(sim.hf_text, "+CIEV: 2,1\r\n"));
+    talk(48000, 12000, 9000);
+    CHECK(sim.media_packets == packets);                 /* nothing went to the suspended stream */
+    CHECK(sim.sco_packets >= 290 && sim.sco_peak > 9000 && sim.sco_peak < 16000);
+    CHECK(sim.mic_frames >= 300u * 24u * 6u && sim.mic_peak > 7000 && sim.mic_peak < 10000);
+    CHECK(bt_voice_mic(stack, id, 0) == BT_OK);
+    sim_run(&sim, 5);
+    CHECK(sim.sco_disconnects == 1 && !sim.sco_up && !sim.pipes_open && strstr(sim.hf_text, "+CIEV: 2,0\r\n"));
+    CHECK(sim.hs_started);                               /* the music stream runs again */
+    play(9600);
+    CHECK(sim.media_packets > packets);
+
+    /* The headset may ask for the voice link itself; left silent it is closed again. */
+    sim_headset_asks_voice(&sim);
+    sim_run(&sim, 2);
+    CHECK(sim.sco_accepts == 1 && sim.sco_up && sim.pipes_open);
+    sim_headset_ends_voice(&sim);
+    sim_run(&sim, 2);
+    CHECK(!sim.pipes_open && sim.hs_started);
+    sim_headset_asks_voice(&sim);
+    sim_run(&sim, 80);
+    CHECK(sim.sco_accepts == 2 && sim.sco_disconnects == 2 && !sim.sco_up && sim.hs_started);
+
+    /* A failed set-up is tried again while a program still records. */
+    sim.sco_fail = 1;
+    CHECK(bt_voice_mic(stack, id, 1) == BT_OK);
+    sim_run(&sim, 2);
+    CHECK(sim.sco_setups == 2 && !sim.sco_up);
+    sim.sco_fail = 0;
+    sim_run(&sim, 40);
+    CHECK(sim.sco_setups == 3 && sim.sco_up && sim.pipes_open);
+    CHECK(bt_disconnect(stack, &d.addr) == BT_OK);
+    sim_run(&sim, 5);
+    CHECK(sim.voice_gones == 1 && !sim.pipes_open);
+    CHECK(bt_voice_mic(stack, id, 1) == BT_E_NOT_FOUND);
+
+    /* The headset comes back by itself and opens the session; and one without A2DP plays over the voice link. */
+    fresh();
+    sim.headset = sim.handsfree = 1;
+    power_on();
+    CHECK(bt_scan(stack, 1) == BT_OK);
+    sim_run(&sim, 2);
+    CHECK(find("Headphones", &d) && bt_pair(stack, &d.addr) == BT_OK);
+    sim_run(&sim, 6);                                    /* before the host looks for its channel */
+    sim_headset_connects_handsfree(&sim);
+    for (i = 0; i < 80 && !sim.hf_slc; ++i) sim_run(&sim, 1);
+    CHECK(sim.hf_slc && sim.voice_readies == 1 && !sim.hf_refused);
+
+    /* An adapter that cannot carry voice takes the microphone away instead of pretending. */
+    pair_handsfree(&d);
+    sim.pipes_fail = 1;
+    CHECK(bt_voice_mic(stack, sim.voice_id, 1) == BT_OK);
+    sim_run(&sim, 5);
+    CHECK(sim.voice_gones == 1 && !sim.sco_up && sim.sco_disconnects == 1 && sim.hs_started);
+    CHECK(bt_voice_mic(stack, sim.voice_id, 1) == BT_E_NOT_FOUND);
+}
+
 int main(void)
 {
     stack = malloc(bt_stack_size());
@@ -532,6 +655,7 @@ int main(void)
     vectors();
     keyboard();
     headphones();
+    handsfree();
     files();
     refusals();
     mouse(0);

@@ -912,6 +912,24 @@ int xhcih_fn_iso_start(struct xhcih_function *fn)
     return doorbell(fn->h,fn->h->device[fn->device].slot,fn->iso.dci);
 }
 uint32_t xhcih_fn_iso_queued(const struct xhcih_function *fn) { return fn && fn->used?fn->iso.queued:0u; }
+void xhcih_fn_iso_close(struct xhcih_function *fn)
+{
+    struct xhcih *h;struct xhcih_device *d;struct xhcih_iso *iso;
+    if(!fn || !fn->used || !fn->iso.open) return;
+    h=fn->h;d=&h->device[fn->device];iso=&fn->iso;
+    iso->open=0;
+    if(!usable(fn)) return;                  /* unplugged: the buffers go with the function */
+    (void)command(h,CMD_STOP_EP,0,slot_ep(d,iso->dci),0);
+    (void)control(h,d,0x01,11,0,fn->number,0,0);
+    if(input_from_output(h,d,1u)) return;
+    xhci_i_put32(input(h,d,0),1u<<iso->dci);   /* drop the endpoint */
+    if(input_command(h,d,CMD_CONFIGURE)) return;    /* the controller may still use the buffers: keep them */
+    h->x->ops.release(h->x->ops.context,&iso->area);
+    xhci_i_zero(&iso->area,sizeof(iso->area));
+    iso->queued=0;
+}
+int xhcih_fn_same_device(const struct xhcih_function *a,const struct xhcih_function *b)
+{ return a && b && a->used && b->used && a->h==b->h && a->device==b->device; }
 int xhcih_fn_iso_reset(struct xhcih_function *fn)
 {
     struct xhcih *h;struct xhcih_device *d;int r;

@@ -63,7 +63,8 @@ static void queue_push(uint32_t kind, uint32_t type, int32_t id, const uint8_t *
     e->kind = kind; e->type = type; e->id = id; e->length = length;
     memcpy(e->data, data, length);
     mutex_lock(&lock);
-    if (queue_count == QUEUE_SLOTS) {
+    /* Voice arrives hundreds of times a second and is dropped first: events and data must still fit. */
+    if (queue_count == QUEUE_SLOTS || (kind == SHZ_BT_EVENT_PACKET && type == 3u && queue_count >= QUEUE_SLOTS / 2u)) {
         ++queue_drops;
         mutex_unlock(&lock);
         kfree(e);
@@ -191,6 +192,7 @@ void bt_process_teardown(process_t *p)
     if (p != service) return;
     hid_release_all();
     mutex_lock(&lock);
+    if (adapter_present && adapter.sco) (void)adapter.sco(adapter.context, -1);
     service = 0;
     queue_flush_locked();
     mutex_unlock(&lock);
@@ -278,7 +280,7 @@ static int32_t with_input(process_t *cur, uint32_t op, shz_bt_call *c)
     else if (op == SHZ_BT_SEND) {
         mutex_lock(&lock);
         if (!adapter_present) st = STATUS_BT_NOT_CONNECTED;
-        else if (c->type != 1u && c->type != 2u) st = STATUS_INVALID_PARAMETER;
+        else if (c->type < 1u || c->type > 3u) st = STATUS_INVALID_PARAMETER;
         else if (adapter.send(adapter.context, (uint8_t)c->type, buf, c->length)) st = STATUS_BT_BUSY;
         mutex_unlock(&lock);
     } else if (op == SHZ_BT_HID_ATTACH) {
@@ -321,6 +323,14 @@ int32_t sys_ext_bt(process_t *cur, struct regs *r, uint32_t num, uint64_t a1, ui
         st = slot >= 0 ? STATUS_SUCCESS : STATUS_INVALID_HANDLE;
         break;
     case SHZ_BT_KEYS_LOAD: st = keys_load(cur, &c); break;
+    case SHZ_BT_SCO:
+        if (c.type > 1u || (c.type && (c.id < 0 || c.id > 0x0eff))) { st = STATUS_INVALID_PARAMETER; break; }
+        mutex_lock(&lock);
+        if (!adapter_present) st = STATUS_BT_NOT_CONNECTED;
+        else if (!adapter.sco || adapter.sco(adapter.context, c.type ? c.id : -1)) st = STATUS_NOT_SUPPORTED;
+        else st = STATUS_SUCCESS;
+        mutex_unlock(&lock);
+        break;
     default: return STATUS_INVALID_PARAMETER;
     }
     if (copy_to_user(cur, a2, &c, sizeof c)) return STATUS_ACCESS_VIOLATION;

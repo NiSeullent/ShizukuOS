@@ -6,7 +6,8 @@
  *   btctl scan [seconds]       search (default 10 s), then list
  *   btctl pair ADDRESS [keys]  pair and wait; asks the questions the pairing needs. "keys" then waits for the
  *                              letter A from the new keyboard, to show that it types. "tone" instead plays a test
- *                              tone through the new headphones and then waits for their play button; "files" waits
+ *                              tone through the new headphones and then waits for their play button; "voice" records from their microphone while
+ *                              the tone plays; "files" waits
  *                              for a file from the new phone and sends it back.
  *   btctl send ADDRESS FILE    send a file to a paired phone or computer
  *   btctl receive [FOLDER]     wait for one to send a file, and save it (default: Downloads)
@@ -174,6 +175,44 @@ static int play_tone(void)
     waveOutClose(out);
     shz_puts(i < 400 ? "Tone played.\n" : "The tone did not finish.\n");
     return i < 400 ? 0 : 1;
+}
+
+/* A headset with a microphone: record from it for four seconds while the tone plays, which the headset then hears over
+ * the voice link, and afterwards play the tone once more, which takes the music path again. */
+static int voice(void)
+{
+    static int16_t recorded[4 * 48000];
+    const WAVEFORMATEX f = { WAVE_FORMAT_PCM, 1, 48000, 96000, 2, 16, 0 };
+    WAVEHDR h;
+    HWAVEIN in;
+    uint32_t i, crossings = 0;
+    int peak = 0;
+    for (i = 0; !waveInGetNumDevs(); ++i) {
+        if (i >= 150) { shz_puts("No microphone appeared.\n"); return 1; }
+        Sleep(200);
+    }
+    memset(&h, 0, sizeof h);
+    h.lpData = (char *)recorded;
+    h.dwBufferLength = sizeof recorded;
+    if (waveInOpen(&in, WAVE_MAPPER, &f, 0, 0, CALLBACK_NULL) || waveInPrepareHeader(in, &h, sizeof h) ||
+        waveInAddBuffer(in, &h, sizeof h) || waveInStart(in)) {
+        shz_puts("Recording could not start.\n");
+        return 1;
+    }
+    Sleep(700);                                       /* the voice link comes up */
+    if (play_tone()) return 1;
+    for (i = 0; i < 600 && !(*(volatile DWORD *)&h.dwFlags & WHDR_DONE); ++i) Sleep(20);
+    for (i = 3 * 48000; i < 4 * 48000; ++i) {         /* the last second */
+        const int v = recorded[i] < 0 ? -recorded[i] : recorded[i];
+        if (v > peak) peak = v;
+        crossings += (recorded[i] < 0) != (recorded[i - 1] < 0);
+    }
+    waveInReset(in);
+    waveInUnprepareHeader(in, &h, sizeof h);
+    waveInClose(in);
+    printf("Microphone: peak %d, %u Hz.\n", peak, (unsigned)(crossings / 2u));
+    Sleep(1500);                                      /* the voice link goes away */
+    return play_tone();
 }
 
 /* ------------------------------------------------------------------------------------------------ files ---------- */
@@ -401,6 +440,7 @@ int main(int argc, char **argv)
                 memcpy(request.address, a, 6);
                 return receive_file("C:\\SHZ") ? 1 : send_file(received_path);
             }
+            if (!strcmp(argv[3], "voice")) return voice();
             if (strcmp(argv[3], "tone")) return rc;
             return play_tone() ? 1 : watch_play();
         }

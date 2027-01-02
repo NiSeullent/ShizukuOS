@@ -98,6 +98,15 @@ struct bt_port {
     /* Headphones or a speaker started or stopped playing; while it plays, feed bt_audio_write. */
     void (*audio_start)(void *context, uint32_t id, const char *name);
     void (*audio_stop)(void *context, uint32_t id);
+    /* A headset with a microphone connected or went away; see bt_voice_mic. Any of these four may be NULL, which
+     * turns hands-free off. */
+    void (*voice_ready)(void *context, uint32_t id, const char *name);
+    void (*voice_gone)(void *context, uint32_t id);
+    /* What the headset's microphone heard: 48 kHz stereo frames. */
+    void (*voice_input)(void *context, uint32_t id, const int16_t *pcm, uint32_t frames);
+    /* Carry (on != 0) or stop carrying the packets of the synchronous connection `handle`, which then arrive at
+     * bt_receive as BT_PKT_SCO and leave through send. 0, or -1 when the adapter cannot. */
+    int  (*voice_pipes)(void *context, uint16_t handle, int on);
 };
 
 struct bt_stack;                              /* opaque; bt_stack_size() bytes of caller storage */
@@ -127,6 +136,9 @@ int bt_hid_output(struct bt_stack *, uint32_t id, const uint8_t *report, uint32_
 /* 48 kHz stereo samples for the device named `id` by audio_start, at the rate they are to be heard. Returns the
  * frames taken (0: not playing). What the radio cannot carry in time is dropped. */
 uint32_t bt_audio_write(struct bt_stack *, uint32_t id, const int16_t *pcm, uint32_t frames);
+/* Records (on != 0) or stops recording from the headset named `id` by voice_ready. While it records, what is played
+ * goes to the headset over the same narrow voice link. */
+int bt_voice_mic(struct bt_stack *, uint32_t id, int on);
 /* Sends `size` bytes under `name` to a paired device; feed them with bt_file_write as it takes them. */
 int bt_file_send(struct bt_stack *, const struct bt_addr *, const char *name, uint64_t size);
 uint32_t bt_file_write(struct bt_stack *, const uint8_t *data, uint32_t length);     /* bytes taken */

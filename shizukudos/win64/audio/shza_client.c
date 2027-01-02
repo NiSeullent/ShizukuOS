@@ -33,6 +33,14 @@ struct shza_stream {
     uint64_t base;                          /* frames already consumed by mixers before this one */
 };
 
+struct shza_input {
+    HANDLE map, event;
+    shza_stream_hdr *h;
+    uint8_t *data;
+    uint32_t slot, serial, gen;
+    uint16_t name[SHZA_NAME_CHARS];
+};
+
 struct shza_output {
     HANDLE map, event;
     shza_stream_hdr *h;
@@ -690,4 +698,111 @@ void shza_output_close(shza_output *o)
     CloseHandle(o->map);
     CloseHandle(o->event);
     HeapFree(GetProcessHeap(), 0, o);
+}
+
+/* ---------------------------------------------------------------- external microphone */
+static DWORD attach_input(shza_input *i)
+{
+    shza_hello q;
+    shza_reply a;
+    HANDLE map = 0;
+    shza_stream_hdr *h;
+    DWORD err;
+    memset(&q, 0, sizeof q);
+    q.size = sizeof q;
+    q.version = SHZA_VERSION;
+    memcpy(q.name, i->name, sizeof q.name);
+    memset(&a, 0, sizeof a);
+    err = call(SHZA_MSG_INPUT_OPEN, &q, sizeof q, i->event, &a, &map, 1);
+    if (err) return err;
+    h = MapViewOfFile(map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, SHZA_DATA_OFFSET + SHZA_INPUT_RING);
+    if (!h) {
+        const shza_ref ref = { a.slot, a.serial };
+        CloseHandle(map);
+        call(SHZA_MSG_INPUT_CLOSE, &ref, sizeof ref, 0, 0, 0, 0);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    if (i->h) UnmapViewOfFile(i->h);
+    if (i->map) CloseHandle(i->map);
+    i->map = map;
+    i->h = h;
+    i->data = (uint8_t *)h + SHZA_DATA_OFFSET;
+    i->slot = a.slot;
+    i->serial = a.serial;
+    i->gen = g_gen;
+    return 0;
+}
+
+static int input_check(shza_input *i)
+{
+    int ok;
+    AcquireSRWLockShared(&g_lock);
+    ok = i->gen == g_gen && ctl_alive();
+    ReleaseSRWLockShared(&g_lock);
+    if (ok) return 1;
+    AcquireSRWLockExclusive(&g_lock);
+    ok = !connect_locked() && (i->gen == g_gen || !attach_input(i));
+    ReleaseSRWLockExclusive(&g_lock);
+    return ok;
+}
+
+shza_input *shza_input_register(const wchar_t *device_name)
+{
+    shza_input *i;
+    uint32_t k;
+    DWORD err;
+    if (!device_name) return 0;
+    i = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *i);
+    if (!i) return 0;
+    for (k = 0; k + 1 < SHZA_NAME_CHARS && device_name[k]; ++k) i->name[k] = (uint16_t)device_name[k];
+    i->event = CreateEventW(0, FALSE, FALSE, 0);
+    if (!i->event) { HeapFree(GetProcessHeap(), 0, i); return 0; }
+    AcquireSRWLockExclusive(&g_lock);
+    err = connect_locked();
+    if (!err) err = attach_input(i);
+    ReleaseSRWLockExclusive(&g_lock);
+    if (err) {
+        CloseHandle(i->event);
+        HeapFree(GetProcessHeap(), 0, i);
+        SetLastError(err);
+        return 0;
+    }
+    return i;
+}
+
+int shza_input_wanted(shza_input *i) { return input_check(i) && !SHZA_LOAD(&i->h->paused); }
+
+uint32_t shza_input_write(shza_input *i, const int16_t *pcm, uint32_t frames)
+{
+    uint64_t w, used;
+    uint32_t bytes, at, first;
+    if (!shza_input_wanted(i)) return 0;
+    w = i->h->write_bytes;
+    used = w - SHZA_LOAD(&i->h->read_bytes);
+    if (used >= SHZA_INPUT_RING) return 0;
+    bytes = (uint32_t)(SHZA_INPUT_RING - used) & ~3u;
+    if (frames < bytes / 4u) bytes = frames * 4u;
+    at = (uint32_t)(w % SHZA_INPUT_RING);
+    first = SHZA_INPUT_RING - at;
+    if (first > bytes) first = bytes;
+    memcpy(i->data + at, pcm, first);
+    memcpy(i->data, (const uint8_t *)pcm + first, bytes - first);
+    SHZA_STORE(&i->h->write_bytes, w + bytes);
+    poke();
+    return bytes / 4u;
+}
+
+void shza_input_close(shza_input *i)
+{
+    if (!i) return;
+    AcquireSRWLockShared(&g_lock);
+    if (i->gen == g_gen && ctl_alive()) {
+        const shza_ref ref = { i->slot, i->serial };
+        call(SHZA_MSG_INPUT_CLOSE, &ref, sizeof ref, 0, 0, 0, 0);
+    }
+    ReleaseSRWLockShared(&g_lock);
+    UnmapViewOfFile(i->h);
+    CloseHandle(i->map);
+    CloseHandle(i->event);
+    HeapFree(GetProcessHeap(), 0, i);
 }

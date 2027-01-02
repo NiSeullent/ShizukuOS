@@ -64,6 +64,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     sim.legacy_le = scenario & 1;
     sim.headset = !!(scenario & 16);                     /* headphones instead of the keyboard: the AVDTP parsers */
     sim.phone = !!(scenario & 64) && sim.headset;        /* a phone on that link: RFCOMM and OBEX */
+    sim.handsfree = !!(scenario & 128) && sim.headset && !sim.phone;     /* or a microphone: RFCOMM, AT, voice */
     sim.mutate = mutate;
     sim.mutate_context = &f;
     f.skip = take(&f) & 63;
@@ -102,6 +103,28 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 (void)bt_file_write(stack, piece, sizeof piece);
                 (void)bt_file_read(stack, piece, sizeof piece);
                 sim_run(&sim, 1);
+            }
+        }
+        if (sim.handsfree && round >= 6) {
+            static const char *const commands[] = { "AT+BRSF=1\r", "AT+CIND=?\r", "AT+CIND?\r", "AT+CMER=3,0,0,1\r",
+                                                    "AT+CHLD=?\r", "AT+CKPD=200\r", "\r\r", "AT" };
+            const unsigned op = take(&f);
+            if (round == 12 && (op & 128)) sim_headset_connects_handsfree(&sim);
+            switch (op % 8) {
+            case 0: sim_headset_at(&sim, commands[take(&f) % 8]); break;
+            case 1: {
+                char text[64];
+                unsigned j, length = take(&f) % (sizeof text - 1);
+                for (j = 0; j < length; ++j) text[j] = (char)take(&f);
+                text[length] = 0;
+                sim_headset_at(&sim, text);
+                break;
+            }
+            case 2: if (sim.voice_id) (void)bt_voice_mic(stack, sim.voice_id, take(&f) & 1); break;
+            case 3: sim_headset_asks_voice(&sim); break;
+            case 4: sim_headset_ends_voice(&sim); break;
+            case 5: sim.pipes_fail = !(take(&f) & 15); sim.sco_fail = take(&f) & 1; break;
+            default: sim_headset_speaks(&sim, 1 + (take(&f) & 3), 3000); break;
             }
         }
         if (sim.headset) {

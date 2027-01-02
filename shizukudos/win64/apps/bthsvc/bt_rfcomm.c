@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * RFCOMM (the serial-port layer over L2CAP PSM 3, a subset of TS 07.10), only as far as one file transfer needs it:
- * one session, one data channel, credit based flow control. We open it to send a file, or accept it while we wait for
- * one. The bytes of the channel are OBEX (bt_obex.c). Frames are radio input: every length is checked before use, and
- * the L2CAP channel only exists on an encrypted link to a bonded device (bt_l2cap.c). */
+ * RFCOMM (the serial-port layer over L2CAP PSM 3, a subset of TS 07.10), only as far as file transfer and hands-free
+ * need it: one data channel per session, one session per link, credit based flow control. We open a session to send a
+ * file or to reach a headset, or accept one while we wait for a file or for a headset. The bytes of the channel are
+ * OBEX (bt_obex.c) or hands-free AT commands (bt_hfp.c). Frames are radio input: every length is checked before use,
+ * and the L2CAP channel only exists on an encrypted link to a bonded device (bt_l2cap.c). */
 #include "bt_int.h"
 
 enum { F_SABM = 0x2F, F_UA = 0x63, F_DM = 0x0F, F_DISC = 0x43, F_UIH = 0xEF, F_PF = 0x10 };
@@ -25,10 +26,9 @@ static uint8_t fcs_of(const uint8_t *p, unsigned n)
 }
 
 /* One frame. `credits` is sent when not negative (UIH only, sets the P/F bit). */
-static int frame(struct bt_stack *s, uint8_t dlci, uint8_t type, int command, const uint8_t *data, uint16_t n,
-                 int credits)
+static int frame(struct bt_stack *s, struct bt_rfcomm *r, uint8_t dlci, uint8_t type, int command,
+                 const uint8_t *data, uint16_t n, int credits)
 {
-    struct bt_rfcomm *r = &s->rfcomm;
     struct bt_chan *c = r->link ? bt_chan_find(s, r->link, OWN_RFCOMM) : 0;
     uint8_t f[FRAME_SIZE + 8];
     unsigned at = 2, header;
@@ -47,101 +47,155 @@ static int frame(struct bt_stack *s, uint8_t dlci, uint8_t type, int command, co
     return bt_l2cap_send(s, c, f, (uint16_t)(at + 1));
 }
 
-static void control(struct bt_stack *s, uint8_t type, const uint8_t *value, uint8_t n)
+static struct bt_rfcomm *on_link(struct bt_stack *s, const struct bt_link *l)
+{
+    unsigned i;
+    for (i = 0; i < BT_RFCOMM_SESSIONS; ++i)
+        if (s->rfcomm[i].link == l) return &s->rfcomm[i];
+    return 0;
+}
+
+struct bt_rfcomm *bt_rfcomm_of(struct bt_stack *s, uint8_t service)
+{
+    unsigned i;
+    for (i = 0; i < BT_RFCOMM_SESSIONS; ++i)
+        if (s->rfcomm[i].link && s->rfcomm[i].service == service) return &s->rfcomm[i];
+    return 0;
+}
+
+static void up(struct bt_stack *s, const struct bt_rfcomm *r)
+{
+    if (r->service == RF_OPP) bt_obex_up(s);
+    else if (r->service == RF_HFP) bt_hfp_up(s);
+}
+
+static void down(struct bt_stack *s, uint8_t service)
+{
+    if (service == RF_OPP) bt_obex_down(s);
+    else if (service == RF_HFP) bt_hfp_down(s);
+}
+
+static void control(struct bt_stack *s, struct bt_rfcomm *r, uint8_t type, const uint8_t *value, uint8_t n)
 {
     uint8_t m[2 + 16];
     if (n > 16) return;
     m[0] = type;
     m[1] = (uint8_t)((n << 1) | 1);
     if (n) memcpy(m + 2, value, n);
-    (void)frame(s, 0, F_UIH, 1, m, (uint16_t)(2 + n), -1);
+    (void)frame(s, r, 0, F_UIH, 1, m, (uint16_t)(2 + n), -1);
 }
 
-static void send_msc(struct bt_stack *s)
+static void send_msc(struct bt_stack *s, struct bt_rfcomm *r)
 {
-    const uint8_t v[2] = { (uint8_t)(0x03 | (s->rfcomm.dlci << 2)), V24_SIGNALS };
-    control(s, M_MSC, v, 2);
+    const uint8_t v[2] = { (uint8_t)(0x03 | (r->dlci << 2)), V24_SIGNALS };
+    control(s, r, M_MSC, v, 2);
 }
 
-static void send_pn(struct bt_stack *s, uint8_t type, uint8_t flow)
+static void send_pn(struct bt_stack *s, struct bt_rfcomm *r, uint8_t type, uint8_t flow)
 {
-    struct bt_rfcomm *r = &s->rfcomm;
     uint8_t v[8] = { r->dlci, flow, 7, 0, 0, 0, 0, CREDITS };
     wr16(v + 4, r->frame_size);
-    control(s, type, v, 8);
+    control(s, r, type, v, 8);
 }
 
-void bt_rfcomm_close(struct bt_stack *s)
+static void close_session(struct bt_stack *s, struct bt_rfcomm *r)
 {
-    struct bt_rfcomm *r = &s->rfcomm;
     struct bt_chan *c;
-    if (!r->link) return;
+    if (!r || !r->link) return;
     c = bt_chan_find(s, r->link, OWN_RFCOMM);
-    if (c && r->dlc == DLC_OPEN) (void)frame(s, r->dlci, F_DISC, 1, 0, 0, -1);
-    if (c && r->mux) (void)frame(s, 0, F_DISC, 1, 0, 0, -1);
+    if (c && r->dlc == DLC_OPEN) (void)frame(s, r, r->dlci, F_DISC, 1, 0, 0, -1);
+    if (c && r->mux) (void)frame(s, r, 0, F_DISC, 1, 0, 0, -1);
     memset(r, 0, sizeof *r);
     if (c) bt_l2cap_disconnect(s, c);
 }
 
-int bt_rfcomm_open(struct bt_stack *s, struct bt_link *l, uint8_t server_channel)
+void bt_rfcomm_close(struct bt_stack *s, uint8_t service) { close_session(s, bt_rfcomm_of(s, service)); }
+
+static struct bt_rfcomm *session(struct bt_stack *s, struct bt_link *l)
 {
-    struct bt_rfcomm *r = &s->rfcomm;
-    if (r->link || !server_channel || server_channel > 30) return BT_E_BUSY;
-    memset(r, 0, sizeof *r);
-    r->link = l;
+    struct bt_rfcomm *r;
+    unsigned i;
+    if (on_link(s, l)) return 0;                                   /* one multiplexer per link */
+    for (i = 0; i < BT_RFCOMM_SESSIONS; ++i)
+        if (!s->rfcomm[i].link) {
+            r = &s->rfcomm[i];
+            memset(r, 0, sizeof *r);
+            r->link = l;
+            return r;
+        }
+    return 0;
+}
+
+int bt_rfcomm_open(struct bt_stack *s, struct bt_link *l, uint8_t server_channel, uint8_t service)
+{
+    struct bt_rfcomm *r;
+    if (bt_rfcomm_of(s, service) || !server_channel || server_channel > 30 || !(r = session(s, l))) return BT_E_BUSY;
     r->initiator = 1;
+    r->service = service;
     r->dlci = (uint8_t)(server_channel << 1);
-    if (!bt_l2cap_connect(s, l, PSM_RFCOMM, OWN_RFCOMM)) { r->link = 0; return BT_E_FULL; }
+    if (!bt_l2cap_connect(s, l, PSM_RFCOMM, OWN_RFCOMM)) { memset(r, 0, sizeof *r); return BT_E_FULL; }
     return BT_OK;
 }
 
+/* Is there anything a device may open a session with us for? Which one it wants shows in the channel it asks for. */
 int bt_rfcomm_accept(struct bt_stack *s, struct bt_link *l)
 {
-    struct bt_rfcomm *r = &s->rfcomm;
-    if (r->link || !bt_obex_listening(s)) return 0;
-    memset(r, 0, sizeof *r);
-    r->link = l;
-    r->dlci = (uint8_t)(BT_OPP_CHANNEL << 1);
+    const int file = bt_obex_listening(s) && !bt_rfcomm_of(s, RF_OPP), voice = bt_hfp_wants(s, l);
+    if (!file && !voice) return 0;
+    return session(s, l) != 0;
+}
+
+/* The device names a data channel: give the session to the service behind it, or refuse. */
+static int assign(struct bt_stack *s, struct bt_rfcomm *r, uint8_t dlci)
+{
+    if (r->service) return dlci == r->dlci;
+    if (dlci == BT_OPP_CHANNEL << 1 && bt_obex_listening(s) && !bt_rfcomm_of(s, RF_OPP)) r->service = RF_OPP;
+    else if (dlci == BT_HFP_CHANNEL << 1 && !bt_rfcomm_of(s, RF_HFP) && bt_hfp_claim(s, r->link))
+        r->service = RF_HFP;
+    else return 0;
+    r->dlci = dlci;
     return 1;
 }
 
 void bt_rfcomm_opened(struct bt_stack *s, struct bt_chan *c)
 {
-    struct bt_rfcomm *r = &s->rfcomm;
-    if (r->link != c->link) return;
+    struct bt_rfcomm *r = on_link(s, c->link);
+    if (!r) return;
     r->frame_size = FRAME_SIZE;
     if (c->remote_mtu - 6u < r->frame_size) r->frame_size = (uint16_t)(c->remote_mtu - 6u);
-    if (r->initiator) (void)frame(s, 0, F_SABM, 1, 0, 0, -1);
+    if (r->initiator) (void)frame(s, r, 0, F_SABM, 1, 0, 0, -1);
 }
 
 void bt_rfcomm_closed(struct bt_stack *s, struct bt_chan *c)
 {
-    if (s->rfcomm.link != c->link) return;
-    memset(&s->rfcomm, 0, sizeof s->rfcomm);
-    bt_obex_down(s);
+    struct bt_rfcomm *r = on_link(s, c->link);
+    uint8_t service;
+    if (!r) return;
+    service = r->service;
+    memset(r, 0, sizeof *r);
+    down(s, service);
 }
 
 /* The data channel is usable once both ends have said how their lines stand. */
-static void ready(struct bt_stack *s)
+static void ready(struct bt_stack *s, struct bt_rfcomm *r)
 {
-    if (s->rfcomm.dlc != DLC_MSC) return;
-    s->rfcomm.dlc = DLC_OPEN;
-    bt_obex_up(s);
+    if (r->dlc != DLC_MSC) return;
+    r->dlc = DLC_OPEN;
+    up(s, r);
 }
 
-static void parameters(struct bt_stack *s, const uint8_t *v, int command)
+static void parameters(struct bt_stack *s, struct bt_rfcomm *r, const uint8_t *v, int command)
 {
-    struct bt_rfcomm *r = &s->rfcomm;
     const uint16_t size = rd16(v + 4);
     if (command) {
         if (r->initiator) return;
-        if ((v[0] & 0x3F) != r->dlci || r->dlc > DLC_PN) { (void)frame(s, v[0] & 0x3F, F_DM, 0, 0, 0, -1); return; }
+        if (r->dlc > DLC_PN || !assign(s, r, v[0] & 0x3F)) { (void)frame(s, r, v[0] & 0x3F, F_DM, 0, 0, 0, -1); return; }
         r->dlc = DLC_PN;
         r->cfc = (v[1] & 0xF0) == 0xF0;
         if (size >= 23 && size < r->frame_size) r->frame_size = size;
         r->tx_credits = (uint8_t)(r->cfc ? v[7] & 7 : 0);
         r->rx_credits = CREDITS;
-        send_pn(s, M_PN & ~2, r->cfc ? 0xE0 : 0);
+        send_pn(s, r, M_PN & ~2, r->cfc ? 0xE0 : 0);
     } else {
         if (!r->initiator || r->dlc != DLC_PN || (v[0] & 0x3F) != r->dlci) return;
         r->cfc = (v[1] & 0xF0) == 0xE0;
@@ -149,13 +203,12 @@ static void parameters(struct bt_stack *s, const uint8_t *v, int command)
         r->tx_credits = (uint8_t)(r->cfc ? v[7] & 7 : 0);
         r->rx_credits = CREDITS;
         r->dlc = DLC_SABM;
-        (void)frame(s, r->dlci, F_SABM, 1, 0, 0, -1);
+        (void)frame(s, r, r->dlci, F_SABM, 1, 0, 0, -1);
     }
 }
 
-static void messages(struct bt_stack *s, const uint8_t *p, uint16_t n)
+static void messages(struct bt_stack *s, struct bt_rfcomm *r, const uint8_t *p, uint16_t n)
 {
-    struct bt_rfcomm *r = &s->rfcomm;
     while (n >= 2 && r->link) {
         const uint8_t type = p[0], length = p[1] >> 1;
         const uint8_t *v = p + 2;
@@ -163,20 +216,20 @@ static void messages(struct bt_stack *s, const uint8_t *p, uint16_t n)
         if (!(p[1] & 1) || length > n - 2) return;
         switch (type | 2) {
         case M_PN:
-            if (length == 8) parameters(s, v, command);
+            if (length == 8) parameters(s, r, v, command);
             break;
         case M_MSC:
             if (length < 2 || (v[0] >> 2) != r->dlci) break;
-            if (command) control(s, M_MSC & ~2, v, length);
-            ready(s);
+            if (command) control(s, r, M_MSC & ~2, v, length);
+            ready(s, r);
             break;
         case M_RPN: case M_RLS: case M_TEST: case M_FCON: case M_FCOFF:
-            if (command && length <= 16) control(s, (uint8_t)(type & ~2), v, length);
+            if (command && length <= 16) control(s, r, (uint8_t)(type & ~2), v, length);
             break;
         case M_NSC | 2:
             break;
         default:
-            if (command) control(s, M_NSC, &type, 1);
+            if (command) control(s, r, M_NSC, &type, 1);
             break;
         }
         p += 2 + length;
@@ -186,10 +239,10 @@ static void messages(struct bt_stack *s, const uint8_t *p, uint16_t n)
 
 void bt_rfcomm_data(struct bt_stack *s, struct bt_chan *c, const uint8_t *p, uint16_t n)
 {
-    struct bt_rfcomm *r = &s->rfcomm;
+    struct bt_rfcomm *r = on_link(s, c->link);
     uint8_t dlci, type, credits = 0;
     uint16_t length, header = 3;
-    if (r->link != c->link || n < 4) return;
+    if (!r || n < 4) return;
     dlci = p[0] >> 2;
     type = p[1] & (uint8_t)~F_PF;
     length = p[2] >> 1;
@@ -199,44 +252,46 @@ void bt_rfcomm_data(struct bt_stack *s, struct bt_chan *c, const uint8_t *p, uin
 
     switch (type) {
     case F_SABM:
-        if (r->initiator) { (void)frame(s, dlci, F_DM, 0, 0, 0, -1); break; }
+        if (r->initiator) { (void)frame(s, r, dlci, F_DM, 0, 0, 0, -1); break; }
         if (!dlci) {
             r->mux = 1;
-            (void)frame(s, 0, F_UA, 0, 0, 0, -1);
-        } else if (r->mux && dlci == r->dlci && r->dlc <= DLC_PN) {
+            (void)frame(s, r, 0, F_UA, 0, 0, 0, -1);
+        } else if (r->mux && r->dlc <= DLC_PN && assign(s, r, dlci)) {
             r->dlc = DLC_MSC;
-            (void)frame(s, dlci, F_UA, 0, 0, 0, -1);
-            send_msc(s);
+            (void)frame(s, r, dlci, F_UA, 0, 0, 0, -1);
+            send_msc(s, r);
         } else {
-            (void)frame(s, dlci, F_DM, 0, 0, 0, -1);
+            (void)frame(s, r, dlci, F_DM, 0, 0, 0, -1);
         }
         break;
     case F_UA:
         if (!dlci && r->initiator && !r->mux) {
             r->mux = 1;
             r->dlc = DLC_PN;
-            send_pn(s, M_PN, 0xF0);
+            send_pn(s, r, M_PN, 0xF0);
         } else if (dlci == r->dlci && r->dlc == DLC_SABM) {
             r->dlc = DLC_MSC;
-            send_msc(s);
+            send_msc(s, r);
         }
         break;
-    case F_DM:
-        bt_rfcomm_close(s);
-        bt_obex_down(s);
+    case F_DM: {
+        const uint8_t service = r->service;
+        close_session(s, r);
+        down(s, service);
         break;
+    }
     case F_DISC:
-        (void)frame(s, dlci, F_UA, 0, 0, 0, -1);
+        (void)frame(s, r, dlci, F_UA, 0, 0, 0, -1);
         if (!dlci || dlci == r->dlci) {
             if (!dlci) r->mux = 0;
             r->dlc = DLC_CLOSED;
-            bt_obex_down(s);
+            down(s, r->service);
         }
         break;
     case F_UIH:
-        if (!dlci) { messages(s, p + header, length); break; }
+        if (!dlci) { messages(s, r, p + header, length); break; }
         if (dlci != r->dlci || r->dlc < DLC_MSC) break;
-        ready(s);                                          /* a peer that sends data has its lines up */
+        ready(s, r);                                       /* a peer that sends data has its lines up */
         if (credits) {
             const unsigned total = (unsigned)r->tx_credits + p[header];
             r->tx_credits = (uint8_t)(total > 255 ? 255 : total);
@@ -244,12 +299,14 @@ void bt_rfcomm_data(struct bt_stack *s, struct bt_chan *c, const uint8_t *p, uin
         if (length) {
             if (r->cfc) {
                 if (r->rx_credits) --r->rx_credits;
-                if (r->rx_credits <= 2 && frame(s, r->dlci, F_UIH, 1, 0, 0, CREDITS - r->rx_credits) == BT_OK)
+                if (r->rx_credits <= 2 && frame(s, r, r->dlci, F_UIH, 1, 0, 0, CREDITS - r->rx_credits) == BT_OK)
                     r->rx_credits = CREDITS;
             }
-            bt_obex_receive(s, p + header + credits, length);
+            if (r->service == RF_OPP) bt_obex_receive(s, p + header + credits, length);
+            else if (r->service == RF_HFP) bt_hfp_receive(s, p + header + credits, length);
         }
-        if (s->rfcomm.link) bt_obex_pump(s);
+        if (r->link && r->service == RF_OPP) bt_obex_pump(s);
+        else if (r->link && r->service == RF_HFP) bt_hfp_pump(s);
         break;
     default:
         break;
@@ -257,12 +314,12 @@ void bt_rfcomm_data(struct bt_stack *s, struct bt_chan *c, const uint8_t *p, uin
 }
 
 /* Sends what fits in one frame; returns the bytes taken, 0 while the peer or the controller has no room. */
-uint16_t bt_rfcomm_write(struct bt_stack *s, const uint8_t *data, uint16_t n)
+uint16_t bt_rfcomm_write(struct bt_stack *s, uint8_t service, const uint8_t *data, uint16_t n)
 {
-    struct bt_rfcomm *r = &s->rfcomm;
-    if (!r->link || r->dlc != DLC_OPEN || (r->cfc && !r->tx_credits) || s->tx_count > BT_TXQ / 2) return 0;
+    struct bt_rfcomm *r = bt_rfcomm_of(s, service);
+    if (!r || r->dlc != DLC_OPEN || (r->cfc && !r->tx_credits) || s->tx_count > BT_TXQ / 2) return 0;
     if (n > r->frame_size - 1u) n = (uint16_t)(r->frame_size - 1u);
-    if (frame(s, r->dlci, F_UIH, 1, data, n, -1) != BT_OK) return 0;
+    if (frame(s, r, r->dlci, F_UIH, 1, data, n, -1) != BT_OK) return 0;
     if (r->cfc) --r->tx_credits;
     return n;
 }
