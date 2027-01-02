@@ -407,7 +407,7 @@ def efi_members(loader: Input, csm: Input | None, shzdos: dict[str, Input], mode
     if setup_files:
         data = setup_files.get(installer, b"")
         if not data or len(data) > installer_limit:
-            raise RuntimeError("the UEFI installer requires actual INSTALL.IMG within the compiled load limit (public default 256 MiB)")
+            raise RuntimeError("the UEFI installer requires actual INSTALL.IMG within the compiled load limit (public default 512 MiB)")
         if private_native_profile is not None:
             pin=private_native_profile._archive_pin
             if pin is None or (len(data),sha256(data))!=(pin['bytes'],pin['sha256']):

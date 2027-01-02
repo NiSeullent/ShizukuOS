@@ -645,12 +645,34 @@ def webkit_browser_files(packed):
     return [(path, data) for path, data in out if path.upper() not in packed]
 
 
+def gpu3d_files():
+    """OpenGL, Vulkan and Direct3D (gpu3d/build.py, `dist` step). Optional like WebKit: LLVM and Mesa take long to
+    build; without them the image simply has no opengl32.dll or vulkan-1.dll."""
+    root = OUT / "gpu3d"
+    record = root / "gpu3d.json"
+    if not record.is_file():
+        return [], {"skipped": "gpu3d is not built"}
+    info = json.loads(record.read_text())
+    files = []
+    for name, want in sorted(info["files"].items()):
+        data = (root / "bin" / name).read_bytes()
+        if hashlib.sha256(data).hexdigest() != want["sha256"]:
+            raise RuntimeError(f"gpu3d/bin/{name} does not match gpu3d.json; run gpu3d/build.py dist")
+        files.append((f"\\SHZ\\SYS64\\{name}", data))
+    if (root / "bin" / "shzvk_lvp.json").is_file():
+        files.append(("\\SHZ\\SYS64\\shzvk_lvp.json", (root / "bin" / "shzvk_lvp.json").read_bytes()))
+    files += [(f"\\SHZ\\LICENSES\\{p.parent.name}\\{p.name}", p.read_bytes())
+              for p in sorted((root / "licenses").glob("*/*"))]
+    return files, {"files": sorted(info["files"]), "upstreams": info["upstreams"]}
+
+
 def runtime_source_paths():
     """Local build inputs, including patches, specs, resources and shipped fixtures."""
     suffixes = {".c", ".cpp", ".cc", ".cxx", ".h", ".s", ".asm", ".rc", ".json", ".py", ".patch",
                 ".def", ".spec", ".pem", ".der", ".bin", ".txt", ".htm", ".html", ".js", ".cmake", ".ini", ".idl", ".rgs", ".hex", ".bdf", ".pcf"}
     return sorted({p for directory in (W64, SHZ / "install", SHZ / "abi")
-                   for p in directory.rglob("*") if p.is_file() and p.suffix.lower() in suffixes}
+                   for p in directory.rglob("*") if p.is_file() and p.suffix.lower() in suffixes
+                   and W64 / "gpu3d" not in p.parents}      # its own build (gpu3d/build.py); only products are packed
                   | {p for p in (REPO / "integration" / "shizuku-font").glob("*.[ch]")}
                   | {p for p in (REPO / "integration" / "shizuku-sound").rglob("*") if p.suffix in {".wav", ".json", ".INI"}}
                   | {p for p in (W64 / "design").rglob("*") if p.suffix.lower() in {".png", ".jpg", ".svg", ".rs"}}
@@ -753,6 +775,11 @@ def main():
         if bad:
             raise RuntimeError("SHZSHELL.EXE has unresolved imports: " + ", ".join(bad))
         files.append(("\\SHZ\\SYS64\\SHZSHELL.EXE", rust_shell.read_bytes()))
+    gpu3d, gpu3d_info = gpu3d_files()
+    if gpu3d:
+        replaced = {path.upper() for path, _ in gpu3d}
+        files = [f for f in files if f[0].upper() not in replaced]      # DXVK's dxgi.dll replaces the failure-only one
+        files += gpu3d
     files += webkit_browser_files({path.upper() for path, _ in files})
     data_dir = W64 / "tests" / "data"
     if data_dir.exists():
@@ -806,6 +833,7 @@ def main():
         "test_dlls": {n: {"sha256": sha256_file(d), "qa_only": True, "command": [str(x) for x in cmd]}
                       for n, (d, cmd) in test_dlls.items()},
         "wineport": wine_info,
+        "gpu3d": gpu3d_info,
         "third_party": {n: m["thirdparty"] for n, m in modules.items() if m["thirdparty"]},
         "gfxlibs": gfx_info,
         "media": media_info,

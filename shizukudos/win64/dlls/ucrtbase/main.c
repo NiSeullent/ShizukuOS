@@ -230,6 +230,9 @@ DLLAPI void *CRTAPI _expand(void *p, size_t n)
 }
 DLLAPI int CRTAPI _heapchk(void) { return HeapValidate(crt_heap, 0, 0) ? -2 /* _HEAPOK */ : -3 /* _HEAPBADNODE */; }
 DLLAPI int CRTAPI _heapmin(void) { return 0; }
+/* The CRT heap is not walkable block by block here; an immediate _HEAPEND is an empty walk (LLVM sums it for memory
+ * statistics). */
+DLLAPI int CRTAPI _heapwalk(void *entry) { (void)entry; return -5 /* _HEAPEND */; }
 DLLAPI intptr_t CRTAPI _get_heap_handle(void) { return (intptr_t)crt_heap; }
 
 /* _aligned_*: the block stores the original pointer just below the aligned address (layout private to this DLL) */

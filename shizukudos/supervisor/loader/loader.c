@@ -568,7 +568,8 @@ static const char g_private_native_profile[] __attribute__((used)) =
 _Static_assert(K64_KERNEL_PA + K64_KERNEL_WINDOW == SHZ_K64_HEAP_GPA && K64_KERNEL_MAX <= K64_KERNEL_WINDOW &&
                !(K64_KERNEL_WINDOW & 0xfffull), "Kernel64 direct boot uses the memholes.h kernel window");
 #define K64_INITRD_PA 0x2000000ull
-/* The installed system's WIN64.IMG; with the compressed browser it is just under 64 MiB, so leave room to grow. */
+/* The installed system's WIN64.IMG; the compressed browser and the
+ * software OpenGL, Vulkan and Direct3D libraries bring it to about 205 MiB, so leave room to grow. */
 #define K64_INITRD_MAX (256ull << 20)
 _Static_assert(SHZ_SLOT_KERNEL_CAP == K64_KERNEL_MAX && SHZ_SLOT_INITRD_CAP == K64_INITRD_MAX,
                "update slots hold what the direct boot can load (abi/shz_slot.h)");

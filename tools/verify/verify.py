@@ -238,8 +238,10 @@ def uefi_boot(report, timeout):
         (work / "BOOT.INI").write_bytes(b"mode = kernel64\r\n")
         (work / "KERNEL64.INI").write_bytes(b"cmdline = shz.noapps\r\n")
         esp = work / "esp.img"
+        # 128 MiB, or more in 64 MiB steps: WIN64.IMG carries the 3D graphics libraries when they are built.
+        need = (BUILD / "win64/WIN64.IMG").stat().st_size + (32 << 20)
         with open(esp, "wb") as fh:
-            fh.truncate(128 << 20)
+            fh.truncate(max(128 << 20, -(-need // (64 << 20)) * (64 << 20)))
         env = {**os.environ, "MTOOLS_SKIP_CHECK": "1"}
 
         def tool(*args):

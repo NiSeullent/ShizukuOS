@@ -861,8 +861,35 @@ BOOL gdi_window_pixel_format_forget(HWND hwnd)
     return TRUE;
 }
 
+/* OpenGL pixel formats and SwapBuffers. As on Windows, the pixel formats of a window belong to the installed OpenGL:
+ * when opengl32.dll is present, gdi32 asks it (which loads it); without it the single software format below remains.
+ * Window DCs only (memory and printer DCs keep the software format). Called without the GDI lock held: opengl32
+ * draws through gdi32. */
+static FARPROC gl_entry(HDC hdc, const char *name)
+{
+    static HMODULE gl;
+    static LONG tried;
+    dc_t *dc;
+    int window;
+    GDI_ENTER();
+    dc = gdi_dc_get(hdc);
+    window = dc && dc->hwnd;
+    GDI_LEAVE();
+    if (!window) return NULL;
+    if (!InterlockedCompareExchange(&tried, 0, 0)) {
+        const DWORD error = GetLastError();
+        HMODULE m = LoadLibraryW(L"opengl32.dll");
+        SetLastError(error);
+        gl = m;
+        InterlockedExchange(&tried, 1);
+    }
+    return gl ? GetProcAddress(gl, name) : NULL;
+}
+
 DLLAPI int WINAPI DescribePixelFormat(HDC hdc, int fmt, UINT n, LPPIXELFORMATDESCRIPTOR pfd)
 {
+    int (WINAPI *gl)(HDC, int, UINT, LPPIXELFORMATDESCRIPTOR) = (void *)gl_entry(hdc, "wglDescribePixelFormat");
+    if (gl) return gl(hdc, fmt, n, pfd);
     GDI_ENTER();
     if (!gdi_dc_get(hdc)) { SetLastError(ERROR_INVALID_HANDLE); RET(0); }
     if (pfd) {
@@ -874,6 +901,8 @@ DLLAPI int WINAPI DescribePixelFormat(HDC hdc, int fmt, UINT n, LPPIXELFORMATDES
 
 DLLAPI int WINAPI ChoosePixelFormat(HDC hdc, const PIXELFORMATDESCRIPTOR *pfd)
 {
+    int (WINAPI *gl)(HDC, const PIXELFORMATDESCRIPTOR *) = (void *)gl_entry(hdc, "wglChoosePixelFormat");
+    if (gl) return gl(hdc, pfd);
     GDI_ENTER();
     if (!gdi_dc_get(hdc)) { SetLastError(ERROR_INVALID_HANDLE); RET(0); }
     if (!pfd || pfd->nSize != sizeof *pfd) { SetLastError(ERROR_INVALID_PARAMETER); RET(0); }
@@ -884,6 +913,8 @@ DLLAPI int WINAPI GetPixelFormat(HDC hdc)
 {
     dc_t *dc;
     int v = 0, i;
+    int (WINAPI *gl)(HDC) = (void *)gl_entry(hdc, "wglGetPixelFormat");
+    if (gl) return gl(hdc);
     GDI_ENTER();
     dc = gdi_dc_get(hdc);
     if (!dc) { SetLastError(ERROR_INVALID_HANDLE); RET(0); }
@@ -898,6 +929,8 @@ DLLAPI BOOL WINAPI SetPixelFormat(HDC hdc, int fmt, const PIXELFORMATDESCRIPTOR 
     dc_t *dc;
     int i;
     (void)pfd;
+    BOOL (WINAPI *gl)(HDC, int, const PIXELFORMATDESCRIPTOR *) = (void *)gl_entry(hdc, "wglSetPixelFormat");
+    if (gl) return gl(hdc, fmt, pfd);
     GDI_ENTER();
     dc = gdi_dc_get(hdc);
     if (!dc) { SetLastError(ERROR_INVALID_HANDLE); RET(FALSE); }
@@ -913,6 +946,8 @@ DLLAPI BOOL WINAPI SetPixelFormat(HDC hdc, int fmt, const PIXELFORMATDESCRIPTOR 
 DLLAPI BOOL WINAPI SwapBuffers(HDC hdc)
 {
     dc_t *dc;
+    BOOL (WINAPI *gl)(HDC) = (void *)gl_entry(hdc, "wglSwapBuffers");
+    if (gl) return gl(hdc);
     GDI_ENTER();
     dc = gdi_dc_get(hdc);
     if (!dc) { SetLastError(ERROR_INVALID_HANDLE); RET(FALSE); }

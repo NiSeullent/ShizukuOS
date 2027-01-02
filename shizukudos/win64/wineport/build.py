@@ -464,11 +464,27 @@ def build_extlib(tree, wine, name, cfg):
         mk = makefile_vars_full(d / "Makefile.in", wine)
     else:
         mk = makefile_vars(d / "Makefile.in") if (d / "Makefile.in").exists() else {}
-    srcs = [d / s for s in (cfg.get("sources") or [s for s in mk.get("SOURCES", []) if s.endswith(".c")])]
+    names = cfg.get("sources") or [s for s in mk.get("SOURCES", []) if s.endswith(".c")]
+    generated = []
+    if makedep and any(s.endswith((".y", ".l")) for s in names):
+        # lex/yacc sources of the library (vkd3d's HLSL compiler): made with makedep's rules into GEN/<dir>; the
+        # token header is always written since the scanner of the same name includes it
+        md = Makedep(wine, d)
+        srcs = []
+        for s in names:
+            if s.endswith(".y"):
+                srcs.append(md.bison(d / s, header=True))
+            elif s.endswith(".l"):
+                srcs.append(md.flex(d / s))
+            else:
+                srcs.append(d / s)
+        generated = ["-I", md.gen, *[x for p in sorted({(d / s).parent for s in names}) for x in ("-I", p)]]
+    else:
+        srcs = [d / s for s in names]
     flags = [*WINE_CFLAGS, *cfg.get("defines", []), *mk.get("EXTRADEFS", []), "-I", d,
              *[x for i in cfg.get("includes", []) for x in ("-I", tree / i)],
              *[x for i in cfg.get("shizuku_includes", []) for x in ("-I", HERE / i)], "-I", wine / "include",
-             "-I", wine / "include/msvcrt", "-w"]
+             "-I", wine / "include/msvcrt", *generated, "-w"]
     if makedep:
         # makedep: EXTRAINCL include directories and -D/-U flags; an EXTLIB (third-party library) is built without
         # __WINESRC__
@@ -794,12 +810,12 @@ class Makedep:
         generate(cmd, [out], [widl, idl, *include_closure(idl, [*self.search_path(False), TLBDIR])], cwd=GEN)
         return out
 
-    def bison(self, y):
+    def bison(self, y, header=False):
         """<name>.tab.c (bison -o), and <name>.tab.h if something includes it (a second run with --defines)."""
         stem = y.name[:-2]
         c = self.gen / f"{stem}.tab.c"
         generate([BISON, "-o", c, y], [c], [y])
-        if self.included(f"{stem}.tab.h"):
+        if header or self.included(f"{stem}.tab.h"):
             h, tmp = self.gen / f"{stem}.tab.h", self.gen / f"{stem}.tab.hdr.c"
             generate([BISON, "-o", tmp, f"--defines={h}", y], [h], [y])
             tmp.unlink(missing_ok=True)
@@ -1015,6 +1031,9 @@ def build_module(wine, rt, m, base, provided, trees, probe=False, notes=None):
                     e.kind, e.target = "forward", f"{lib}.{target}"
                     break
     winespec.classify_entries(entries, srcs)
+    for e in entries:                                   # "export_stubs": stubs that another module here links against
+        if e.name in m.get("export_stubs", []) and e.kind == "stub":
+            e.kind, e.reason = "semistub", e.reason
     for e in entries:                                   # "forwards": served by another Shizuku DLL
         if e.name in m.get("forwards", {}):
             e.kind, e.target = "forward", m["forwards"][e.name]

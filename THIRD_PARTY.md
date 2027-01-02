@@ -253,6 +253,25 @@ header; supported lookup fields do not imply full modern geography/NLS support.
   installed or registered by the corpus tool. See
   `docs/DIRECTWRITE_FONT_CORPUS_6970.md`.
 
+## ShizukuOS 3D graphics libraries (OpenGL, Vulkan, Direct3D)
+
+`shizukudos/win64/gpu3d/build.py` and `wineport` build these into `WIN64.IMG` as
+user-mode DLLs. Sources are fetched at the commit pinned in
+`shizukudos/upstream/manifest.json`; only the patches in
+`shizukudos/win64/gpu3d/patches` change them. Licence files are packed under
+`\SHZ\LICENSES`. None of them is linked into a kernel. No Microsoft DirectX
+file is included.
+
+| Component | DLLs | Licence |
+| --- | --- | --- |
+| Mesa 26.3.3 (llvmpipe, softpipe, lavapipe) | `libgallium_wgl.dll`, `opengl32.dll` | MIT, with per-file exceptions in Mesa's `docs/license.rst` |
+| LLVM 18.1.3 and its C++ runtimes, linked statically into Mesa | | Apache-2.0 WITH LLVM-exception |
+| Vulkan-Loader 1.4.371 (its own DLL) and Vulkan-Headers | `vulkan-1.dll` | Apache-2.0; headers Apache-2.0 OR MIT |
+| DXVK 3.2.1 | `dxgi.dll`, `d3d10core.dll`, `d3d11.dll` | Zlib |
+| vkd3d-proton 3.2 | `d3d12.dll`, `d3d12core.dll` | LGPL-2.1-or-later |
+| Wine 11.0 (wined3d, ddraw, d3d8, d3d9, d3dcompiler, vkd3d) | `wined3d.dll`, `ddraw.dll`, `d3d8.dll`, `d3d9.dll`, `d3dcompiler_*.dll` | LGPL-2.1-or-later |
+| DirectX-Headers 1.619.1 (build only) | | MIT |
+
 ## ShizukuOS Win64 runtime graphics and data libraries
 
 `shizukudos/win64/gfxlibs/build.py` builds these into `WIN64.IMG` as separate

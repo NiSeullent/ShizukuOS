@@ -1,0 +1,81 @@
+ShizukuOS: link lavapipe (Vulkan) into libgallium_wgl.dll next to llvmpipe (OpenGL), so LLVM is linked once.
+
+--- a/src/gallium/meson.build
++++ b/src/gallium/meson.build
+@@ -231,6 +231,9 @@
+   subdir('frontends/hgl')
+ endif
+ if with_platform_windows
++  if with_swrast_vk and host_machine.system() == 'windows'
++    subdir('frontends/lavapipe')    # ShizukuOS: lavapipe is linked into libgallium_wgl (one copy of LLVM)
++  endif
+   if with_opengl
+     subdir('frontends/wgl')
+     if with_gallium_d3d12
+@@ -243,8 +246,10 @@
+   endif
+ endif
+ if with_swrast_vk
+-  subdir('frontends/lavapipe')
+-  subdir('targets/lavapipe')
++  if host_machine.system() != 'windows'
++    subdir('frontends/lavapipe')
++    subdir('targets/lavapipe')
++  endif
+ endif
+ 
+ if with_teflon
+--- a/src/gallium/targets/wgl/meson.build
++++ b/src/gallium/targets/wgl/meson.build
+@@ -10,22 +10,35 @@
+   command : gen_vs_module_defs_normal_command,
+ )
+ 
++# ShizukuOS: the Vulkan driver (lavapipe) lives in the same DLL as the OpenGL one, so the image carries LLVM once. The
++# driver manifest \SHZ\SYS64\shzvk_lvp.json points the Vulkan loader at this DLL.
++wgl_sources = ['wgl.c']
++wgl_vk_link_whole = []
++wgl_vk_link_with = []
++wgl_vk_dependencies = []
++if with_swrast_vk
++  wgl_sources += files('../lavapipe/lavapipe_target.c')
++  wgl_vk_link_whole += liblavapipe_st
++  wgl_vk_link_with += [libpipe_loader_static, libwsw, libswdri, libws_null, libswkmsdri]
++  wgl_vk_dependencies += driver_llvmpipe
++endif
++
+ gallium_wgl_name = get_option('gallium-wgl-dll-name')
+ libgallium_wgl = shared_library(
+   gallium_wgl_name,
+-  ['wgl.c'],
++  wgl_sources,
+   vs_module_defs : wgl_def,
+   include_directories : [
+     inc_include, inc_src, inc_mesa, inc_gallium, inc_gallium_aux, inc_wgl, inc_gallium_winsys, inc_gallium_winsys_sw, inc_gallium_drivers,
+   ],
+-  link_whole : [libwgl],
++  link_whole : [libwgl] + wgl_vk_link_whole,
+   link_with : [
+     libgallium, libglsl, libmesa, libwsgdi, libglapi_bridge, libglapi, libgalliumvl_stub,
+-  ],
++  ] + wgl_vk_link_with,
+   dependencies : [
+     dep_ws2_32, idep_nir, idep_mesautil, driver_swrast,
+     driver_d3d12, driver_zink, winsys_d3d12_wgl
+-  ],
++  ] + wgl_vk_dependencies,
+   link_args : gallium_wgl_link_args,
+   name_prefix : '',
+   install : true,
+--- a/src/gallium/targets/wgl/gallium_wgl.def.in
++++ b/src/gallium/targets/wgl/gallium_wgl.def.in
+@@ -18,6 +18,9 @@
+ DrvSwapBuffers@4
+ DrvSwapLayerBuffers@8
+ DrvValidateVersion@4
++    vk_icdNegotiateLoaderICDInterfaceVersion@4
++    vk_icdGetInstanceProcAddr@8
++    vk_icdGetPhysicalDeviceProcAddr@8
+ 
+ ; __cdecl calling convention have no @number suffix
+ st_context_flush

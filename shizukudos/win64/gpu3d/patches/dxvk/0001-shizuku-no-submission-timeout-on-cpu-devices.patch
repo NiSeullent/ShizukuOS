@@ -1,0 +1,16 @@
+Do not treat a slow CPU device as a hung GPU.
+
+--- a/src/dxvk/dxvk_device.cpp	2026-12-31 03:51:25.224369709 +0000
++++ b/src/dxvk/dxvk_device.cpp	2026-12-31 03:51:25.256968750 +0000
+@@ -36,6 +36,11 @@
+ 
+     determineShaderOptions();
+ 
++    // ShizukuOS: a CPU device (lavapipe) has no GPU to hang, and compiling shaders
++    // can take far longer than the 5 s limit on slow machines or emulation.
++    if (m_properties.core.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
++      m_submissionQueue.setSubmissionTimeout(-1ull);
++
+     if (env::getEnvVar("DXVK_SHADER_CACHE") != "0" && DxvkShader::getShaderDumpPath().empty())
+       m_shaderCache = DxvkShaderCache::getInstance();
+ 
