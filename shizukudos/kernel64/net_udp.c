@@ -43,6 +43,8 @@ void udp_input(const ip6_t *src, const ip6_t *dst, const uint8_t *seg, uint32_t 
         score += s->connected ? 4 : 0;
         if (score > best_score) { best = s; best_score = score; }
     }
+    if (!net_fw_udp_in(best, src, sport, dport, bcast))
+        return;                                             /* unsolicited: no answer, not even port unreachable */
     if (!best) {
         if (!bcast && ip_pkt)
             net_send_port_unreach(src, ip_pkt, ip_len);
@@ -117,6 +119,7 @@ int32_t udp_send(sock_t *s, const ip6_t *dip, uint16_t dport, const uint8_t *dat
         if (st)
             return st;
     }
+    net_fw_udp_sent(s, dip, dport);
     return udp_emit(&src, dip, s->lport, dport, data, len);
 }
 
