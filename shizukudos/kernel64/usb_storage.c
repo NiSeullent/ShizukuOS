@@ -42,6 +42,8 @@ struct unit {
     volatile int state;
     volatile int mount_wanted;          /* a new medium is ready for usbdisk */
     volatile int unmount_wanted;        /* the medium went away */
+    volatile int ctl_wanted;            /* BLK_CTL_EJECT or BLK_CTL_MOUNT asked for by a program */
+    int ctl_result;
     volatile int pending;               /* a request waits in the mailbox */
     int op, result;
     uint64_t lba;
@@ -57,7 +59,8 @@ struct unit {
 };
 
 static struct unit units[UNITS];
-static ksem_t usb_wake, disk_wake;
+static ksem_t usb_wake, disk_wake, ctl_done;
+static kmutex_t ctl_lock;                /* one eject or mount at a time */
 static int started, initialised;
 
 static uint64_t now_ms(void) { return shz_time_ns() / 1000000u; }
@@ -68,6 +71,8 @@ void k64_ums_init(void)
     if (initialised) return;
     sem_init(&usb_wake, 0);
     sem_init(&disk_wake, 0);
+    sem_init(&ctl_done, 0);
+    mutex_init(&ctl_lock);
     for (i = 0; i < UNITS; ++i) { sem_init(&units[i].done, 0); mutex_init(&units[i].request_lock); }
     initialised = 1;
 }
@@ -207,6 +212,23 @@ void k64_ums_service(void)
     }
 }
 
+/* ---------------------------------------------------------------- eject and mount, asked for by a program */
+int k64_ums_control(blk_dev_t *whole, unsigned op)
+{
+    struct unit *u;
+    int result;
+    if (!whole || whole->read != ums_read) return -2;
+    u = whole->priv;
+    mutex_lock(&ctl_lock);
+    u->ctl_result = -1;
+    __atomic_store_n(&u->ctl_wanted, (int)op, __ATOMIC_RELEASE);
+    sem_post(&disk_wake);
+    sem_wait(&ctl_done);                        /* usbdisk answers every request; its USB requests time out */
+    result = u->ctl_result;
+    mutex_unlock(&ctl_lock);
+    return result;
+}
+
 /* ---------------------------------------------------------------- usbdisk thread */
 static void unmount_unit(struct unit *u)
 {
@@ -256,6 +278,26 @@ static void mount_unit(struct unit *u)
     if (!u->volumes) kprintf("K64 usb-storage: %s: no FAT32 volume\n", d->name);
 }
 
+static void control_unit(struct unit *u, int op)
+{
+    int result = -1;
+    if (u->state == U_READY && u->registered) {
+        if (op == BLK_CTL_EJECT) {
+            /* FAT is written through; the device's own cache is what still has to reach the medium. */
+            const int flushed = blk_flush(&u->dev);
+            unmount_unit(u);
+            result = flushed ? -1 : 0;
+            kprintf("K64 usb-storage: %s: ejected%s\n", u->dev.name, flushed ? ", but the cache flush failed" : "");
+        } else if (op == BLK_CTL_MOUNT) {
+            unmount_unit(u);
+            mount_unit(u);
+            result = 0;
+        }
+    }
+    u->ctl_result = result;
+    sem_post(&ctl_done);
+}
+
 static void disk_main(void *arg)
 {
     unsigned i;
@@ -273,6 +315,10 @@ static void disk_main(void *arg)
             if (__atomic_exchange_n(&u->mount_wanted, 0, __ATOMIC_ACQ_REL) && u->state == U_READY) {
                 unmount_unit(u);
                 mount_unit(u);
+            }
+            {
+                const int op = __atomic_exchange_n(&u->ctl_wanted, 0, __ATOMIC_ACQ_REL);
+                if (op) control_unit(u, op);
             }
         }
     }
@@ -330,4 +376,10 @@ static void detach(void *context, struct xhcih_function *fn)
 const struct xhcih_class k64_ums_class = { "usb-storage", claim, attach, 0, detach, 0, 0, 0 };
 #else
 typedef int k64_usb_storage_is_standalone_only;
+#include "usb_storage.h"
+int k64_ums_control(blk_dev_t *whole, unsigned op)
+{
+    (void)whole; (void)op;
+    return -2;
+}
 #endif

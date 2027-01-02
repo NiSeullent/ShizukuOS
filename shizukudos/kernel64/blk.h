@@ -84,7 +84,9 @@ enum {
                                                    SDHCI ADMA2 transfers, timeouts, line resets, PIO transfers */
     BLK_CTL_SET_TIMEOUT_MS = 5,                 /* per-command timeout (default 30000 ms NVMe / 2000 ms SD) */
     BLK_CTL_XFER_MODE = 6,                      /* SDHCI: arg 0 = ADMA2 when possible, 1 = force PIO; out = 1 if ADMA2 */
-    BLK_CTL_ERROR_TEST = 7                      /* send a command addressing past the end: must fail and leave the device usable */
+    BLK_CTL_ERROR_TEST = 7,                     /* send a command addressing past the end: must fail and leave the device usable */
+    BLK_CTL_EJECT = 8,                          /* removable media: flush and unmount its volumes (safe to pull or format) */
+    BLK_CTL_MOUNT = 9                           /* removable media: read the partition table again and mount */
 };
 
 int blk_register(blk_dev_t *d);                 /* adds to the registry (name must be unique); 0 = ok */
