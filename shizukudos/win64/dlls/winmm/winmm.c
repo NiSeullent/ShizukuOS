@@ -40,6 +40,7 @@ typedef struct timer {
 } timer_t_;
 
 void shz_wave_attach(void); void shz_wave_detach(int dynamic_unload);
+void shz_wavein_attach(void); void shz_wavein_detach(int dynamic_unload);
 void shz_play_attach(void); void shz_play_detach(int dynamic_unload);
 static CRITICAL_SECTION g_lock;
 static timer_t_ *g_timers;
@@ -236,7 +237,6 @@ static int open_handle(HANDLE h, int kind)
 
 #define CALLBACK_TYPES (CALLBACK_WINDOW | CALLBACK_TASK | CALLBACK_FUNCTION | CALLBACK_EVENT)
 
-DLLAPI UINT WINAPI waveInGetNumDevs(void) { return g_num_devs[DEV_WAVEIN]; }
 DLLAPI UINT WINAPI midiInGetNumDevs(void) { return g_num_devs[DEV_MIDIIN]; }
 
 static MMRESULT header_op(HANDLE h, int kind, const void *hdr, UINT cb, UINT need)
@@ -246,7 +246,7 @@ static MMRESULT header_op(HANDLE h, int kind, const void *hdr, UINT cb, UINT nee
     return MMSYSERR_ERROR;                                    /* unreachable: no MIDI device is ever open */
 }
 
-/* waveOut* and PlaySound live in wavout.c / playsnd.c: real Core audio service consumers. */
+/* waveOut*, waveIn* and PlaySound live in wavout.c, wavein.c and playsnd.c: real audio service consumers. */
 
 DLLAPI MMRESULT WINAPI midiInOpen(LPHMIDIIN phmi, UINT id, DWORD_PTR cb, DWORD_PTR inst, DWORD flags)
 {
@@ -277,12 +277,13 @@ DLLAPI MMRESULT WINAPI midiInUnprepareHeader(HMIDIIN h, LPMIDIHDR hdr, UINT cb) 
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID res)
 {
     (void)h;
-    if (reason == DLL_PROCESS_DETACH) { shz_mci_detach(!res); shz_play_detach(!res); shz_wave_detach(!res); shz_midi_detach(); }     /* owned audio workers first */
+    if (reason == DLL_PROCESS_DETACH) { shz_mci_detach(!res); shz_play_detach(!res); shz_wave_detach(!res); shz_wavein_detach(!res); shz_midi_detach(); }     /* owned audio workers first */
     if (reason == DLL_PROCESS_ATTACH) {
         InitializeCriticalSection(&g_lock);
         shz_midi_attach();
         shz_mci_attach();
         shz_wave_attach();
+        shz_wavein_attach();
         shz_play_attach();
     } else if (reason == DLL_PROCESS_DETACH && g_wake && !res) {
         /* FreeLibrary: the timer worker holds a loader reference, so it is gone (or is the thread running this very

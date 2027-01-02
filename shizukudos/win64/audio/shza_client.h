@@ -58,4 +58,16 @@ shza_output *shza_output_register(const wchar_t *device_name);
 uint32_t shza_output_read(shza_output *o, int16_t *pcm, uint32_t frames, uint32_t timeout_ms);
 void shza_output_set_latency(shza_output *o, uint32_t frames);
 void shza_output_close(shza_output *o);
+
+/* ---- recording (modules that build shza_capclient.c instead of shza_client.c) */
+typedef struct shza_capture shza_capture;
+int shza_capture_present(void);                         /* 1 when a microphone or line input can be recorded */
+/* Channels 1..2, rate 8000..192000, SHZA_FMT_*. NULL with the Win32 last error set (ERROR_ACCESS_DENIED: sandboxed). */
+shza_capture *shza_capture_open(uint32_t format, uint32_t channels, uint32_t rate);
+uint32_t shza_capture_read(shza_capture *c, void *data, uint32_t bytes);     /* never waits; returns whole frames */
+void shza_capture_flush(shza_capture *c);               /* drops what is waiting */
+void shza_capture_wait(shza_capture *c, uint32_t ms);   /* until more arrived or `ms` passed; reconnects */
+uint32_t shza_capture_available(shza_capture *c);       /* frames (at the capture's rate) waiting to be read */
+uint32_t shza_capture_dropped(shza_capture *c);         /* counts the times the reader was too slow */
+void shza_capture_close(shza_capture *c);
 #endif
