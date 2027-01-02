@@ -33,7 +33,7 @@ struct __attribute__((packed)) tss64 {
     uint16_t reserved3, iomap;
 };
 
-static uint64_t gdt[9];                  /* 7: 32-bit user code, 8: the running 32-bit thread's TEB segment */
+static uint64_t gdt[SHZ_BOOT_GDT_ENTRIES];                  /* 7: 32-bit user code, 8: the running 32-bit thread's TEB segment */
 static struct tss64 tss;
 static struct idt_gate idt[256];
 static uint8_t df_stack[8192] __attribute__((aligned(16)));

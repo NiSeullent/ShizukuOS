@@ -16,4 +16,5 @@
 #define SHZ_WOW_USER_FS 0x43         /* ring 3 data, base = the 32-bit TEB, limit one page */
 #define SHZ_USER_DS 0x1b             /* ring 3 data, flat */
 
+#define SHZ_BOOT_GDT_ENTRIES 9u         /* kernel64/arch.c: the boot CPU's GDT, including the two 32-bit entries */
 #endif
