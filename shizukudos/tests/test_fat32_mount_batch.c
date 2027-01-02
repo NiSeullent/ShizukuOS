@@ -11,7 +11,7 @@ static unsigned assertions;
 #define CHECK(x) do { ++assertions; if (!(x)) { fprintf(stderr,"line %u: %s\n",(unsigned)__LINE__,#x); exit(1); } } while(0)
 #define RES 32u
 struct model { unsigned fatsz, clusters, singles, batches, maxcount, fail_single, fail_batch, calls; uint64_t last_lba; unsigned last_count;
-               int poison; long pages, allocs, frees; };
+               int poison; long page_frees, pages, allocs, frees; };
 static uint32_t fat_value(unsigned i) { return i == 0 ? 0x0ffffff8u : i == 1 ? 0x0fffffffu : i == 2 ? 0x0fffffffu : (i % 7 == 0 ? 0u : i + 1u); }
 static void wr16(uint8_t *p, unsigned v) { p[0] = v; p[1] = v >> 8; }
 static void wr32(uint8_t *p, uint32_t v) { wr16(p, v & 0xffff); wr16(p + 2, v >> 16); }
@@ -44,6 +44,7 @@ static int many(void *c, uint64_t lba, unsigned n, void *b)
 static void *al(void *c, uint64_t n) { struct model *m = c; ++m->allocs; return calloc(1, n); }
 static void *alp(void *c) { struct model *m = c; ++m->pages; return calloc(1, 4096); }
 static void fr(void *c, void *p, uint64_t n) { struct model *m = c; (void)n; ++m->frees; free(p); }
+static void fp(void *c, void *p) { struct model *m = c; ++m->page_frees; free(p); }
 static void setup(fat32_vol_t *v, struct model *m, unsigned fatsz, unsigned clusters, int use_many)
 {
     memset(v, 0, sizeof *v); memset(m, 0, sizeof *m);
@@ -88,6 +89,9 @@ int main(void)
     setup(&v, &m, 1016, 130000, 1);
     CHECK(fat32_mount(&v) == 0 && m.last_lba + m.last_count == RES + 1016 && m.last_lba + m.last_count <= v.disk_sectors);
     fat32_unmount(&v);
+    /* a page allocator separate from the small-allocation heap gets every page back, on failure too */
+    setup(&v, &m, 1016, 130000, 1); v.free_page = fp; m.fail_batch = 3;
+    CHECK(fat32_mount(&v) == FAT32_E_IO && m.page_frees == m.pages && m.pages && m.frees == m.allocs);
     puts("mount FAT copy: 1016 sectors -> 254 four-sector callbacks (+VBR), fallback/short-tail/error/cleanup verified");
     printf("PASS: FAT32 mount batch %u assertions\n", assertions); return 0;
 }

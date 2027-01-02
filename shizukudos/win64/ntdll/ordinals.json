@@ -552,7 +552,9 @@
     "ZwShzCamera": 541,
     "NtShzBox": 542,
     "ZwShzBox": 543,
-    "NtShzFirewall": 544,
-    "ZwShzFirewall": 545
+    "NtShzUpdate": 544,
+    "ZwShzUpdate": 545,
+    "NtShzFirewall": 546,
+    "ZwShzFirewall": 547
   }
 }
