@@ -317,7 +317,8 @@ void gfx_fb_present(int x, int y, int w, int h)
     h = (int)(bottom - top);
     ++g_fb.stat_presents;
     g_fb.stat_present_pixels += (uint64_t)w * (uint64_t)h;
-    g_fb.backend->present(x, y, w, h);
+    if (g_fb.present_filtered) g_fb.present_filtered(x, y, w, h);
+    else g_fb.backend->present(x, y, w, h);
 }
 
 /* Kernel-drawn test pattern: what the host-side check expects, computed independently there.

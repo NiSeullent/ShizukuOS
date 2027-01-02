@@ -93,7 +93,12 @@ int shz_vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap)
             if (*fmt == '*') { precision = va_arg(ap, int); ++fmt; }
             else for (precision = 0; *fmt >= '0' && *fmt <= '9'; ++fmt) precision = precision * 10 + (*fmt - '0');
         }
-        while (*fmt == 'l' || *fmt == 'z' || *fmt == 'I') { ++ll; ++fmt; if (*fmt == '6' && fmt[1] == '4') fmt += 2; }
+        /* Windows is LLP64: a single 'l' is the 32-bit long; ll, I64, z and I are 64-bit. */
+        while (*fmt == 'l' || *fmt == 'z' || *fmt == 'I') {
+            if (*fmt == 'l') { if (fmt[1] == 'l') { ll = 1; ++fmt; } ++fmt; }
+            else if (*fmt == 'I' && fmt[1] == '3' && fmt[2] == '2') fmt += 3;
+            else { ll = 1; ++fmt; if (*fmt == '6' && fmt[1] == '4') fmt += 2; }
+        }
         (void)left;
         switch (*fmt) {
         case 's': { const char *s = va_arg(ap, const char *); if (!s) s = "(null)"; for (int n = 0; (precision < 0 || n < precision) && s[n]; ++n) { if (o < end) *o++ = s[n]; ++total; } break; }

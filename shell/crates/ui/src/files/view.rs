@@ -353,6 +353,7 @@ impl Browser {
 
     pub fn frame(&self) -> Frame {
         layout::frame(self.w, self.h, self.scale, self.view, self.show_pathbar)
+            .with_buttons_right(crate::theme::buttons_right())
             .with_scope(self.scope_shown())
             .with_preview(self.show_preview)
     }

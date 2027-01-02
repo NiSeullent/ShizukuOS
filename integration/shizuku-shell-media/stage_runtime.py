@@ -439,7 +439,9 @@ def main():
     if args.sample_manifest:
         require(args.sapphire_manifest is not None, 'Image fixture requires its actual executable proof')
         sample_files=mapped_assets(args.sample_manifest,args.sample_manifest_sha,'sample',inputs,blobs)
-    require(not any(n.upper() in members for n,_ in added_programs+sound_files),'New module/app/sound already in base')
+    # The base runtime carries the system sounds itself: identical ones are not added twice.
+    new_sounds=[(n,d) for n,d in sound_files if members.get(n.upper())!=d]
+    require(not any(n.upper() in members for n,_ in added_programs+new_sounds),'New module/app/sound already in base')
     future_members=dict(members);future_members.update({n.upper():d for n,d in added_programs})
     program_metadata={}
     for path,group in ((args.ntdll_manifest,ntdll_files),(args.program_manifest,added_programs)):
@@ -474,7 +476,7 @@ def main():
     require(not any(name.upper() in members for name, _ in theme_files), 'Base runtime already contains bundled themes')
     require(not any(name.upper() in members for name, _ in theme_license_files), 'Base runtime already contains theme licenses')
     require(not any(n.upper() in members for n,_ in sample_files), 'Image fixture already exists in base')
-    files += theme_files + theme_license_files + font_files + probe_files + added_programs + sound_files + sample_files
+    files += theme_files + theme_license_files + font_files + probe_files + added_programs + new_sounds + sample_files
     # Execute only the unchanged production packing function, without importing
     # build.py or running its compiler/global build hooks.
     tree = ast.parse(blobs[ROOT / 'shizukudos/win64/build.py'])

@@ -176,7 +176,7 @@ static void Paint(FB_VIEW *v,HDC dc) {
                  v->complete?L"Checking your account and storage.":v->setup.accounts?L"Enter your existing local account password.":L"Create a local account for this computer."),r,DT_WORDBREAK,theme->background_surface_text);
     count=v->complete?0:v->setup.accounts?2:3;
     for(i=0;i<count;i++) {
-        r=fields[i];r.top-=ShzPx(24);r.bottom=r.top+ShzPx(22);
+        r=fields[i];r.bottom=r.top-ShzPx(1);r.top-=ShzPx(29);   /* one whole text line: the field is painted over it */
         Text(dc,Words(v,i==0?L"계정 ID":i==1?L"암호":L"암호 확인",i==0?L"Account ID":i==1?L"Password":L"Confirm password"),r,DT_SINGLELINE,theme->background_surface_dim_text);
         Fill(dc,&fields[i],theme->background_input_bg);ShzFrame(dc,&fields[i],TC(v->focus==i&&!v->thread?theme->border_focus:theme->background_input_border),1);
         r=fields[i];r.left+=ShzPx(12);r.right-=ShzPx(12);

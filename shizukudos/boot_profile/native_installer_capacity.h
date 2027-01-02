@@ -7,9 +7,10 @@
 #define SHZ_NATIVE_SOURCE_DEFAULT_BYTES (256ull<<20)
 #define SHZ_NATIVE_SOURCE_PROTOCOL_BYTES (512ull<<20)
 #define SHZ_NATIVE_ARCHIVE_DEFAULT_BYTES (64ull<<20)
-/* The public installer image carries the desktop runtime and both install payloads (about 200 MiB since the desktop
- * grew past the earlier 128 MiB bound), so the public installer kernel may use the whole boot mapping for its RAM. */
-#define SHZ_NATIVE_INSTALLER_ARCHIVE_DEFAULT_BYTES (256ull<<20)
+/* The public installer image carries the desktop runtime and both install payloads (226 MiB on 2026-12-31, past the
+ * earlier 128 and nearly the 256 MiB bound), so the public installer kernel may use the whole boot mapping for its RAM
+ * and the archive may take up to half of it. */
+#define SHZ_NATIVE_INSTALLER_ARCHIVE_DEFAULT_BYTES (512ull<<20)
 #define SHZ_NATIVE_RAM_DEFAULT_BYTES (256ull<<20)
 #define SHZ_NATIVE_BOOT_MAPPING_BYTES (1024ull<<20)
 #if defined(SHZ_PRIVATE_NATIVE_SOURCE_BYTES) || defined(SHZ_PRIVATE_NATIVE_ARCHIVE_BYTES) || defined(SHZ_PRIVATE_NATIVE_RAM_BYTES)

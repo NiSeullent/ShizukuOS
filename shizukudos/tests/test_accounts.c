@@ -60,6 +60,13 @@ int main(void) {
     assert(shz_subject_path(&user,"E:\\",0));
     assert(shz_subject_path(&user,"\\??\\E:\\",0));
     assert(!shz_subject_path(&user,"E:\\",1));
+    /* A removable drive is writable by any signed-in user who is not sandboxed, but only with well-formed paths. */
+    assert(shz_subject_media(&user,"F:\\"));
+    assert(shz_subject_media(&user,"F:\\Users\\1002\\photo.jpg"));
+    assert(shz_subject_media(&user,"\\??\\F:\\backup.zip"));
+    assert(!shz_subject_media(&user,"F:\\a\\..\\b\\\\c"));
+    assert(!shz_subject_media(&user,"F:\\notes.txt:stream"));
+    assert(!shz_subject_media(&sandbox,"F:\\backup.zip"));
     for(unsigned i=0;i<5;i++) assert(shz_account_login(&db,"alice","wrong wrong",11,10+i,&guest)==SHZ_AUTH_DENIED);
     assert(shz_account_login(&db,"alice","alice pass",10,15,&guest)==SHZ_AUTH_LOCKED);
     assert(!shz_account_login(&db,"alice","alice pass",10,30015,&guest));

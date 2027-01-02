@@ -188,8 +188,11 @@ void fat32_unmount(fat32_vol_t *v)
 {
     if (v->fat_pages) {
         uint32_t i;
-        for (i = 0; i < v->fat_npages; ++i)
-            if (v->fat_pages[i]) v->free(v->ctx, v->fat_pages[i], 4096);
+        for (i = 0; i < v->fat_npages; ++i) {
+            if (!v->fat_pages[i]) continue;
+            if (v->free_page) v->free_page(v->ctx, v->fat_pages[i]);
+            else v->free(v->ctx, v->fat_pages[i], 4096);
+        }
         v->free(v->ctx, v->fat_pages, (uint64_t)v->fat_npages * sizeof(uint32_t *));
     }
     if (v->fat_dirty) v->free(v->ctx, v->fat_dirty, (uint64_t)v->fat_npages * 8 / 8 + 1);

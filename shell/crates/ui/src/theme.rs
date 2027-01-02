@@ -1,5 +1,6 @@
 //! Colors of the light and dark appearance.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{PoisonError, RwLock};
 
 use tiny_skia::Color;
@@ -26,6 +27,13 @@ const GLASS_PANEL: usize = 27;
 
 /// The colours of the theme in force, light then dark; `None` is the built-in design.
 static IN_FORCE: RwLock<Option<[[u32; PALETTE]; 2]>> = RwLock::new(None);
+/// Whether the theme in force puts the caption buttons at the top right.
+static BUTTONS_RIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Where windows that draw their own caption buttons put them.
+pub fn buttons_right() -> bool {
+    BUTTONS_RIGHT.load(Ordering::Relaxed)
+}
 
 fn palettes(theme: &[u8; THEME_BYTES]) -> [[u32; PALETTE]; 2] {
     let mut out = [[0; PALETTE]; 2];
@@ -38,6 +46,8 @@ fn palettes(theme: &[u8; THEME_BYTES]) -> [[u32; PALETTE]; 2] {
 /// Draw with the colours of `theme`, the `shz_theme_t` the window manager keeps; `None` goes back to the built-in design.
 pub fn use_theme(theme: Option<&[u8; THEME_BYTES]>) {
     *IN_FORCE.write().unwrap_or_else(PoisonError::into_inner) = theme.map(palettes);
+    // `button_side` is the third word of `shz_theme_t`.
+    BUTTONS_RIGHT.store(theme.is_some_and(|t| t[8] == 1), Ordering::Relaxed);
 }
 
 /// Whether a tint (ARGB) is strong enough to set the tone, and if so whether that tone is dark.
