@@ -29,6 +29,7 @@ import verres  # noqa: E402  (VS_VERSIONINFO resource of every built image)
 import public_trust_fixtures  # noqa: E402  (pinned public CA/chain inputs; never modifies host trust)
 import public_network_catalogs  # noqa: E402  (public services/protocols/hosts, no host settings copied)
 import import_audit  # noqa: E402  (PE import table vs packed DLL export tables)
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # the guest tests load this file by its path
 import build32  # noqa: E402  (the 32-bit system DLLs)
 sys.path.insert(0, str(Path(__file__).resolve().parent / "gfxlibs"))
 

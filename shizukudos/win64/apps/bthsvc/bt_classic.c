@@ -181,7 +181,11 @@ static void connection_request(struct bt_stack *s, const uint8_t *p)
     uint8_t q[7];
     const int bonded = d && d->bond.has_link_key && !d->user_disconnected;
     memcpy(q, p, 6);
-    if (p[9] == 1 && (bonded || s->discoverable || (d && d->pairing))) {
+    if (p[9] != 1) {                                                 /* a voice link, not a connection */
+        bt_hfp_event(s, 0x04, p, 10);
+        return;
+    }
+    if ((bonded || s->discoverable || (d && d->pairing))) {
         d = bt_dev_get(s, p, 0, 0);
         if (d) {
             d->cod = cod;
@@ -206,7 +210,7 @@ static void secured(struct bt_stack *s, struct bt_link *l)
     else if (s->port.keys_changed) s->port.keys_changed(s->port.context);
     bt_l2cap_security_changed(s, l);
     bt_sdp_start(s, l);
-    if (d->flags & BT_DEV_AUDIO) bt_a2dp_link_ready(s, l);
+    if (d->flags & BT_DEV_AUDIO) { bt_a2dp_link_ready(s, l); bt_hfp_link_ready(s, l); }
     if (!d->name[0]) { d->flags |= BT_DEV_SEEN; ask_name(s); }
     bt_changed(s);
 }
@@ -348,6 +352,9 @@ void bt_classic_event(struct bt_stack *s, uint8_t code, const uint8_t *p, uint8_
         break;
     case 0x04:
         if (n >= 10) connection_request(s, p);
+        break;
+    case 0x2c:                                            /* Synchronous Connection Complete */
+        bt_hfp_event(s, code, p, n);
         break;
     case 0x06:                                            /* Authentication Complete */
         if (n < 3 || !(l = bt_link_by_handle(s, rd16(p + 1) & 0x0fff)) || l->le) break;

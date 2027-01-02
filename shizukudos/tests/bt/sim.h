@@ -41,6 +41,19 @@ struct sim {
     uint32_t ph_in_len, ph_out_len, ph_out_off;
     uint8_t ph_name_utf16[128], ph_in[4200], ph_out[4200], ph_file[40000];
     char ph_name[64];
+    /* The headphones' hands-free side (with `headset` set): see sim_handsfree.h. */
+    int handsfree, hf_manual, hf_initiator, hf_mux, hf_open, hf_slc, hf_stage, hf_errors, hf_refused;
+    uint16_t hf_rf_peer, hf_sdp_peer;
+    uint8_t hf_dlci, hf_credits;
+    char hf_text[4096], hf_line[256];           /* everything the host said, and the line being read */
+    uint32_t hf_text_length, hf_line_length;
+    int sco_up, sco_fail, sco_setups, sco_accepts, sco_rejects, sco_disconnects, sco_peak;
+    uint32_t sco_packets, sco_phase;
+    /* the port's voice callbacks */
+    int voice_readies, voice_gones, pipes_open, pipes_fail;
+    uint32_t voice_id;
+    uint64_t mic_frames;
+    int mic_peak;
     uint32_t media_packets, sbc_frames;
     uint16_t media_sequence;
     void (*media)(struct sim *, const uint8_t *sbc, uint32_t length);
@@ -93,4 +106,12 @@ void sim_headset_button(struct sim *, uint8_t operation);
 void sim_phone_sends(struct sim *, const uint8_t *name_utf16, uint32_t name_length, uint32_t size);
 void sim_phone_searches(struct sim *);
 uint8_t sim_pattern(uint32_t i);
+#define SIM_SCO_HANDLE 0x0003
+/* Hands-free: the headset sends an AT command (with its carriage return), connects or asks for the voice link itself,
+ * ends it, and sends `packets` voice packets of a tone. */
+void sim_headset_at(struct sim *, const char *text);
+void sim_headset_connects_handsfree(struct sim *);
+void sim_headset_asks_voice(struct sim *);
+void sim_headset_ends_voice(struct sim *);
+void sim_headset_speaks(struct sim *, unsigned packets, int amplitude);
 #endif

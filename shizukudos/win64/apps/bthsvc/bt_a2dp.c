@@ -42,7 +42,8 @@ static void command(struct bt_stack *s, uint8_t signal, const uint8_t *payload, 
 static void stop(struct bt_stack *s)
 {
     struct bt_a2dp *a = &s->a2dp;
-    if (a->state == A2DP_STREAMING && s->port.audio_stop) s->port.audio_stop(s->port.context, a->link->id);
+    if ((a->state == A2DP_STREAMING || a->held) && s->port.audio_stop) s->port.audio_stop(s->port.context, a->link->id);
+    a->held = 0;
     a->fill = 0;
     a->frames = 0;
     a->packet_length = 0;
@@ -53,6 +54,7 @@ static void streaming(struct bt_stack *s)
     struct bt_a2dp *a = &s->a2dp;
     if (a->state == A2DP_STREAMING) return;
     a->state = A2DP_STREAMING;
+    a->held = 0;
     a->pending = 0;
     a->deadline = 0;
     a->fill = 0;
@@ -137,6 +139,7 @@ static void response(struct bt_stack *s, uint8_t type, const uint8_t *p, uint16_
     if (type != MSG_ACCEPT) {
         if (signal == SIG_GET_CAPABILITIES) next_sink(s);
         else if (signal == SIG_START && a->state == A2DP_STREAMING) return;       /* both sides started it */
+        else if (signal == SIG_SUSPEND) a->state = A2DP_STREAMING;               /* it keeps listening: fine */
         else abandon(s);
         return;
     }
@@ -213,6 +216,7 @@ static void request(struct bt_stack *s, struct bt_chan *c, uint8_t label, uint8_
         streaming(s);
         return;
     case SIG_SUSPEND:
+        if (ours && a->held) { reply(s, c, label, MSG_ACCEPT, signal, 0, 0); return; }     /* already suspended */
         if (!ours || a->state != A2DP_STREAMING) { q[0] = n ? p[0] : 0; q[1] = 0x31; reply(s, c, label, MSG_REJECT, signal, q, 2); return; }
         reply(s, c, label, MSG_ACCEPT, signal, 0, 0);
         stop(s);
@@ -269,6 +273,30 @@ void bt_a2dp_closed(struct bt_stack *s, struct bt_chan *c)
     bt_changed(s);
 }
 
+/* A headset's voice link and its music stream share the radio: suspend the stream while the voice link is needed. The
+ * output stays with the mixer, and bt_audio_write sends it over the voice link instead. */
+void bt_a2dp_hold(struct bt_stack *s, const struct bt_link *l)
+{
+    struct bt_a2dp *a = &s->a2dp;
+    const uint8_t seid = (uint8_t)(a->remote_seid << 2);
+    if (a->link != l || a->state != A2DP_STREAMING) return;
+    a->held = 1;
+    a->state = A2DP_SUSPENDED;
+    a->fill = 0;
+    a->frames = 0;
+    a->packet_length = 0;
+    command(s, SIG_SUSPEND, &seid, 1);
+}
+
+void bt_a2dp_release(struct bt_stack *s)
+{
+    struct bt_a2dp *a = &s->a2dp;
+    const uint8_t seid = (uint8_t)(a->remote_seid << 2);
+    if (!a->link || !a->held) return;
+    if (a->state == A2DP_STREAMING) { a->held = 0; return; }        /* it never suspended */
+    if (a->state == A2DP_SUSPENDED && !a->pending) command(s, SIG_START, &seid, 1);
+}
+
 int bt_a2dp_accept(struct bt_stack *s, struct bt_link *l)
 {
     struct bt_a2dp *a = &s->a2dp;
@@ -322,6 +350,7 @@ uint32_t bt_audio_write(struct bt_stack *s, uint32_t id, const int16_t *pcm, uin
     struct bt_a2dp *a = &s->a2dp;
     struct bt_chan *m;
     uint32_t done = 0, mtu, one, per_packet;
+    if (bt_hfp_takes_audio(s, id)) return bt_hfp_audio_write(s, pcm, frames);
     if (!a->link || a->link->id != id || a->state != A2DP_STREAMING) return 0;
     m = bt_chan_find(s, a->link, OWN_AVDTP_MEDIA);
     if (!m || m->state != CH_OPEN) return 0;

@@ -335,7 +335,8 @@ static void drop_everything(struct bt_stack *s)
     s->sdp.stage = 0;
     s->sdp.link = 0;
     (void)bt_file_cancel(s);
-    memset(&s->rfcomm, 0, sizeof s->rfcomm);
+    memset(s->rfcomm, 0, sizeof s->rfcomm);
+    bt_hfp_reset(s);
 }
 
 int bt_power(struct bt_stack *s, int on)
@@ -454,12 +455,14 @@ static void disconnected(struct bt_stack *s, const uint8_t *p, uint8_t n)
     struct bt_link *l;
     struct bt_dev *d;
     if (n < 4 || p[0]) return;
+    if (bt_hfp_disconnected(s, rd16(p + 1) & 0x0fff)) return;
     l = bt_link_by_handle(s, rd16(p + 1) & 0x0fff);
     if (!l) return;
     d = l->dev;
     l->closing = 1;                                  /* the link is gone: nothing below may ask to drop it again */
     bt_l2cap_link_down(s, l);
     bt_le_link_down(s, l);
+    bt_hfp_link_down(s, l);
     if (l->le && !s->le_shared) s->le_credits = (uint16_t)(s->le_credits + l->in_flight);
     else s->acl_credits = (uint16_t)(s->acl_credits + l->in_flight);
     l->used = 0;
@@ -510,6 +513,8 @@ static void event(struct bt_stack *s, const uint8_t *p, uint32_t n)
                             s->dev[i].phase = DEV_IDLE;
                             bt_fail(s, &s->dev[i], BT_E_FAILED);
                         }
+                } else if (op == 0x0428 || op == 0x0429) {  /* Setup / Accept Synchronous Connection */
+                    bt_hfp_command_failed(s);
                 } else if (op == OP_INQUIRY) {
                     s->inquiry_active = 0;
                 } else {
@@ -558,6 +563,7 @@ void bt_receive(struct bt_stack *s, uint8_t type, const uint8_t *p, uint32_t n)
     if (s->adapter.state == BT_STATE_FAILED || !p) return;
     if (type == BT_PKT_EVT) event(s, p, n);
     else if (type == BT_PKT_ACL && s->adapter.state == BT_STATE_ON) acl_receive(s, p, n);
+    else if (type == BT_PKT_SCO && s->adapter.state == BT_STATE_ON) bt_hfp_sco(s, p, n);
     cmd_pump(s);
 }
 
@@ -755,6 +761,7 @@ void bt_tick(struct bt_stack *s)
     bt_le_tick(s);
     bt_l2cap_tick(s);
     bt_a2dp_tick(s);
+    bt_hfp_tick(s);
     bt_avrcp_tick(s);
     bt_obex_tick(s);
 }

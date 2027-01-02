@@ -18,12 +18,14 @@
 #define SHZ_BT_PORT "shz.bluetooth"
 #define SHZ_BT_OPEN 1u          /* data = the receive handle of SHZ_BT_PORT; out: vendor, product, id = 1 with an adapter */
 #define SHZ_BT_WAIT 2u          /* in: timeout_ms, data/capacity; out: kind, type, id, length */
-#define SHZ_BT_SEND 3u          /* type = HCI packet type, data/length */
+#define SHZ_BT_SEND 3u          /* type = HCI packet type (1 command, 2 ACL data, 3 voice), data/length */
 #define SHZ_BT_HID_ATTACH 4u    /* data = report descriptor, vendor, product; out: id */
 #define SHZ_BT_HID_INPUT 5u     /* id, data = one input report */
 #define SHZ_BT_HID_DETACH 6u    /* id */
 #define SHZ_BT_KEYS_LOAD 7u     /* data/capacity; out: length (0: nothing stored) */
 #define SHZ_BT_KEYS_SAVE 8u     /* data/length; STATUS_MEDIA_WRITE_PROTECTED when there is no installed system volume */
+#define SHZ_BT_SCO 9u           /* type = 1: carry voice of the synchronous connection handle id; 0: stop.
+                                 * STATUS_NOT_SUPPORTED when the adapter has no pipes for voice. */
 
 /* kind, returned by SHZ_BT_WAIT */
 #define SHZ_BT_EVENT_NONE 0u            /* timed out */

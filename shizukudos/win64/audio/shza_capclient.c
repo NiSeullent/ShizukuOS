@@ -20,7 +20,16 @@ int shza_capture_present(void)
     ULONG ret = 0;
     memset(&c, 0, sizeof c);
     c.size = sizeof c;
-    return NtShzSound(SHZ_SND_OP_CAPTURE_QUERY, 0, 0, &c, sizeof c, &ret) >= 0 && ret >= sizeof c && c.present == 1;
+    if (NtShzSound(SHZ_SND_OP_CAPTURE_QUERY, 0, 0, &c, sizeof c, &ret) >= 0 && ret >= sizeof c && c.present == 1)
+        return 1;
+    {                                               /* or a headset's, which the mixer knows about */
+        int external = 0;
+        if (use()) {
+            external = g_ctl->input_present != 0;
+            done();
+        }
+        return external;
+    }
 }
 
 /* lock held exclusively, connected */

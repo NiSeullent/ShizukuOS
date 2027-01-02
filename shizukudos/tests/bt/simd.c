@@ -3,14 +3,16 @@
  * puts it behind an emulated USB adapter. Frames on stdin and stdout: type, length (16 bit little endian), bytes.
  * Type 1 and 2 are HCI command and ACL packets from the host, 4 and 2 events and ACL data towards it, and 0xf0 on
  * stdin makes the keyboard send one input report with the given key code, 0xf1 presses and releases the button with the
- * given AV/C operation on the headphones, 0xf2 makes the phone send a file of 30000 bytes. With an argument "phone" the
- * peer is a phone, and the file it receives is written to the file of the second argument. With another argument the peer is the
- * headphones instead, and the SBC frames they receive are appended to that file. */
+ * given AV/C operation on the headphones, 0xf2 makes the phone send a file of 30000 bytes, 0xf3 makes the headset's
+ * microphone send the given number of voice packets (type 3, both ways, is voice). Without arguments the peer is the
+ * keyboard. With a file name it is the headphones, and the SBC frames they receive are appended to that file; a second
+ * argument "handsfree" gives them a microphone and appends the voice samples they receive to the file name plus ".sco".
+ * With a second argument "phone" the peer is a phone, and the file it receives is written to the first. */
 #include <unistd.h>
 #include "sim.h"
 
 static struct sim sim;
-static FILE *media_file;
+static FILE *media_file, *voice_file;
 
 static void media(struct sim *m, const uint8_t *sbc, uint32_t length)
 {
@@ -41,6 +43,13 @@ int main(int argc, char **argv)
         sim.headset = 1;
         sim.media = media;
         sim.phone = argc > 2 && !strcmp(argv[2], "phone");
+        if (argc > 2 && !strcmp(argv[2], "handsfree")) {
+            char path[4096];
+            if (snprintf(path, sizeof path, "%s.sco", argv[1]) >= (int)sizeof path) return 1;
+            voice_file = fopen(path, "wb");
+            if (!voice_file) return 1;
+            sim.handsfree = sim.pipes_open = 1;
+        }
     }
     for (;;) {
         uint8_t head[3];
@@ -55,6 +64,14 @@ int main(int argc, char **argv)
         else if (head[0] == 0xf2) {
             static const uint8_t name[] = { 0,'h', 0,'e', 0,'l', 0,'l', 0,'o', 0,'.', 0,'b', 0,'i', 0,'n', 0,0 };
             sim_phone_sends(&sim, name, sizeof name, 30000);
+        }
+        else if (head[0] == 0xf3) { if (n) sim_headset_speaks(&sim, data[0], 10000); }
+        else if (head[0] == 3) {
+            /* A packet still on its way when the link closed is lost on a real controller too. */
+            if (sim.sco_up && n >= 3) {
+                if (voice_file && (fwrite(data + 3, 1, n - 3u, voice_file) != n - 3u || fflush(voice_file))) return 1;
+                sim_send_from_host(&sim, 3, data, n);
+            }
         }
         else sim_send_from_host(&sim, head[0], data, n);
         if (sim.phone && sim.ph_file_done) {

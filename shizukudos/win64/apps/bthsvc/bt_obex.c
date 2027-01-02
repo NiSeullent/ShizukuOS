@@ -34,7 +34,7 @@ static void finished(struct bt_stack *s, int error)
     o->tx_length = o->tx_offset = 0;
     o->rx_length = 0;
     o->reply_due = 0;
-    if (error) { o->head = o->count = 0; bt_rfcomm_close(s); }
+    if (error) { o->head = o->count = 0; bt_rfcomm_close(s, RF_OPP); }
     bt_changed(s);
 }
 
@@ -45,7 +45,7 @@ static void pump_out(struct bt_stack *s)
 {
     struct bt_opp *o = &s->opp;
     while (o->tx_offset < o->tx_length) {
-        const uint16_t n = bt_rfcomm_write(s, o->tx + o->tx_offset, (uint16_t)(o->tx_length - o->tx_offset));
+        const uint16_t n = bt_rfcomm_write(s, RF_OPP, o->tx + o->tx_offset, (uint16_t)(o->tx_length - o->tx_offset));
         if (!n) return;
         o->tx_offset = (uint16_t)(o->tx_offset + n);
     }
@@ -285,7 +285,7 @@ static void packet(struct bt_stack *s, const uint8_t *p, uint16_t n)
             return;
         case STEP_DISCONNECT:
             finished(s, 0);
-            bt_rfcomm_close(s);
+            bt_rfcomm_close(s, RF_OPP);
             return;
         default:
             return;
@@ -322,13 +322,13 @@ void bt_obex_receive(struct bt_stack *s, const uint8_t *data, uint16_t n)
         need = rd16be(o->rx + 1);
         if (need < 3 || need > BT_OBEX_MAX) {
             if (active(o)) finished(s, BT_E_FAILED);
-            bt_rfcomm_close(s);
+            bt_rfcomm_close(s, RF_OPP);
             return;
         }
         if (o->rx_length == need) {
             o->rx_length = 0;
             packet(s, o->rx, need);
-            if (!s->rfcomm.link) return;                            /* that packet ended the session */
+            if (!bt_rfcomm_of(s, RF_OPP)) return;                   /* that packet ended the session */
         }
     }
 }
@@ -361,7 +361,7 @@ void bt_obex_channel(struct bt_stack *s, struct bt_link *l, uint8_t server_chann
     if (!server_channel) { finished(s, BT_E_UNSUPPORTED); return; }      /* the device does not take files */
     o->step = STEP_RFCOMM;
     rearm(s, LINK_MS);
-    if (bt_rfcomm_open(s, l, server_channel) != BT_OK) finished(s, BT_E_BUSY);
+    if (bt_rfcomm_open(s, l, server_channel, RF_OPP) != BT_OK) finished(s, BT_E_BUSY);
 }
 
 void bt_obex_pump(struct bt_stack *s)
@@ -376,7 +376,7 @@ void bt_obex_tick(struct bt_stack *s)
     struct bt_opp *o = &s->opp;
     if (!active(o)) {
         /* A session left open after a transfer is ended once the peer had its chance to end it. */
-        if (s->rfcomm.link && now(s) >= o->deadline) bt_rfcomm_close(s);
+        if (bt_rfcomm_of(s, RF_OPP) && now(s) >= o->deadline) bt_rfcomm_close(s, RF_OPP);
         return;
     }
     if (now(s) >= o->deadline) { finished(s, BT_E_TIMEOUT); return; }
@@ -396,7 +396,7 @@ void bt_obex_tick(struct bt_stack *s)
 static void start(struct bt_stack *s, uint8_t state)
 {
     struct bt_opp *o = &s->opp;
-    bt_rfcomm_close(s);
+    bt_rfcomm_close(s, RF_OPP);
     o->state = state;
     o->error = 0;
     ++o->id;
@@ -442,7 +442,7 @@ int bt_file_receive(struct bt_stack *s)
     if (s->adapter.state != BT_STATE_ON) return BT_E_NOT_READY;
     if (active(o)) return BT_E_BUSY;
     /* A phone sending several files keeps its session: the next one goes the same way. */
-    if (o->state == BT_FILE_DONE && !o->sending && s->rfcomm.link) {
+    if (o->state == BT_FILE_DONE && !o->sending && bt_rfcomm_of(s, RF_OPP)) {
         o->state = BT_FILE_WAITING;
         ++o->id;
         o->size = o->done = 0;
@@ -489,6 +489,7 @@ uint32_t bt_file_read(struct bt_stack *s, uint8_t *data, uint32_t capacity)
 void bt_get_file(const struct bt_stack *s, struct bt_file_info *out)
 {
     const struct bt_opp *o = &s->opp;
+    const struct bt_rfcomm *r = bt_rfcomm_of((struct bt_stack *)s, RF_OPP);
     memset(out, 0, sizeof *out);
     out->state = o->state;
     out->id = o->id;
@@ -498,6 +499,6 @@ void bt_get_file(const struct bt_stack *s, struct bt_file_info *out)
     out->buffered = o->count;
     out->sending = o->sending;
     if (o->sending) out->peer = o->peer;
-    else if (s->rfcomm.link && s->rfcomm.link->dev) out->peer = s->rfcomm.link->dev->addr;
+    else if (r && r->link->dev) out->peer = r->link->dev->addr;
     memcpy(out->name, o->name, sizeof out->name);
 }

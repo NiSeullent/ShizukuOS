@@ -393,6 +393,7 @@ static void avdtp(struct sim *m, const uint8_t *p, uint16_t n)
     case 3: m->hs_configured = n >= 4 && (p[2] >> 2) == 2; if (!m->hs_configured) r[0] |= 1; break;
     case 6: break;
     case 7: m->hs_started = 1; break;
+    case 9: m->hs_started = 0; break;
     case 8: case 10: m->hs_started = m->hs_configured = 0; break;
     default: r[0] |= 1; break;
     }
@@ -463,6 +464,7 @@ void sim_headset_button(struct sim *m, uint8_t operation)
 }
 
 #include "sim_phone.h"
+#include "sim_handsfree.h"
 
 void sim_phone_searches(struct sim *m)
 {
@@ -504,6 +506,8 @@ static void headset_l2cap(struct sim *m, const uint8_t *p, uint16_t n, uint16_t 
         else if (cid == HS_SDP_CID) headset_sdp(m, p, n);
         else if (m->phone && cid == PH_SDP_CID) ph_sdp(m, p, n);
         else if (m->phone && (cid == PH_IN_CID || cid == PH_OUT_CID)) ph_rfcomm(m, p, n);
+        else if (m->handsfree && cid == HF_SDP_CID) hf_sdp(m, p, n);
+        else if (m->handsfree && (cid == HF_RF_CID || cid == HF_OUT_CID)) hf_rfcomm(m, p, n);
         else if (cid == HS_AVCTP_CID && n >= 3 && (p[0] & 2)) {
             ++m->hs_responses;
             m->hs_response_length = n < sizeof m->hs_response ? n : sizeof m->hs_response;
@@ -537,6 +541,16 @@ static void headset_l2cap(struct sim *m, const uint8_t *p, uint16_t n, uint16_t 
                 wr16(q, scid); wr16(q + 2, 0); sig(m, HS_HANDLE, 4, (uint8_t)mine, q, 4);
                 return;
             }
+            if (m->handsfree && (psm == 0x01 || psm == 0x03)) {
+                const uint16_t mine = psm == 0x01 ? HF_SDP_CID : HF_RF_CID;
+                uint8_t q[4];
+                if (psm == 0x01) m->hf_sdp_peer = scid;
+                else { hf_reset(m); m->hf_initiator = 0; m->hf_rf_peer = scid; }
+                wr16(r, mine);
+                sig(m, HS_HANDLE, 3, id, r, 8);
+                wr16(q, scid); wr16(q + 2, 0); sig(m, HS_HANDLE, 4, (uint8_t)mine, q, 4);
+                return;
+            }
             if (psm != 0x19 || m->hs_cids >= 2) { wr16(r + 4, 2); sig(m, HS_HANDLE, 3, id, r, 8); return; }
             m->hs_peer[m->hs_cids] = scid;
             wr16(r, (uint16_t)(0x70 + m->hs_cids));
@@ -547,8 +561,11 @@ static void headset_l2cap(struct sim *m, const uint8_t *p, uint16_t n, uint16_t 
             const uint16_t dcid = rd16(d), scid = rd16(d + 2);
             uint8_t q[4];
             if (scid == PH_OUT_CID && rd16(d + 4) > 1) ++m->ph_refused;
-            if (rd16(d + 4) || (scid != HS_AVCTP_CID && scid != HS_SDP_CID && scid != PH_OUT_CID)) return;
-            if (scid == PH_OUT_CID) m->ph_rf_peer = dcid;
+            if (scid == HF_OUT_CID && rd16(d + 4) > 1) ++m->hf_refused;
+            if (rd16(d + 4) || (scid != HS_AVCTP_CID && scid != HS_SDP_CID && scid != PH_OUT_CID && scid != HF_OUT_CID))
+                return;
+            if (scid == HF_OUT_CID) m->hf_rf_peer = dcid;
+            else if (scid == PH_OUT_CID) m->ph_rf_peer = dcid;
             else if (scid == HS_AVCTP_CID) m->hs_avctp_peer = dcid;
             else m->hs_sdp_peer = dcid;
             wr16(q, dcid); wr16(q + 2, 0); sig(m, HS_HANDLE, 4, (uint8_t)scid, q, 4);
@@ -557,11 +574,17 @@ static void headset_l2cap(struct sim *m, const uint8_t *p, uint16_t n, uint16_t 
             if (scid == HS_AVCTP_CID) m->hs_avctp_open = 1;
             if (scid == HS_SDP_CID) headset_search(m, 0);
             if (scid == PH_OUT_CID) ph_frame(m, 0, 0x3F, 1, 0, 0, -1);        /* SABM */
+            if (scid == HF_OUT_CID) hf_frame(m, 0, 0x3F, 1, 0, 0, -1);
         } else if (code == 4) {                           /* its configuration request */
             const uint16_t dcid = rd16(d);
             if (dcid >= PH_SDP_CID && dcid <= PH_OUT_CID) {
                 uint8_t r[6] = {0};
                 wr16(r, dcid == PH_SDP_CID ? m->ph_sdp_peer : m->ph_rf_peer);
+                sig(m, HS_HANDLE, 5, id, r, 6);
+            }
+            if (dcid >= HF_RF_CID && dcid <= HF_OUT_CID) {
+                uint8_t r[6] = {0};
+                wr16(r, dcid == HF_SDP_CID ? m->hf_sdp_peer : m->hf_rf_peer);
                 sig(m, HS_HANDLE, 5, id, r, 6);
             }
             if (dcid == HS_AVCTP_CID || dcid == HS_SDP_CID) {
@@ -576,7 +599,8 @@ static void headset_l2cap(struct sim *m, const uint8_t *p, uint16_t n, uint16_t 
             }
         } else if (code == 6) {
             sig(m, HS_HANDLE, 7, id, d, 4);
-            if (m->hs_cids) --m->hs_cids;
+            if (rd16(d) >= HF_RF_CID && rd16(d) <= HF_OUT_CID) { if (rd16(d) != HF_SDP_CID) hf_reset(m); }
+            else if (m->hs_cids) --m->hs_cids;
         }
     }
 }
@@ -602,6 +626,7 @@ static int headset_command(struct sim *m, uint16_t op, const uint8_t *a)
     case 0x0405:
         status(m, op);
         m->hs_cids = m->hs_configured = m->hs_started = m->hs_avctp_open = 0;
+        hf_reset(m);
         conn_complete(m, SIM_HEADSET, HS_HANDLE);
         return 1;
     case 0x0411: status(m, op); sim_event(m, 0x17, SIM_HEADSET, 6); return 1;
@@ -643,6 +668,8 @@ static int headset_command(struct sim *m, uint16_t op, const uint8_t *a)
         status(m, op);
         wr16(b + 1, rd16(a));
         m->hs_cids = m->hs_configured = m->hs_started = m->hs_avctp_open = 0;
+        hf_reset(m);
+        m->sco_up = 0;
         sim_event(m, 0x05, b, 4);
         return 1;
     }
@@ -658,6 +685,7 @@ static void command(struct sim *m, const uint8_t *p, uint32_t n)
     const uint8_t *a = p + 3;
     uint8_t r[80] = {0};
     assert(n >= 3 && (uint32_t)p[2] + 3 == n);        /* the host must always be well formed */
+    if (m->handsfree && sco_command(m, op, a)) return;
     if (m->headset && headset_command(m, op, a)) return;
     switch (op) {
     case 0x0c03: m->kb_connected = m->mouse_connected = m->encrypted_kb = m->encrypted_mouse = m->scan_on = 0;
@@ -809,6 +837,7 @@ static void from_host_acl(struct sim *m, const uint8_t *p, uint32_t n)
 
 void sim_send_from_host(struct sim *m, uint8_t type, const uint8_t *p, uint32_t n)
 {
+    if (type == BT_PKT_SCO) { sco_from_host(m, p, n); return; }
     if (type == BT_PKT_CMD) command(m, p, n);
     else if (type == BT_PKT_ACL) from_host_acl(m, p, n);
 }
@@ -816,6 +845,27 @@ void sim_send_from_host(struct sim *m, uint8_t type, const uint8_t *p, uint32_t 
 /* ------------------------------------------------------------------ stack port */
 static void port_audio_start(void *c, uint32_t id, const char *name) { struct sim *m = c; m->audio_id = id; ++m->audio_starts; (void)name; }
 static void port_audio_stop(void *c, uint32_t id) { ++((struct sim *)c)->audio_stops; (void)id; }
+static void port_voice_ready(void *c, uint32_t id, const char *name) { struct sim *m = c; m->voice_id = id; ++m->voice_readies; (void)name; }
+static void port_voice_gone(void *c, uint32_t id) { ++((struct sim *)c)->voice_gones; (void)id; }
+static void port_voice_input(void *c, uint32_t id, const int16_t *pcm, uint32_t frames)
+{
+    struct sim *m = c;
+    uint32_t i;
+    (void)id;
+    m->mic_frames += frames;
+    for (i = 0; i < 2 * frames; ++i) {
+        const int v = pcm[i] < 0 ? -pcm[i] : pcm[i];
+        if (v > m->mic_peak) m->mic_peak = v;
+    }
+}
+static int port_voice_pipes(void *c, uint16_t handle, int on)
+{
+    struct sim *m = c;
+    assert(m->fuzzing || handle == SIM_SCO_HANDLE);
+    if (on && m->pipes_fail) return -1;
+    m->pipes_open = on;
+    return 0;
+}
 static int port_send(void *c, uint8_t type, const uint8_t *p, uint32_t n) { sim_send_from_host(c, type, p, n); return 0; }
 static uint64_t port_now(void *c) { return ((struct sim *)c)->ms; }
 static void port_random(void *c, uint8_t *p, uint32_t n) { rnd(c, p, n); }
@@ -843,12 +893,17 @@ static void port_keys(void *c)
 
 void sim_init(struct sim *m, struct bt_stack *s)
 {
-    struct bt_port port = { m, port_send, port_now, port_random, port_attach, port_input, port_detach, port_keys, 0, 0, 0 };
+    struct bt_port port = { .context = m, .send = port_send, .now_ms = port_now, .random = port_random,
+        .hid_attach = port_attach, .hid_input = port_input, .hid_detach = port_detach, .keys_changed = port_keys };
     uint8_t hash[3];
     memset(m, 0, sizeof *m);
     m->stack = s;
     port.audio_start = port_audio_start;
     port.audio_stop = port_audio_stop;
+    port.voice_ready = port_voice_ready;
+    port.voice_gone = port_voice_gone;
+    port.voice_input = port_voice_input;
+    port.voice_pipes = port_voice_pipes;
     m->ms = 1000;
     m->rng = 7;
     m->m_ediv = 0x1234;

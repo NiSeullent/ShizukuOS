@@ -59,6 +59,14 @@ uint32_t shza_output_read(shza_output *o, int16_t *pcm, uint32_t frames, uint32_
 void shza_output_set_latency(shza_output *o, uint32_t frames);
 void shza_output_close(shza_output *o);
 
+/* ---- providing an external microphone (48 kHz stereo signed 16-bit). While one is registered it is what programs record.
+ * All calls from one thread. */
+typedef struct shza_input shza_input;
+shza_input *shza_input_register(const wchar_t *device_name);      /* NULL on failure (also: another one is there) */
+int shza_input_wanted(shza_input *i);                   /* 1 while somebody records; reconnects after the mixer died */
+uint32_t shza_input_write(shza_input *i, const int16_t *pcm, uint32_t frames);     /* never waits; returns frames taken */
+void shza_input_close(shza_input *i);
+
 /* ---- recording (modules that build shza_capclient.c instead of shza_client.c) */
 typedef struct shza_capture shza_capture;
 int shza_capture_present(void);                         /* 1 when a microphone or line input can be recorded */

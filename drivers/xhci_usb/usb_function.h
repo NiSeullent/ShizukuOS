@@ -57,6 +57,10 @@ int xhcih_fn_iso_start(struct xhcih_function *);
 uint32_t xhcih_fn_iso_queued(const struct xhcih_function *);
 /* Drops what is queued; for an endpoint that stopped completing. */
 int xhcih_fn_iso_reset(struct xhcih_function *);
+/* Stops the endpoint, selects alternate 0 and frees the buffers. */
+void xhcih_fn_iso_close(struct xhcih_function *);
+/* Whether two functions are interfaces of one attached device. */
+int xhcih_fn_same_device(const struct xhcih_function *,const struct xhcih_function *);
 /* One isochronous IN endpoint of an alternate setting: sends SET_INTERFACE, adds the endpoint and keeps transfers
  * queued on it. Each service interval's data arrives in the class's data(). max_packet is the packet size (without the
  * high-bandwidth bits), burst the extra packets per interval, payload <= XHCIH_STREAM_PAYLOAD_MAX. */

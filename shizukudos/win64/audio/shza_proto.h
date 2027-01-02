@@ -9,6 +9,7 @@
  *   control section  one per mixer, read only for clients: meters, sessions, outputs, the sound settings in use
  *   stream section   one per stream: header + a single-producer (client) single-consumer (mixer) ring
  *   output section   one per external output: the same, with the mixer as producer
+ *   input section    one per external microphone: the same again, with the provider as producer
  *
  * The mixer treats every field a client can write as untrusted: formats and sizes are fixed by the open request, never
  * read back from shared memory, and positions are checked before use. Who is asking comes from the kernel (sender_pid,
@@ -32,6 +33,7 @@
 #define SHZA_DATA_OFFSET 128u
 #define SHZA_MAX_CAPTURES 8u
 #define SHZA_CAPTURE_RING (48000u * 4u)     /* one second */
+#define SHZA_INPUT_RING (9600u * 4u)        /* external microphone: 200 ms */
 #define SHZA_PORT "shz.audio"
 
 enum { SHZA_FMT_U8 = 1, SHZA_FMT_S16, SHZA_FMT_S24, SHZA_FMT_S32, SHZA_FMT_F32 };
@@ -94,6 +96,7 @@ typedef struct {                            /* written by the mixer only */
     shza_fx_params fx;                      /* settings in use */
     shza_output_info outputs[SHZA_MAX_OUTPUTS];
     shza_session sessions[SHZA_MAX_SESSIONS];
+    volatile uint32_t input_present;        /* an external microphone is connected and records instead of the built-in */
 } shza_control;
 
 /* ---- port messages (shz_port_msg.type); every one is a call, answered with shza_reply */
@@ -110,7 +113,11 @@ enum {
     SHZA_MSG_CAPTURE_OPEN,      /* shza_capture_req; handles[0]: data event. reply handles[0]: capture section: the
                                    header of a stream section, then SHZA_CAPTURE_RING bytes of 48 kHz stereo s16 the
                                    mixer writes while the client is open */
-    SHZA_MSG_CAPTURE_CLOSE      /* shza_ref */
+    SHZA_MSG_CAPTURE_CLOSE,     /* shza_ref */
+    SHZA_MSG_INPUT_OPEN,        /* shza_hello (the name of the microphone); handles[0]: event the mixer sets when `paused`
+                                   changes. reply handles[0]: input section, SHZA_INPUT_RING bytes of 48 kHz stereo s16
+                                   the provider writes; paused = 1 while nobody records. One external microphone */
+    SHZA_MSG_INPUT_CLOSE        /* shza_ref */
 };
 
 typedef struct {
