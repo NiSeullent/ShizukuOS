@@ -3,6 +3,7 @@
  */
 #include "update_slots.h"
 #include "proc_internal.h"
+#include "vm_swap.h"
 #include "../dead_screen/native.h"
 #include "fs.h"
 #include "boot_channel_peer.h"
@@ -371,6 +372,9 @@ __attribute__((no_stack_protector)) void kmain(uint64_t bootinfo_pa)
     sti();
     shz_cpu_bringup_verify();
     k64_writeback_start();                          /* files reach the disk within seconds */
+    /* The multiprocessor test profiles count their threads exactly; only the ordinary one and shz.smp=user page. */
+    if (!k64_cmdline_has("shz.smp") || k64_cmdline_has("shz.smp=user"))
+        k64_pageout_start();
 #ifdef SHZ_STANDALONE
     {   /* claims the sound function before any driver load */
         extern const char *audio_boot_probe(void);

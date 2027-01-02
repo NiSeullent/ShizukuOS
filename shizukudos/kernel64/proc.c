@@ -4,6 +4,7 @@
  * unhandled exceptions when no user-mode dispatcher is registered).
  */
 #include "proc_internal.h"
+#include "vm_swap.h"
 #include "auth_policy.h"
 #include "setup_native_sys.h"
 #include "../kcommon/nt_sched_policy.h"
@@ -11,10 +12,8 @@
 extern void enter_user(uint64_t rip, uint64_t rsp, uint64_t arg, uint64_t arg2);
 extern void vm_set_demand_range(uint64_t lo, uint64_t hi);
 
-#define MAX_PROCS 64                    /* a dead process's slot is recycled once no thread or handle refers to it (ipc_core.c) */
 #define USER_STACK_BYTES (1024 * 1024)
 #define TEB_BYTES 0x2000
-#define PEB_BYTES 0x1000
 
 static process_t procs[MAX_PROCS + 1];
 static unsigned char reserved_slots[MAX_PROCS + 1];
@@ -478,6 +477,10 @@ int user_page_fault(struct regs *r, uint64_t addr)
     if (!p)
         return 0;
     ++p->page_faults;                                   /* PROCESS_MEMORY_COUNTERS.PageFaultCount */
+    const uint64_t flags = irq_save();
+    sti();                                              /* a ring-3 frame holds no kernel lock: compress preemptibly */
+    vm_keep_reserve();
+    irq_restore(flags);
     st = user_fault_in(p, addr, (r->error & 2) != 0, (r->error & 16) != 0);
     if (st == 0)
         return 1;                                       /* page populated; restart the instruction */

@@ -71,8 +71,6 @@ void net_socket_handle_closing(kobject_t *o) { (void)o;abort(); }
 void ntdrv_device_handle_closing(kobject_t *o) { (void)o;abort(); }
 int k32_lock_conflict(const file_t *f,uint64_t off,uint64_t len,int write) { (void)f;(void)off;(void)len;(void)write;return 0; }
 void k32_locks_release(const file_t *f) { (void)f; }
-int fs_notify_suppress;
-void fs_notify_rename(fsnode_t *from,fsnode_t *to) { (void)from;(void)to; }
 int subsys64_console_write(process_t *p,int stream,const void *b,uint64_t n) { (void)p;assert(stream==1||stream==2);assert(b&&n);console_calls++;return 1; }
 int subsys64_console_read(process_t *p,void *b,uint64_t n,uint64_t *done) { (void)p;assert(b&&n);*(char *)b='x';*done=1;console_calls++;return 1; }
 int32_t ntdrv_open_device_file(process_t *p,const char *path,uint32_t access,uint64_t h,uint64_t io) { (void)p;(void)path;(void)access;(void)h;(void)io;return 0x7fff0002; }

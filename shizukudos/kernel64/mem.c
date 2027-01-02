@@ -14,6 +14,7 @@
  * out of the page allocator, and holes inside the heap window are fenced off in the heap block list.
  */
 #include "k64.h"
+#include "vm_swap.h"
 #include "cpu_memory_owner.h"
 #include "mem_lock.h"
 #include "standalone/memholes.h"              /* layout constants in every build; holes only when SHZ_STANDALONE */
@@ -296,11 +297,16 @@ static uint64_t *walk(uint64_t pml4, uint64_t va, int create, uint64_t user)
     return &t[(va >> 12) & 511];
 }
 
+/* vm_swap.c provides the real one; harnesses that compile mem.c alone never create compressed entries. */
+void __attribute__((weak)) zswap_free(uint64_t handle) { (void)handle; }
+
 int vm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
 {
     uint64_t *pte = walk(pml4, va, 1, flags & PT_U);
     if (!pte)
         return -1;
+    if (!(*pte & PT_P) && (*pte & PT_SWAPPED))
+        return -1;                              /* never silently drop a compressed page: swap it in first */
     if ((flags & PT_U) && pmm_frame_cow(pa & 0x000ffffffffff000ull))
         flags &= ~PT_W;                         /* a shared frame is written only after it has been copied or claimed */
     *pte = (pa & 0x000ffffffffff000ull) | (flags & (PT_W | PT_U | PT_NX | PT_PWT | PT_PCD)) | PT_P;
@@ -311,6 +317,11 @@ int vm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
 int vm_unmap(uint64_t pml4, uint64_t va, uint64_t *pa_out)
 {
     uint64_t *pte = walk(pml4, va, 0, 0);
+    if (pte && !(*pte & PT_P) && (*pte & PT_SWAPPED)) {     /* a compressed page: drop it, there is no frame to return */
+        zswap_free(*pte >> 12);
+        *pte = 0;
+        return -1;
+    }
     if (!pte || !(*pte & PT_P))
         return -1;
     if (pa_out)
@@ -342,6 +353,8 @@ uint64_t vm_lookup(uint64_t pml4, uint64_t va, uint64_t *flags_out)
     return (*pte & 0x000ffffffffff000ull) | (va & 0xfff);
 }
 
+uint64_t *vm_pte(uint64_t pml4, uint64_t va) { return walk(pml4, va, 0, 0); }
+
 uint64_t vm_new_space(void)
 {
     const uint64_t pa = pmm_alloc();
@@ -358,6 +371,8 @@ static void free_level(uint64_t table_pa, int level)
     uint64_t *t = table_at(table_pa);
     unsigned i;
     for (i = 0; i < (level == 4 ? 256u : 512u); ++i) {
+        if (level == 1 && !(t[i] & PT_P) && (t[i] & PT_SWAPPED))
+            zswap_free(t[i] >> 12);
         if (!(t[i] & PT_P))
             continue;
         if (level == 1)

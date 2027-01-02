@@ -8,6 +8,8 @@
 #include "../kcommon/pma_sync.h"
 
 /* ---- virtual address descriptors ---- */
+#define MAX_PROCS 64                    /* a dead process's slot is recycled once no thread or handle refers to it (ipc_core.c) */
+#define PEB_BYTES 0x1000
 enum { VAD_FREE = 0, VAD_RESERVED = 1, VAD_COMMITTED = 2 };
 enum { VK_PRIVATE = 0, VK_IMAGE = 1, VK_STACK = 2, VK_TEB = 3, VK_VIEW = 4, VK_VMGUEST = 5 };  /* VK_VIEW: section view (ipc_section.c); VK_VMGUEST: guest memory (shvm.c) */
 typedef struct {
