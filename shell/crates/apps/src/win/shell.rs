@@ -19,6 +19,7 @@ use windows_sys::core::GUID;
 
 use super::{CoTaskMemFree, wide};
 
+const KF_FLAG_CREATE: u32 = 0x8000;
 const CF_UNICODETEXT: u32 = 13;
 const CF_HDROP: u32 = 15;
 /// `DROPFILES`: the offset of the list, a point, and whether it is UTF-16.
@@ -28,10 +29,19 @@ const DROPEFFECT_MOVE: u32 = 2;
 
 /// A shell known folder of this user.
 pub fn known(id: &GUID) -> Option<PathBuf> {
+    known_with(id, 0)
+}
+
+/// `known`, making the folder first when it is missing.
+pub fn known_or_create(id: &GUID) -> Option<PathBuf> {
+    known_with(id, KF_FLAG_CREATE)
+}
+
+fn known_with(id: &GUID, flags: u32) -> Option<PathBuf> {
     let mut path = null_mut();
     // SAFETY: the returned string is freed with CoTaskMemFree.
     unsafe {
-        let hr = SHGetKnownFolderPath(id, 0, null_mut(), &mut path);
+        let hr = SHGetKnownFolderPath(id, flags as _, null_mut(), &mut path);
         let found = (hr >= 0 && !path.is_null()).then(|| {
             let mut n = 0;
             while *path.add(n) != 0 {

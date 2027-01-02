@@ -3,7 +3,8 @@
  * puts it behind an emulated USB adapter. Frames on stdin and stdout: type, length (16 bit little endian), bytes.
  * Type 1 and 2 are HCI command and ACL packets from the host, 4 and 2 events and ACL data towards it, and 0xf0 on
  * stdin makes the keyboard send one input report with the given key code, 0xf1 presses and releases the button with the
- * given AV/C operation on the headphones. With an argument the peer is the
+ * given AV/C operation on the headphones, 0xf2 makes the phone send a file of 30000 bytes. With an argument "phone" the
+ * peer is a phone, and the file it receives is written to the file of the second argument. With another argument the peer is the
  * headphones instead, and the SBC frames they receive are appended to that file. */
 #include <unistd.h>
 #include "sim.h"
@@ -39,6 +40,7 @@ int main(int argc, char **argv)
         if (!media_file) return 1;
         sim.headset = 1;
         sim.media = media;
+        sim.phone = argc > 2 && !strcmp(argv[2], "phone");
     }
     for (;;) {
         uint8_t head[3];
@@ -50,7 +52,15 @@ int main(int argc, char **argv)
         else if (head[0] == 0xf1) {
             if (n) { sim_headset_button(&sim, data[0]); sim_headset_button(&sim, (uint8_t)(data[0] | 0x80)); }
         }
+        else if (head[0] == 0xf2) {
+            static const uint8_t name[] = { 0,'h', 0,'e', 0,'l', 0,'l', 0,'o', 0,'.', 0,'b', 0,'i', 0,'n', 0,0 };
+            sim_phone_sends(&sim, name, sizeof name, 30000);
+        }
         else sim_send_from_host(&sim, head[0], data, n);
+        if (sim.phone && sim.ph_file_done) {
+            media(&sim, sim.ph_file, sim.ph_file_length);
+            sim.ph_file_done = 0;
+        }
         while (sim.count) {
             const struct sim_pkt *k = &sim.q[sim.head];
             uint8_t h[3] = { k->type, (uint8_t)k->n, (uint8_t)(k->n >> 8) };

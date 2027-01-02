@@ -2,6 +2,7 @@
 //! owns their windows and everything they do to the machine.
 
 pub mod bluetooth;
+pub mod bluetooth_files;
 pub mod clock;
 pub mod images;
 pub mod machine;

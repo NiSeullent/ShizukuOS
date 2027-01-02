@@ -85,8 +85,55 @@ typedef struct {
     shzbt_device device[SHZBT_DEVICES];
 } shzbt_snapshot;
 
+/* One file at a time, either way (OBEX Object Push). A call of type SHZBT_FILE_MSG with a shzbt_file_request gets a
+ * shzbt_file_reply. The service never opens files: the program feeds a file it sends with SHZBT_FILE_DATA and takes a
+ * received one with SHZBT_FILE_READ, and the transfer waits for it (and fails if it stops for 30 seconds). */
+#define SHZBT_FILE_MSG 2u
+#define SHZBT_FILE_CHUNK 8192u
+#define SHZBT_FILE_NAME 256u            /* UTF-8, zero terminated */
+
+/* shzbt_file_request.op */
+#define SHZBT_FILE_STATUS 0u
+#define SHZBT_FILE_SEND 1u              /* address, name, file_size; then SHZBT_FILE_DATA until all are accepted */
+#define SHZBT_FILE_DATA 2u              /* id, length bytes of data; the reply says how many were accepted */
+#define SHZBT_FILE_RECEIVE 3u           /* wait (3 minutes) for a paired device to send a file */
+#define SHZBT_FILE_READ 4u              /* id; the reply's data are the next bytes of the received file */
+#define SHZBT_FILE_CANCEL 5u            /* id */
+
+/* shzbt_file_reply.state */
+#define SHZBT_FILE_IDLE 0u
+#define SHZBT_FILE_CONNECTING 1u
+#define SHZBT_FILE_SENDING 2u
+#define SHZBT_FILE_WAITING 3u
+#define SHZBT_FILE_RECEIVING 4u
+#define SHZBT_FILE_DONE 5u              /* received: once `buffered` is 0 the file is complete */
+#define SHZBT_FILE_FAILED 6u
+
+typedef struct {
+    uint32_t size, protocol, op, id;
+    uint8_t address[6], address_type, reserved;
+    uint64_t file_size;
+    uint32_t length, reserved2;
+    char name[SHZBT_FILE_NAME];
+    uint8_t data[SHZBT_FILE_CHUNK];
+} shzbt_file_request;
+
+typedef struct {
+    uint32_t size, protocol;
+    int32_t status;                     /* of the request: 0 or a negative code */
+    uint32_t state, id;                 /* of the latest transfer */
+    int32_t error;                      /* why it failed */
+    uint32_t accepted, length;          /* bytes taken by SHZBT_FILE_DATA; bytes of `data` */
+    uint64_t file_size, done;           /* file_size 0 while unknown */
+    uint32_t buffered;
+    uint8_t sending, address[6], reserved;
+    char name[SHZBT_FILE_NAME];         /* a received name is one path component */
+    uint8_t data[SHZBT_FILE_CHUNK];
+} shzbt_file_reply;
+
 /* Programs not written in C (the Settings app) read these at fixed offsets. */
 _Static_assert(sizeof(shzbt_device) == 84 && sizeof(shzbt_snapshot) == 2816, "shzbt layout changed");
+_Static_assert(sizeof(shzbt_file_request) == 8488 && sizeof(shzbt_file_reply) == 8512, "shzbt file layout changed");
 
 #if defined(_WIN32) && !defined(SHZBT_NO_API)
 #include <windows.h>
@@ -94,5 +141,7 @@ _Static_assert(sizeof(shzbt_device) == 84 && sizeof(shzbt_snapshot) == 2816, "sh
 DWORD WINAPI ShzBluetoothSnapshot(shzbt_snapshot *out);
 DWORD WINAPI ShzBluetoothControl(uint32_t op, const uint8_t address[6], uint8_t address_type, uint32_t arg,
                                  uint32_t serial, uint32_t passkey, shzbt_snapshot *out);
+/* Fill op and its fields; size and protocol are set here. The result is in out->status. */
+DWORD WINAPI ShzBluetoothFile(shzbt_file_request *request, shzbt_file_reply *out);
 #endif
 #endif
