@@ -126,6 +126,7 @@ int shz_box_path_access(process_t *p, const char *path, int write)
 {
     const fsnode_t *n;
     if (!p) return -1;
+    FS_LOCKED();                                        /* the node found is walked up to its root below */
     n = fs_lookup(path);
     if (!n) n = fs_lookup_parent(path);                             /* creating: the directory decides */
     if (!n) return p->box ? 0 : -1;
@@ -142,6 +143,7 @@ int shz_box_may_watch(process_t *p, const fsnode_t *dir)
     const box_t *b;
     const fsnode_t *shz;
     if (!p || !p->box) return 1;
+    FS_LOCKED();
     b = box_of_node(dir);
     if (b) return b->key == p->box;
     shz = fs_lookup("C:\\SHZ");
@@ -251,6 +253,7 @@ static void finalize_closed(const process_t *except)
         const uint32_t key = b->key;
         if (!key || !b->closing || members(key, except, 0, 0)) continue;
         root = b->root;
+        FS_LOCKED();
         if (root) wipe(root);                        /* while the slot still marks these nodes as the box's */
         reg_box_hive_destroy(key);
         gclip_box_clear(key);
@@ -396,12 +399,15 @@ static int32_t box_launch(process_t *cur, box_t *b, shz_box_request *req)
     int chars;
     int32_t st;
     if (b->closing) return STATUS_ACCESS_DENIED;
-    node = fs_lookup(req->image);
-    if (!node || node->is_dir) return STATUS_OBJECT_NAME_NOT_FOUND;
-    shz = fs_lookup("C:\\SHZ");
-    if (box_of_node(node) != b &&
-        (!shz || !under(node, shz) || under(node, fs_lookup(BOXES_DIR)) || node == fs_lookup(SHZ_BOX_APP)))
-        return STATUS_ACCESS_DENIED;
+    {
+        FS_LOCKED();
+        node = fs_lookup(req->image);
+        if (!node || node->is_dir) return STATUS_OBJECT_NAME_NOT_FOUND;
+        shz = fs_lookup("C:\\SHZ");
+        if (box_of_node(node) != b &&
+            (!shz || !under(node, shz) || under(node, fs_lookup(BOXES_DIR)) || node == fs_lookup(SHZ_BOX_APP)))
+            return STATUS_ACCESS_DENIED;
+    }
     env = kmalloc(BOX_ENV_CHARS * sizeof *env);
     cmd = kmalloc(sizeof req->command * sizeof *cmd);
     if (!env || !cmd) { st = STATUS_NO_MEMORY; goto done; }
