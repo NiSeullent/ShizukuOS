@@ -57,6 +57,7 @@ int main(int argc, char **argv)
         printf("t_u_midiport: %d checks, %d failed (no device)\n", u_checks, u_failures);
         return u_failures;
     }
+    (void)GetAsyncKeyState(VK_SHIFT);      /* the USB stack starts with the first GUI call; a desktop has made it long ago */
     for (i = 0; i < 600 && !midiInGetNumDevs(); ++i) Sleep(100);
     U_CHECK("one input port", midiInGetNumDevs() == 1);
     synths = midiOutGetNumDevs() - 2;
