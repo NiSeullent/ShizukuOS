@@ -32,7 +32,8 @@ K32API BOOL WINAPI QueryUnbiasedInterruptTime(PULONGLONG t)
 K32API BOOL WINAPI CompareObjectHandles(HANDLE a, HANDLE b)
 {
     ULONG got = 0;
-    return NtShzQueryK32(K32Q_SAME_OBJECT, a, &b, sizeof b, &got) == 0;   /* STATUS_NOT_SAME_OBJECT otherwise; no last error */
+    ULONG64 other = (ULONG64)(LONG_PTR)b;                     /* the kernel reads a 64-bit handle value */
+    return NtShzQueryK32(K32Q_SAME_OBJECT, a, &other, sizeof other, &got) == 0;   /* STATUS_NOT_SAME_OBJECT otherwise; no last error */
 }
 K32API DWORD WINAPI GetTickCount(void) { return (DWORD)GetTickCount64(); }
 K32API BOOL WINAPI QueryPerformanceCounter(LARGE_INTEGER *c)
@@ -246,17 +247,21 @@ K32API int WINAPI CompareStringOrdinal(LPCWCH a, int an, LPCWCH b, int bn, BOOL 
 K32API VOID WINAPI GetSystemInfo(LPSYSTEM_INFO si)
 {
     memset(si, 0, sizeof *si);
-    si->wProcessorArchitecture = PROCESSOR_ARCHITECTURE_AMD64;
+    si->wProcessorArchitecture = SHZ_ARCH(PROCESSOR_ARCHITECTURE_AMD64, PROCESSOR_ARCHITECTURE_INTEL);
     si->dwPageSize = 4096;
     si->lpMinimumApplicationAddress = (LPVOID)0x10000;
-    si->lpMaximumApplicationAddress = (LPVOID)0x7ffffffeffffull;
+    si->lpMaximumApplicationAddress = (LPVOID)(ULONG_PTR)SHZ_ARCH(0x7ffffffeffffull, 0x7ffdffffu);
     si->dwActiveProcessorMask = 1;
     si->dwNumberOfProcessors = 1;
-    si->dwProcessorType = 8664;
+    si->dwProcessorType = SHZ_ARCH(8664, 586);
     si->dwAllocationGranularity = 65536;
     si->wProcessorLevel = 6;
 }
-K32API VOID WINAPI GetNativeSystemInfo(LPSYSTEM_INFO si) { GetSystemInfo(si); }
+K32API VOID WINAPI GetNativeSystemInfo(LPSYSTEM_INFO si)
+{
+    GetSystemInfo(si);
+    si->wProcessorArchitecture = PROCESSOR_ARCHITECTURE_AMD64;   /* the machine, also when asked from a 32-bit process */
+}
 K32API BOOL WINAPI GlobalMemoryStatusEx(LPMEMORYSTATUSEX m)
 {
     struct { ULONG64 total_pages, free_pages; } q;
@@ -369,7 +374,7 @@ K32API BOOL WINAPI GetProcessAffinityMask(HANDLE p, PDWORD_PTR pm, PDWORD_PTR sm
 }
 K32API DWORD_PTR WINAPI SetThreadAffinityMask(HANDLE t, DWORD_PTR m)
 {
-    struct { LONG64 exit_status; ULONG64 teb, pid, tid, aff; LONG prio, base; } b;
+    struct { LONG_PTR exit_status; ULONG_PTR teb, pid, tid, aff; LONG prio, base; } b;
     NTSTATUS st = NtQueryInformationThread(t, 0, &b, sizeof b, 0);
     if (st) { k32_nt_error(st); return 0; }
     st = NtSetInformationThread(t, 4, &m, sizeof m);

@@ -142,8 +142,7 @@ void irp_complete(irp_t *irp, int32_t status, uint64_t info)
     irp->info = info;
     if (irp->pended) unlink_all(irp);
     if (irp->iosb && live) {
-        struct ipc_iosb v = { (uint64_t)(int64_t)status, info };
-        copy_to_user(irp->proc, irp->iosb, &v, sizeof v);
+        proc_put_iosb(irp->proc, irp->iosb, status, info);
     }
     if (!immediate || !NT_ERROR(status)) {
         if (irp->event) ob_signal_event(irp->event);
@@ -444,8 +443,8 @@ static int32_t sys_remove_port(process_t *p, struct regs *r, uint64_t h, uint64_
     st = port_remove(p, o, &pk, 1, &n, to, 0);
     ob_deref(o);
     if (n) {
-        struct ipc_iosb v = { (uint64_t)(int64_t)pk->status, pk->info };
-        int bad = copy_to_user(p, pkey, &pk->key, 8) || copy_to_user(p, pctx, &pk->ctx, 8) || copy_to_user(p, piosb, &v, sizeof v);
+        int bad = copy_to_user(p, pkey, &pk->key, 8) || copy_to_user(p, pctx, &pk->ctx, 8) ||
+                  proc_put_iosb(p, piosb, pk->status, pk->info);
         --ipc_stat_packets;
         kfree(pk);
         return bad ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
@@ -572,7 +571,7 @@ static int32_t file_rw(process_t *p, struct regs *r, uint32_t num, uint64_t a1, 
     kobject_t *fobj;
     irp_t *irp;
     int32_t st;
-    struct ipc_iosb v = { 0, 0 };
+    uint64_t done;
     uint32_t access = 0;
     st = ipc_ref_handle(p, a1, OB_FILE, &fobj, &access);
     if (st) return st;
@@ -586,9 +585,9 @@ static int32_t file_rw(process_t *p, struct regs *r, uint32_t num, uint64_t a1, 
     if (st) { file_io_release(fobj); return st; }
     st = sysfile_rw_captured(p, r, num, a1, fobj, access);  /* use this IRP's captured object and handle grant */
     file_io_release(fobj);
-    if (iosb) copy_from_user(p, &v, iosb, sizeof v);
-    irp->done = v.information;
-    irp_complete(irp, st, NT_ERROR(st) ? 0 : v.information);
+    done = iosb ? proc_get_iosb_info(p, iosb) : 0;
+    irp->done = done;
+    irp_complete(irp, st, NT_ERROR(st) ? 0 : done);
     return irp_finish(irp);
 }
 
@@ -618,7 +617,7 @@ static int32_t sys_query_volume(process_t *p, struct regs *r, uint64_t h, uint64
     if (cls != 4) return STATUS_INVALID_DEVICE_REQUEST;
     if (len < 8) return STATUS_INFO_LENGTH_MISMATCH;
     if (copy_to_user(p, buf, v, 8)) return STATUS_ACCESS_VIOLATION;
-    if (piosb) { struct ipc_iosb io = { 0, 8 }; copy_to_user(p, piosb, &io, sizeof io); }
+    if (piosb) proc_put_iosb(p, piosb, 0, 8);
     st = STATUS_SUCCESS;
     return st;
 }
@@ -724,7 +723,7 @@ int32_t ipc_io_syscall(process_t *p, struct regs *r, uint32_t num, uint64_t a1, 
         if (o->type != OB_FILE && o->type != OB_NPIPE && o->type != OB_SOCKET) st = STATUS_OBJECT_TYPE_MISMATCH;
         else st = ipc_set_completion_info(p, o, cls, a3, a4);
         ob_deref(o);
-        if (!st && a2) { struct ipc_iosb v = { 0, 0 }; copy_to_user(p, a2, &v, sizeof v); }
+        if (!st && a2) proc_put_iosb(p, a2, 0, 0);
         return st;
     }
     case SYS_NtQueryInformationFile: {
@@ -736,7 +735,7 @@ int32_t ipc_io_syscall(process_t *p, struct regs *r, uint32_t num, uint64_t a1, 
         if (st) return st;
         st = (o->type != OB_FILE && o->type != OB_NPIPE && o->type != OB_SOCKET) ? STATUS_OBJECT_TYPE_MISMATCH : ipc_query_completion_info(p, o, a3, a4);
         ob_deref(o);
-        if (!st && a2) { struct ipc_iosb v = { 0, 4 }; copy_to_user(p, a2, &v, sizeof v); }
+        if (!st && a2) proc_put_iosb(p, a2, 0, 4);
         return st;
     }
     case SYS_NtCancelIoFile: case SYS_NtCancelIoFileEx: {
@@ -751,7 +750,7 @@ int32_t ipc_io_syscall(process_t *p, struct regs *r, uint32_t num, uint64_t a1, 
         irp_cancel_matching(p, num == SYS_NtCancelIoFile ? thread_current() : 0, o, num == SYS_NtCancelIoFile ? 0 : a2, &found);
         ob_deref(o);
         if (num == SYS_NtCancelIoFileEx && !found) return STATUS_NOT_FOUND;
-        if (iosb_out) { struct ipc_iosb v = { 0, 0 }; if (copy_to_user(p, iosb_out, &v, sizeof v)) return STATUS_ACCESS_VIOLATION; }
+        if (iosb_out && proc_put_iosb(p, iosb_out, 0, 0)) return STATUS_ACCESS_VIOLATION;
         return STATUS_SUCCESS;
     }
     case SYS_NtQueryVolumeInformationFile: {

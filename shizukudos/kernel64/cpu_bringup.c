@@ -58,7 +58,7 @@ static int kernel_contract(void)
      * the same window every loader zeroes and link.ld bounds (image + bss end at or below the heap). */
     const uint64_t low=k64_image_base+SHZ_K64_KERNEL_GPA,high=k64_image_base+SHZ_K64_KERNEL_END;
     if(!owner_boot || (owner_boot->flags&SHZ_BIF_UEFI_DIRECT) || initial_root!=0x1000 ||
-       gdt.limit!=55 || idt.limit!=4095 || gdt.base<low || gdt.base>high-56 ||
+       gdt.limit!=SHZ_BOOT_GDT_ENTRIES*8-1 || idt.limit!=4095 || gdt.base<low || gdt.base>high-SHZ_BOOT_GDT_ENTRIES*8 ||
        idt.base<low || idt.base>high-4096 ||
        !shz_native_firmware_ram_covers(&firmware.native,0x1000,4096)) return 0;
     return shz_smp_boot_pages_safe(table_read,0,initial_root,read_cr3(),kernel_pml4(),mem_ram_top())==0;

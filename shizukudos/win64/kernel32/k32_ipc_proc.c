@@ -331,8 +331,8 @@ K32API HANDLE WINAPI OpenThread(DWORD access, BOOL inherit, DWORD tid)
     return h;
 }
 
-typedef struct { LONG64 exit_status; ULONG64 peb, affinity; LONG64 prio; ULONG64 pid, ppid; } k32_pbi_t;
-typedef struct { LONG64 exit_status; ULONG64 teb, pid, tid, affinity; LONG prio, base; } k32_tbi_t;
+typedef struct { LONG_PTR exit_status; ULONG_PTR peb, affinity; LONG_PTR prio; ULONG_PTR pid, ppid; } k32_pbi_t;
+typedef struct { LONG_PTR exit_status; ULONG_PTR teb, pid, tid, affinity; LONG prio, base; } k32_tbi_t;
 
 K32API DWORD WINAPI GetProcessId(HANDLE h)
 {

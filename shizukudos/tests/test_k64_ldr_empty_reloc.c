@@ -12,6 +12,7 @@
 #define irq_restore kernel_irq_restore
 #include "../kernel64/fs.h"
 #include "../kernel64/kwin.h"
+#include "../kernel64/wow64.h"
 #undef irq_save
 #undef irq_restore
 #include "../kernel64/ldr_lifetime.h"

@@ -241,7 +241,7 @@ K32API LANGID WINAPI GetUserDefaultUILanguage(void) { return LCID_ENUS; }
 K32API LANGID WINAPI GetSystemDefaultUILanguage(void) { return LCID_ENUS; }
 K32API LANGID WINAPI GetThreadUILanguage(void) { return LCID_ENUS; }
 
-#define TEB_CURRENT_LOCALE 0x108                                   /* x64 TEB.CurrentLocale */
+#define TEB_CURRENT_LOCALE SHZ_ARCH(0x108, 0xc4)                   /* TEB.CurrentLocale */
 K32API LCID WINAPI GetThreadLocale(void)
 {
     const DWORD l = *(volatile DWORD *)(shz_teb() + TEB_CURRENT_LOCALE);

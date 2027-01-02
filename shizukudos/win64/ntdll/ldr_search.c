@@ -43,7 +43,7 @@ void ShzLoaderLockInit(void)
 {
     if (g_ldr_ready) return;
     RtlInitializeCriticalSectionEx(&g_loader_cs, 0, 0);
-    *(RTL_CRITICAL_SECTION **)(shz_peb() + 0x110) = &g_loader_cs;           /* PEB.LoaderLock */
+    PEB_LOADER_LOCK(shz_peb()) = &g_loader_cs;
     g_ldr_ready = 1;
 }
 

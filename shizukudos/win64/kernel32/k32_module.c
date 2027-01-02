@@ -88,7 +88,7 @@ K32API VOID WINAPI FreeLibraryAndExitThread(HMODULE m, DWORD code)
 /* ---------------------------------------------------------------- PSAPI (current process) */
 static int is_current_process(HANDLE h)
 {
-    struct { LONG64 es; ULONG64 peb, aff; LONG64 prio; ULONG64 pid, ppid; } b;
+    struct { LONG_PTR es; ULONG_PTR peb, aff; LONG_PTR prio; ULONG_PTR pid, ppid; } b;
     if (h == CURRENT_PROCESS) return 1;
     if (NtQueryInformationProcess(h, 0, &b, sizeof b, 0)) { shz_set_last_error(ERROR_INVALID_HANDLE); return 0; }
     if (b.pid != shz_pid()) { shz_set_last_error(ERROR_NOT_SUPPORTED); return 0; }
@@ -196,12 +196,12 @@ typedef struct { const uint8_t *base, *rsrc; DWORD size; } res_ctx;
 static int res_open(HMODULE m, res_ctx *c)
 {
     const IMAGE_DOS_HEADER *dos;
-    const IMAGE_NT_HEADERS64 *nt;
+    const IMAGE_NT_HEADERS *nt;
     const IMAGE_DATA_DIRECTORY *d;
     if (!m) m = PEB_IMAGE_BASE(shz_peb());
     dos = (const IMAGE_DOS_HEADER *)m;
     if (!m || dos->e_magic != IMAGE_DOS_SIGNATURE) { shz_set_last_error(ERROR_BAD_EXE_FORMAT); return 0; }
-    nt = (const IMAGE_NT_HEADERS64 *)((const uint8_t *)m + dos->e_lfanew);
+    nt = (const IMAGE_NT_HEADERS *)((const uint8_t *)m + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE) { shz_set_last_error(ERROR_BAD_EXE_FORMAT); return 0; }
     d = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_RESOURCE];
     if (!d->VirtualAddress || !d->Size) { shz_set_last_error(ERROR_RESOURCE_DATA_NOT_FOUND); return 0; }

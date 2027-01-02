@@ -67,7 +67,7 @@ END
 """
 
 
-def compile_version(out_dir, filename, description, filetype, fmt="coff", extra_rc=None, includes=(), **kw):
+def compile_version(out_dir, filename, description, filetype, fmt="coff", extra_rc=None, includes=(), windres=None, **kw):
     """Writes <out_dir>/<stem>_ver.rc and compiles it to <stem>_ver.o (fmt "coff", for ld) or <stem>_ver.res (fmt "res",
     for lld-link). extra_rc: an existing resource script of the image to compile into the same object (an image gets one
     .rsrc from one object, so a program's own resources and the version block are compiled together); when that script
@@ -87,20 +87,21 @@ def compile_version(out_dir, filename, description, filetype, fmt="coff", extra_
             if obj.exists() and rc.exists() and rc.read_text() == text and all(d.stat().st_mtime <= obj.stat().st_mtime for d in deps):
                 return obj
             rc.write_text(text)
-            _windres(rc, obj, fmt, includes)
+            _windres(rc, obj, fmt, includes, windres)
             return obj
     text += rc_text(filename, description, filetype, **kw)
     if obj.exists() and rc.exists() and rc.read_text() == text and (extra_rc is None or extra_rc.stat().st_mtime <= obj.stat().st_mtime):
         return obj
     rc.write_text(text)
-    _windres(rc, obj, fmt, includes)
+    _windres(rc, obj, fmt, includes, windres)
     return obj
 
 
-def _windres(rc, obj, fmt, includes):
-    if not shutil.which(WINDRES):
-        raise SystemExit(f"required tool missing: {WINDRES}")
-    cmd = [WINDRES, "-O", fmt, *[x for i in includes for x in ("-I", str(i))], "-o", str(obj), str(rc)]
+def _windres(rc, obj, fmt, includes, windres=None):
+    windres = windres or WINDRES
+    if not shutil.which(windres):
+        raise SystemExit(f"required tool missing: {windres}")
+    cmd = [windres, "-O", fmt, *[x for i in includes for x in ("-I", str(i))], "-o", str(obj), str(rc)]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
         raise SystemExit(f"windres failed for {rc}: {r.stderr}")

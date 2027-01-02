@@ -29,6 +29,7 @@ import verres  # noqa: E402  (VS_VERSIONINFO resource of every built image)
 import public_trust_fixtures  # noqa: E402  (pinned public CA/chain inputs; never modifies host trust)
 import public_network_catalogs  # noqa: E402  (public services/protocols/hosts, no host settings copied)
 import import_audit  # noqa: E402  (PE import table vs packed DLL export tables)
+import build32  # noqa: E402  (the 32-bit system DLLs)
 sys.path.insert(0, str(Path(__file__).resolve().parent / "gfxlibs"))
 
 W64 = SHZ / "win64"
@@ -701,6 +702,7 @@ def main():
     desktop_files, desktop_info = build_desktop(crt_obj)
     rust_shell, rust_shell_info = build_rust_shell()
     files = [("\\SHZ\\SYS64\\ntdll.dll", ntdll.read_bytes()), ("\\SHZ\\SYS64\\kernel32.dll", k32.read_bytes())]
+    files += build32.build(OUT, scan_exports, write_def)[0]      # \SHZ\SYSWOW64: what 32-bit programs load
     for name, m in sorted(modules.items()):
         if name not in overrides:
             files.append((f"\\SHZ\\SYS64\\{m['dll'].name}", m["dll"].read_bytes()))

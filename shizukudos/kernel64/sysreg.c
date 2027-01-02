@@ -645,8 +645,7 @@ static int32_t notify_change(process_t *pr, struct regs *r, uint64_t h, uint64_t
     st=reg_access_node(pr,ko->u.key.node,KEY_NOTIFY);
     if(!st&&ev)ob_reset_event(ev);
     if(!st&&iosb){
-        const uint64_t pending[2] = { (uint64_t)(int64_t)STATUS_PENDING, 0 };
-        if(copy_to_user(pr,iosb,pending,sizeof pending))st=STATUS_ACCESS_VIOLATION;
+        if(proc_put_iosb(pr,iosb,STATUS_PENDING,0))st=STATUS_ACCESS_VIOLATION;
     }
     if(!st)st=reg_notify_add(ko->u.key.node,ko,ev,pr,iosb,filter & ~REG_NOTIFY_THREAD_AGNOSTIC,subtree);
     reg_unlock();
