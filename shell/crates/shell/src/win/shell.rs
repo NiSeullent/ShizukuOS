@@ -1031,6 +1031,8 @@ impl Shell {
         self.dock.set_screen(w, h, self.scale);
         self.spot.set_screen(w, h, self.scale);
         self.apps.set_screen(w, h, self.scale);
+        self.bar.set_screen(w, self.scale, &self.ctx);
+        self.bar.set_style(self.bar.style(), h, &self.ctx); // a taskbar sits at the bottom of the new screen
         self.apply_work_area();
         self.redraw();
         self.refresh(true);
