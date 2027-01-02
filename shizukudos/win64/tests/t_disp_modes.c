@@ -3,6 +3,8 @@
  * rotation changes while windows are open, what programs are told, what the screen shows, and going back.
  * Scenes for tests/run_k64_gui.py, a red 100x50 popup at the desktop's top-left corner over a maximised white window:
  *   "mode-800"    800x600, not turned;
+ *   "mode-inv90"  768x1024 turned, with an inverting colour filter switched on while the screen was still smaller
+ *                 (the filter's saved copy has to grow with it, and the turn comes after the filter);
  *   "mode-rot90"  768x1024 with DMDO_90: on the 1024x768 panel the popup is at the top right, 50 wide and 100 high.
  * A second copy of this program sets 640x480 with CDS_FULLSCREEN and exits: the desktop must come back by itself.
  * Without a display it reports SKIP and exits 0.
@@ -68,6 +70,25 @@ static COLORREF screen_pixel(int x, int y)
     return c;
 }
 
+/* Inverted colours (Magnification API), or off again. */
+static int invert(int on)
+{
+    typedef struct { float t[5][5]; } effect_t;
+    HMODULE dll = LoadLibraryA("magnification.dll");
+    BOOL (WINAPI *set)(effect_t *) = dll ? (BOOL (WINAPI *)(effect_t *))GetProcAddress(dll, "MagSetFullscreenColorEffect") : 0;
+    effect_t e;
+    int i;
+    if (!set) return 0;
+    memset(&e, 0, sizeof e);
+    for (i = 0; i < 5; ++i) e.t[i][i] = 1.0f;
+    if (on)
+        for (i = 0; i < 3; ++i) {
+            e.t[i][i] = -1.0f;
+            e.t[4][i] = 1.0f;
+        }
+    return set(&e);
+}
+
 static HWND window(const wchar_t *cls, DWORD ex, DWORD style, int x, int y, int w, int h, COLORREF color)
 {
     WNDCLASSW wc;
@@ -119,6 +140,14 @@ int main(int argc, char **argv)
     CHECK(screen_pixel(20, 20) == RGB(255, 0, 0), "the screen is composed at the new size");
     printf("GUI-READY: mode-800\n");
     pump(1500);
+
+    CHECK(invert(1), "invert the screen colours");
+    CHECK(change(768, 1024, DMDO_90, 0) == DISP_CHANGE_SUCCESSFUL, "turn and enlarge the desktop while inverted");
+    pump(600);
+    CHECK(screen_pixel(20, 20) == RGB(255, 0, 0), "a screen capture is not filtered");
+    printf("GUI-READY: mode-inv90\n");
+    pump(1500);
+    CHECK(invert(0), "the colours go back");
 
     CHECK(change(768, 1024, DMDO_90, 0) == DISP_CHANGE_SUCCESSFUL, "turn the desktop a quarter turn");
     pump(600);

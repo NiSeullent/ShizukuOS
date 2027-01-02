@@ -586,6 +586,14 @@ def verify_mode_rot90(img, rep):
                   f"{got}")
 
 
+def verify_mode_inv90(img, rep):
+    """The same turned desktop with inverted colours: the red popup shows cyan, the white window black."""
+    rep.check("mode-inv90: the panel stays 1024x768", (img.w, img.h) == (W, H), f"{img.w}x{img.h}")
+    if (img.w, img.h) == (W, H):
+        got = [img.px(1000, 20), img.px(975, 99), img.px(500, 400), img.px(20, 700)]
+        rep.check("mode-inv90: filtered first, then turned", got == [(0, 255, 255)] * 2 + [(0, 0, 0)] * 2, f"{got}")
+
+
 def verify_orphan2(img, rep):
     compare_screen(img, rep, "orphan2: after its process died the kernel removed the window: bare desktop (whole screen matches)", Screen())
 
@@ -742,6 +750,7 @@ def drive_input(q, what):
 SCENES = {"gpu2d-a": verify_gpu2d_a, "gpu2d-b": verify_gpu2d_b, "status": verify_status, "sys-layer": verify_sys_layer, "input-ptr": verify_input_ptr, "input-noptr": verify_input_noptr, "input-hwptr": verify_input_hwptr,
           "fb": verify_fb, "window": verify_window, "z1": verify_z1, "z2": verify_z2, "z3": verify_z3, "z4": verify_z4,
           "mode-800": verify_mode_800, "mode-rot90": verify_mode_rot90,
+          "mode-inv90": verify_mode_inv90,
           "orphan1": verify_orphan1, "orphan2": verify_orphan2, "gdi": verify_gdi,
           "c1": verify_c1, "c2": verify_c2, "c3": verify_c3, "c4": verify_c4}
 
