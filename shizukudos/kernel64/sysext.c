@@ -15,6 +15,7 @@ EXT_WEAK(sys_ext_graphics)
 EXT_WEAK(sys_ext_net)
 EXT_WEAK(sys_ext_k32)
 EXT_WEAK(sys_ext_wlan)                /* Wi-Fi control 0x95 (kernel64/wlan_core.c) */
+EXT_WEAK(sys_ext_fw)                  /* host firewall 0x97 (kernel64/net_fw.c) */
 EXT_WEAK(sys_ext_misc)
 EXT_WEAK(sys_ext_gpu)
 EXT_WEAK(sys_ext_setup)
@@ -26,6 +27,7 @@ EXT_WEAK(sys_ext_ipc)                 /* IPC / process model 0xc0-0xcf and 0x100
 EXT_WEAK(sys_ext_saw)
 __attribute__((weak)) int32_t sys_ext_box(process_t *cur, uint64_t arg, uint64_t bytes) { (void)cur; (void)arg; (void)bytes; return STATUS_NOT_SUPPORTED; }
 EXT_WEAK(sys_ext_bt)                  /* Bluetooth service, 0x110 (kernel64/bthci.c) */
+EXT_WEAK(sys_ext_vm)                  /* ShizukuVM 0x130-0x13f (kernel64/shvm.c) */
 EXT_WEAK(sys_ext_camera)
 
 int32_t sysext_dispatch(process_t *cur, struct regs *r, uint32_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4)
@@ -39,6 +41,7 @@ int32_t sysext_dispatch(process_t *cur, struct regs *r, uint32_t num, uint64_t a
     if (num >= 0x60 && num < 0x80) return sys_ext_graphics(cur, r, num, a1, a2, a3, a4);
     if (num >= 0x80 && num < 0x90) return sys_ext_net(cur, r, num, a1, a2, a3, a4);
     if (num == SYS_NtShzWlan) return sys_ext_wlan(cur, r, num, a1, a2, a3, a4);   /* inside the kernel32 range */
+    if (num == SYS_NtShzFirewall) return sys_ext_fw(cur, r, num, a1, a2, a3, a4);
     if (num >= 0x90 && num < 0xa0) return sys_ext_k32(cur, r, num, a1, a2, a3, a4);
     if (num >= 0xa0 && num < 0xb0) return sys_ext_misc(cur, r, num, a1, a2, a3, a4);
     if (num == 0xda && a1 >= 0x10 && a1 < 0x20) return sys_ext_capture(cur, r, num, a1, a2, a3, a4);
@@ -48,5 +51,6 @@ int32_t sysext_dispatch(process_t *cur, struct regs *r, uint32_t num, uint64_t a
     if (num >= 0xe0 && num < 0xf0) return sys_ext_ntdrv(cur, r, num, a1, a2, a3, a4);   /* NT driver host */
     if (num >= 0xf0 && num < 0x100) return sys_ext_blk(cur, r, num, a1, a2, a3, a4);
     if ((num >= 0xc0 && num < 0xd0) || (num >= 0x100 && num < 0x110)) return sys_ext_ipc(cur, r, num, a1, a2, a3, a4);
+    if (num >= 0x130 && num < 0x140) return sys_ext_vm(cur, r, num, a1, a2, a3, a4);
     return STATUS_INVALID_SYSTEM_SERVICE;
 }

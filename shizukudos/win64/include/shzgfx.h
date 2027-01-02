@@ -28,6 +28,20 @@ typedef struct {
 #define SHZ_DISP_QUERY 0                /* initialise the display on first use, return the info */
 #define SHZ_DISP_TESTPATTERN 1          /* draw the kernel test pattern (see gfx_fb.c) and present it, bypassing the compositor */
 #define SHZ_DISP_RECOMPOSE 2            /* redraw the whole screen from the window tree (undoes the test pattern) */
+/* Runtime display modes (NtUserQueryDisplay with a shz_display_mode_t, kernel64/gfx_mode.c). A mode is the desktop
+ * size plus the picture's rotation on the panel (0..3 = DMDO_DEFAULT/90/180/270). */
+#define SHZ_DISP_ENUMMODE 3             /* in: index (or SHZ_MODE_CURRENT / SHZ_MODE_REGISTRY); out: width, height, rotate */
+#define SHZ_DISP_SETMODE 4              /* in: width, height, rotate, flags */
+#define SHZ_MODE_CURRENT 0xffffffffu
+#define SHZ_MODE_REGISTRY 0xfffffffeu
+#define SHZ_MODE_TEST 0x1u              /* only say whether the mode can be set */
+#define SHZ_MODE_PERSIST 0x2u           /* this is the mode to come back to (in memory; not saved across restarts) */
+#define SHZ_MODE_TEMPORARY 0x4u         /* undone when the calling process ends (full-screen games) */
+#define SHZ_MODE_RESTORE 0x8u           /* go back to the persistent mode; width/height/rotate are ignored */
+typedef struct {
+    uint32_t size;                      /* sizeof(shz_display_mode_t), set by the caller */
+    uint32_t index, width, height, rotate, flags;
+} shz_display_mode_t;
 #define SHZ_DESKTOP_RGB 0x00008080u
 
 /* ---- geometry / message layouts (identical to the Windows x64 RECT, POINT and MSG) ---- */
@@ -395,7 +409,25 @@ enum {
                                            buf (16 bytes) = the kbd and mouse target hwnds */
     SHZ_IN_PADGET,                      /* a = game controller slot 0..SHZ_PADS-1 -> buf = shz_pad_t */
     SHZ_IN_PADRUMBLE,                   /* a = slot, b = low-frequency motor 0..65535, c = high-frequency motor */
+    SHZ_IN_SYSPARAM,                    /* a = SHZ_PARAM_*, b = value, c = 1 set / 0 read -> out0 = the value before */
+    SHZ_IN_SCREENFX,                    /* c = SHZ_SFX_GET/SET_ZOOM/SET_COLOR; buf = shz_screenfx_t */
 };
+/* Keyboard and mouse settings for the whole desktop (in the ranges Windows uses). They last until sign-out. */
+#define SHZ_PARAM_KEY_DELAY 1           /* 0..3: 250, 500, 750, 1000 ms before a held key repeats */
+#define SHZ_PARAM_KEY_SPEED 2           /* 0..31: about 2.5 .. 30 repeats a second */
+#define SHZ_PARAM_MOUSE_SPEED 3         /* 1..20, 10 = one to one */
+#define SHZ_PARAM_SWAP_BUTTONS 4        /* 0/1: left-handed buttons */
+#define SHZ_PARAM_STICKY_KEYS 5         /* 0/1: Shift, Ctrl, Alt and Win latch (press twice to lock) */
+/* Screen effects, applied to what is shown (screen captures stay unfiltered). */
+#define SHZ_SFX_GET 0
+#define SHZ_SFX_SET_ZOOM 1
+#define SHZ_SFX_SET_COLOR 2
+#define SHZ_SFX_FOLLOW (-2147483647 - 1)    /* focus_x/focus_y: the view follows the pointer */
+typedef struct {
+    uint32_t zoom;                      /* 16.16, 0x10000 = none, at most 16x */
+    int32_t focus_x, focus_y;           /* left top of the magnified source rectangle, or SHZ_SFX_FOLLOW */
+    int32_t color[3][4];                /* out[i] = (color[i][0]*r + [i][1]*g + [i][2]*b) / 65536 + [i][3] */
+} shz_screenfx_t;
 /* Game controllers, whatever the transport, in XInput's layout: `buttons` are XINPUT_GAMEPAD_* bits (0x0400 is the guide
  * button), sticks are positive right and up, triggers run 0..255. A process that may not read input (no foreground
  * window on the desktop) is given the connected controllers at rest. */

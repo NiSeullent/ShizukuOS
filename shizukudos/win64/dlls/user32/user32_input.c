@@ -314,7 +314,20 @@ DLLAPI UINT WINAPI GetDoubleClickTime(void) { return g_dblclk_ms; }
 DLLAPI BOOL WINAPI SetDoubleClickTime(UINT ms) { g_dblclk_ms = ms ? (ms > 5000 ? 5000 : ms) : 500; return TRUE; }
 DLLAPI UINT WINAPI GetCaretBlinkTime(void) { return g_caret_ms; }
 DLLAPI BOOL WINAPI SetCaretBlinkTime(UINT ms) { g_caret_ms = ms; return TRUE; }
-DLLAPI BOOL WINAPI SwapMouseButton(BOOL swap) { (void)swap; return FALSE; }   /* returns the previous state: never swapped */
+int u32_param(int which, int value, int set, int *old)
+{
+    shz_input_t in;
+    if (input_simple(SHZ_IN_SYSPARAM, which, value, set, 0, &in) < 0) return 0;
+    if (old) *old = (int)in.out0;
+    return 1;
+}
+
+DLLAPI BOOL WINAPI SwapMouseButton(BOOL swap)           /* returns the previous state */
+{
+    int old = 0;
+    u32_param(SHZ_PARAM_SWAP_BUTTONS, swap != 0, 1, &old);
+    return old != 0;
+}
 
 /* ---------------------------------------------------------------- the keyboard layout (US only) */
 #define US_HKL ((HKL)(ULONG_PTR)0x04090409)

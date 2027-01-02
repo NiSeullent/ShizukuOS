@@ -2,7 +2,8 @@
  * The simulated controller and keyboard or headphones of sim.c as a filter, for the guest test (../run_k64_bluetooth.py), which
  * puts it behind an emulated USB adapter. Frames on stdin and stdout: type, length (16 bit little endian), bytes.
  * Type 1 and 2 are HCI command and ACL packets from the host, 4 and 2 events and ACL data towards it, and 0xf0 on
- * stdin makes the keyboard send one input report with the given key code. With an argument the peer is the
+ * stdin makes the keyboard send one input report with the given key code, 0xf1 presses and releases the button with the
+ * given AV/C operation on the headphones. With an argument the peer is the
  * headphones instead, and the SBC frames they receive are appended to that file. */
 #include <unistd.h>
 #include "sim.h"
@@ -46,6 +47,9 @@ int main(int argc, char **argv)
         n = (uint16_t)(head[1] | (head[2] << 8));
         if (n > sizeof data || !exact(0, data, n, 0)) return 1;
         if (head[0] == 0xf0) { if (n) sim_keyboard_types(&sim, data[0]); }
+        else if (head[0] == 0xf1) {
+            if (n) { sim_headset_button(&sim, data[0]); sim_headset_button(&sim, (uint8_t)(data[0] | 0x80)); }
+        }
         else sim_send_from_host(&sim, head[0], data, n);
         while (sim.count) {
             const struct sim_pkt *k = &sim.q[sim.head];

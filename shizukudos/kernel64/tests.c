@@ -142,6 +142,20 @@ static void test_heap_and_demand(void)
           free_before - pmm_free_count() >= 16);
 }
 
+/* The 8259 raises IRQ 7 / IRQ 15 on its own when a line drops too early; `int` on those vectors looks the same to the
+ * kernel (nothing in service). Before this was handled it ended in a fatal "K64 EXCEPTION ?? (vec 47)". */
+static void test_spurious_irq(void)
+{
+#ifdef SHZ_STANDALONE
+    extern uint64_t arch_spurious_irqs(void);
+    const uint64_t before = arch_spurious_irqs(), ticks = arch_timer_irqs();
+    __asm__ volatile("int $0x27; int $0x2f");
+    thread_sleep_ms(20);
+    CHECK("spurious 8259 interrupts are ignored and the timer keeps going",
+          arch_spurious_irqs() == before + 2 && arch_timer_irqs() > ticks);
+#endif
+}
+
 static void test_user(void)
 {
     int pid_a, pid_b, pid_fault, pid_wild, pid_high, faulted;
@@ -372,6 +386,7 @@ void run_self_tests(const shz_bootinfo_t *bi)
     test_many_threads();
     failures += run_pma_self_tests();
     test_heap_and_demand();
+    test_spurious_irq();
     test_user();
     test_win64();
 }

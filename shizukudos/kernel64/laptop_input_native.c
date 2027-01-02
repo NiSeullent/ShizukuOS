@@ -157,8 +157,9 @@ static void on_pointer(void *c, uint32_t id, const struct xhcih_pointer *p)
     ++g_status.reports;
     s->buttons = p->buttons;
     if (p->absolute) {
-        x = scale(x, p->x_min, p->x_max, g_fb.width);
-        y = scale(y, p->y_min, p->y_max, g_fb.height);
+        x = scale(x, p->x_min, p->x_max, g_fb.phys_w);          /* the digitiser covers the panel */
+        y = scale(y, p->y_min, p->y_max, g_fb.phys_h);
+        gfx_fb_from_physical(&x, &y);                          /* to the scaled or rotated desktop */
     }
     gin_hw_pointer(x, y, p->absolute, all_buttons(), p->wheel);
 }

@@ -57,6 +57,8 @@ void tcp_host_unreachable(const ip6_t *h) { (void)h; }
 void net_ping_reply(const ip6_t *s, uint16_t id, uint16_t seq) { (void)s; (void)id; (void)seq; }
 void net_ping_error(uint16_t id, uint16_t seq, int32_t e) { (void)id; (void)seq; (void)e; }
 int net_ping_pending(uint16_t id, uint16_t seq) { return (id ^ seq) & 1; }
+int net_fw_active(void) { return 0; }                          /* net_fw.c is not part of this test */
+int net_fw_echo_in(uint8_t proto, int loopback) { (void)proto; (void)loopback; return 1; }
 
 /* ---------------------------------------------------------------- packet construction */
 static int bad;

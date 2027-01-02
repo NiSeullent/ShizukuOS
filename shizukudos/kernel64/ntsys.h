@@ -60,11 +60,13 @@
 #define SYSCALL_LIST_K32(X) \
     X(NtQueryVolumeInformationFile, 0x90) X(NtLockFile, 0x91) X(NtUnlockFile, 0x92) X(NtShzQueryK32, 0x93) X(NtShzSetK32, 0x94) \
     X(NtShzWlan, 0x95) /* Wi-Fi control, kernel64/wlan_core.c; abi/shz_wlan.h */ \
-    X(NtShzBox, 0x96) X(NtShzToken, 0x9d) X(NtShzSecurityObject, 0x9e) X(NtShutdownSystem, 0x9f)
+    X(NtShzBox, 0x96) \
+    X(NtShzFirewall, 0x97) /* host firewall, kernel64/net_fw.c; abi/shz_fw.h */ \
+    X(NtShzToken, 0x9d) X(NtShzSecurityObject, 0x9e) X(NtShutdownSystem, 0x9f)
 /* 0x9d-0x9e (kernel64/sysk32_sec.c): access tokens and stored security descriptors for advapi32, multiplexed by an
  * operation code in the first argument (ntdll exposes NtOpenProcessToken[Ex], NtOpenThreadToken[Ex], NtDuplicateToken).
  * 0x95 (NtShzWlan) is served by kernel64/wlan_core.c. 0x96: NtShzBox(shz_box_request *, size), sandbox compartments
- * (box.c, abi/shz_box.h). 0x97-0x9c are free. 0x9f: NtShutdownSystem (SHUTDOWN_ACTION: 0 no restart, 1 restart, 2 power off). */
+ * (box.c, abi/shz_box.h). 0x97 (NtShzFirewall) by kernel64/net_fw.c. 0x98-0x9c are free. 0x9f: NtShutdownSystem (SHUTDOWN_ACTION: 0 no restart, 1 restart, 2 power off). */
 #define SHZ_TOK_OPEN_PROCESS 1  /* (op, process, ACCESS_MASK, PHANDLE) */
 #define SHZ_TOK_OPEN_THREAD 2   /* (op, thread, ACCESS_MASK, PHANDLE): STATUS_NO_TOKEN when the thread does not impersonate */
 #define SHZ_TOK_QUERY 3         /* (op, token, shz_token_info *, length) */
@@ -158,6 +160,10 @@ typedef struct {
 #define SHZ_DRV_DEPENDENCY 0x2u         /* loaded because another image imports it (export driver, e.g. ndis.sys) */
 #define SHZ_DRV_USERS_SHIFT 8           /* (flags >> 8) & 0xff: images importing from it */
 
+/* ShizukuVM (kernel64/shvm.c, ABI abi/shz_vm.h) */
+#define SYSCALL_LIST_VM(X) \
+    X(NtShzVmQuery, 0x130) X(NtShzVmCreate, 0x131) X(NtShzVmMap, 0x132) X(NtShzVmRun, 0x133)
+
 enum {
 #define X(name, num) SYS_##name = num,
     SYSCALL_LIST(X)
@@ -176,6 +182,7 @@ enum {
     SYSCALL_LIST_IPC_MISC(X)
     SYSCALL_LIST_IPC(X)
     SYSCALL_LIST_BT(X)
+    SYSCALL_LIST_VM(X)
 #undef X
     SYS_MAX = 0x150                 /* every number below goes to sys_extended(); sysext.c rejects unrouted ranges */
 };

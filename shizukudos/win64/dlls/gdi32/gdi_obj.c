@@ -1039,16 +1039,15 @@ DLLAPI COLORREF WINAPI GetDCBrushColor(HDC h)
  * nominal 1024x768 of the Bochs VBE mode stands in for it, so that memory-DC programs still get consistent answers. */
 static void screen_size(int *w, int *h)
 {
-    static int sw, sh;
-    if (!sw) {
-        shz_display_info_t info;
-        memset(&info, 0, sizeof info);
-        info.size = sizeof info;
-        if (NtUserQueryDisplay(&info, SHZ_DISP_QUERY) >= 0 && info.width && info.height) { sw = (int)info.width; sh = (int)info.height; }
-        else { sw = 1024; sh = 768; }
-    }
-    *w = sw;
-    *h = sh;
+    static int no_display;
+    shz_display_info_t info;
+    *w = 1024;
+    *h = 768;
+    if (no_display) return;
+    memset(&info, 0, sizeof info);                  /* asked each time: the mode can change */
+    info.size = sizeof info;
+    if (NtUserQueryDisplay(&info, SHZ_DISP_QUERY) >= 0 && info.width && info.height) { *w = (int)info.width; *h = (int)info.height; }
+    else no_display = 1;
 }
 
 DLLAPI int WINAPI GetDeviceCaps(HDC h, int index)

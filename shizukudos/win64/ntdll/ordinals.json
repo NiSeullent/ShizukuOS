@@ -553,6 +553,16 @@
     "NtShzBox": 542,
     "ZwShzBox": 543,
     "NtShzUpdate": 544,
-    "ZwShzUpdate": 545
+    "ZwShzUpdate": 545,
+    "NtShzFirewall": 546,
+    "ZwShzFirewall": 547,
+    "NtShzVmQuery": 548,
+    "ZwShzVmQuery": 549,
+    "NtShzVmCreate": 550,
+    "ZwShzVmCreate": 551,
+    "NtShzVmMap": 552,
+    "ZwShzVmMap": 553,
+    "NtShzVmRun": 554,
+    "ZwShzVmRun": 555
   }
 }
