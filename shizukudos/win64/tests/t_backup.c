@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * The recovery app's backup, verify and restore on a folder under C:\ (apps/shzrecovery/backup.h). */
-#include "k32test.h"
+/* backup.h first: zip.h pulls in <stdio.h>, which k32test.h's printf macro would rewrite */
 #include "../apps/shzrecovery/backup.h"
+#include "k32test.h"
 
 static WCHAR work[BK_PATH];
 static WCHAR path_buf[8][BK_PATH];
