@@ -195,6 +195,7 @@ static fsnode_t *resolve(const char *path, int want_parent, char *leaf, size_t l
 }
 
 fsnode_t *fs_lookup(const char *path) { return resolve(path, 0, 0, 0); }
+fsnode_t *fs_lookup_parent(const char *path) { return resolve(path, 1, 0, 0); }
 
 /* Directory change notification (kernel64/ipc_notify.c; no-op when it is not linked): `n` was added (1), removed (2) or
  * modified (3); `what` holds the FILE_NOTIFY_CHANGE_* bits the change matches. */
@@ -257,13 +258,14 @@ int fs_read(fsnode_t *n, uint64_t off, void *buf, uint64_t len, uint64_t *done)
 /* RAM file storage. The kernel heap is small (11 MiB), so a file that outgrows FS_RAM_SMALL takes contiguous pages
  * instead (mem.c kmalloc_large). Which allocator owns a node's data follows from its capacity. The weak bodies are for
  * host builds of this file, which have one heap. */
-#define FS_RAM_SMALL (1ull << 20)
+#define FS_RAM_SMALL (64ull << 10)
 #define FS_RAM_FILE_MAX (256ull << 20)
 __attribute__((weak)) void *kmalloc_large(uint64_t bytes) { return kmalloc(bytes); }
 __attribute__((weak)) void kfree_large(void *p) { kfree(p); }
 
 static void ram_free(uint8_t *data, uint64_t cap)
 {
+    memset(data, 0, cap);               /* file contents never linger in freed memory (sandbox boxes keep secrets here) */
     if (cap > FS_RAM_SMALL) kfree_large(data);
     else kfree(data);
 }
@@ -326,6 +328,7 @@ int fs_truncate(fsnode_t *n, uint64_t size)
         if (rc) return rc;
         memset(n->data + n->size, 0, size - n->size);
     }
+    if (size < n->size && n->data) memset(n->data + size, 0, n->size - size);
     n->size = size;
     n->mtime = ticks_now();
     n->ft_write = 0;

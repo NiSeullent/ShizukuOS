@@ -1647,6 +1647,7 @@ fn read_settings(b: &mut Browser) -> bool {
     b.list.show_hidden = v.on("files_show_hidden");
     b.show_pathbar = v.get("files_show_pathbar") != "false";
     b.show_preview = v.on("files_show_preview");
+    crate::theme::use_colours(&v);
     let hour = crate::clock::now().hour;
     crate::clock::is_dark(v.get("appearance"), hour)
 }

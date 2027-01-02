@@ -29,6 +29,8 @@ struct Host {
     hwnd: HWND,
     win: SettingsWindow,
     ctx: Ctx,
+    /// The theme values the colours in use come from.
+    look: [String; 3],
     chrome: Vec<Chrome>,
     /// Where the pointer was last, to tell which side the wheel turns.
     pointer: f32,
@@ -49,12 +51,20 @@ impl Host {
             win.show_page(page);
         }
         let ctx = Ctx::new(super::fonts(), Theme { dark: dark(&win.values) }, &Strings::EN);
+        crate::theme::use_colours(&win.values);
+        let look = crate::theme::colour_key(&win.values);
         // SAFETY: our own window.
         unsafe { SetTimer(hwnd, TIMER_LIVE, 1000, None) };
-        Self { hwnd, win, ctx, chrome: Vec::new(), pointer: WINDOW_W }
+        Self { hwnd, win, ctx, look, chrome: Vec::new(), pointer: WINDOW_W }
     }
 
     fn sync_theme(&mut self) {
+        let look = crate::theme::colour_key(&self.win.values);
+        if look != self.look {
+            self.look = look;
+            crate::theme::use_colours(&self.win.values);
+            self.win.dirty = true;
+        }
         let dark = dark(&self.win.values);
         if dark != self.ctx.theme.dark {
             self.ctx.theme.dark = dark;

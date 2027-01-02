@@ -271,3 +271,47 @@ pub fn set_shell_window(hwnd: windows::Win32::Foundation::HWND) -> bool {
         f(hwnd) != 0
     }
 }
+
+/// The window manager's part of the theme (`shz_theme_t`); only the shell's process may set it.
+pub fn set_theme(theme: &[u8; macrust_ui::theme::THEME_BYTES]) {
+    let Some(f) = proc("user32.dll", b"ShzSetDesktopTheme\0") else { return };
+    // SAFETY: it reads `sizeof(shz_theme_t)` bytes, which the array holds, and returns a BOOL.
+    let ok = unsafe {
+        let f: unsafe extern "system" fn(*const u8) -> i32 = std::mem::transmute(f);
+        f(theme.as_ptr())
+    };
+    if ok == 0 {
+        log("the theme was refused".to_string());
+    }
+}
+
+/// Mutes every system sound, or gives them back, in `%WINDIR%\SHZSOUND.INI` (`shz_theme::sounds`).
+pub fn set_system_sounds(on: bool) {
+    let windir = std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into());
+    let ini = std::path::PathBuf::from(windir).join("SHZSOUND.INI");
+    let bytes = match std::fs::read(&ini) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !on => Vec::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => return log(format!("the sound scheme could not be read: {e}")),
+    };
+    // Windows writes these files as UTF-16 too; a code page that is not UTF-8 is left alone.
+    let wide = bytes.starts_with(&[0xff, 0xfe]);
+    let text = if wide {
+        String::from_utf16(&bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).ok()
+    } else {
+        String::from_utf8(bytes.clone()).ok()
+    };
+    let Some(text) = text else { return log("the sound scheme is not readable text".to_string()) };
+    let new = shz_theme::sounds::switch(&text, on);
+    let new = if wide {
+        [0xff, 0xfe].into_iter().chain(new.encode_utf16().flat_map(u16::to_le_bytes)).collect()
+    } else {
+        new.into_bytes()
+    };
+    if new != bytes {
+        if let Err(e) = shz_apps::store::replace(&ini, &new) {
+            log(format!("the sound scheme was not changed: {e}"));
+        }
+    }
+}

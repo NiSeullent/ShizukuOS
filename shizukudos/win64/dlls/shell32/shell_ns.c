@@ -490,6 +490,175 @@ DLLAPI HRESULT WINAPI SHGetNameFromIDList(LPCITEMIDLIST il, SIGDN sigdn, PWSTR *
     return hr;
 }
 
+/* ---------------------------------------------------------------- IShellItemArray: a fixed list of items */
+static const GUID iid_shellitemarray = { 0xb63ea76d, 0x1f85, 0x456f, { 0xa1, 0x9c, 0x48, 0x15, 0x9e, 0xfa, 0x85, 0x8b } };
+
+typedef struct {
+    IShellItemArray iface;
+    LONG refs;
+    DWORD count;
+    IShellItem *items[1];
+} shitem_array;
+
+static HRESULT STDMETHODCALLTYPE sia_qi(IShellItemArray *self, REFIID iid, void **out)
+{
+    if (!out) return E_POINTER_;
+    *out = 0;
+    if (memcmp(iid, &iid_unknown_, sizeof(IID)) && memcmp(iid, &iid_shellitemarray, sizeof(IID))) return E_NOINTERFACE_;
+    *out = self;
+    IShellItemArray_AddRef(self);
+    return S_OK;
+}
+static ULONG STDMETHODCALLTYPE sia_addref(IShellItemArray *self) { return (ULONG)InterlockedIncrement(&((shitem_array *)self)->refs); }
+static ULONG STDMETHODCALLTYPE sia_release(IShellItemArray *self)
+{
+    shitem_array *a = (shitem_array *)self;
+    LONG n = InterlockedDecrement(&a->refs);
+    if (!n) {
+        DWORD i;
+        for (i = 0; i < a->count; ++i) IShellItem_Release(a->items[i]);
+        CoTaskMemFree(a);
+    }
+    return (ULONG)n;
+}
+static HRESULT STDMETHODCALLTYPE sia_bind(IShellItemArray *self, IBindCtx *bc, REFGUID bhid, REFIID iid, void **out)
+{
+    (void)self; (void)bc; (void)bhid; (void)iid;
+    if (out) *out = 0;
+    return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE sia_store(IShellItemArray *self, GETPROPERTYSTOREFLAGS flags, REFIID iid, void **out)
+{
+    (void)self; (void)flags; (void)iid;
+    if (out) *out = 0;
+    return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE sia_desc(IShellItemArray *self, REFPROPERTYKEY key, REFIID iid, void **out)
+{
+    (void)self; (void)key; (void)iid;
+    if (out) *out = 0;
+    return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE sia_attrs(IShellItemArray *self, SIATTRIBFLAGS flags, SFGAOF mask, SFGAOF *out)
+{
+    shitem_array *a = (shitem_array *)self;
+    SFGAOF all = mask, any = 0, one;
+    DWORD i;
+    if (!out) return E_POINTER_;
+    for (i = 0; i < a->count; ++i) {
+        one = 0;
+        if (FAILED(IShellItem_GetAttributes(a->items[i], mask, &one))) one = 0;
+        all &= one;
+        any |= one;
+    }
+    *out = (flags & SIATTRIBFLAGS_MASK) == SIATTRIBFLAGS_OR ? any : all;
+    return *out == mask ? S_OK : S_FALSE;
+}
+static HRESULT STDMETHODCALLTYPE sia_count(IShellItemArray *self, DWORD *count)
+{
+    if (!count) return E_POINTER_;
+    *count = ((shitem_array *)self)->count;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE sia_item(IShellItemArray *self, DWORD i, IShellItem **out)
+{
+    shitem_array *a = (shitem_array *)self;
+    if (!out) return E_POINTER_;
+    *out = 0;
+    if (i >= a->count) return E_INVALIDARG_;
+    *out = a->items[i];
+    IShellItem_AddRef(*out);
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE sia_enum(IShellItemArray *self, IEnumShellItems **out)
+{
+    (void)self;
+    if (out) *out = 0;
+    return E_NOTIMPL;
+}
+static const IShellItemArrayVtbl shitem_array_vtbl = { sia_qi, sia_addref, sia_release, sia_bind, sia_store, sia_desc,
+                                                       sia_attrs, sia_count, sia_item, sia_enum };
+
+static shitem_array *array_alloc(DWORD count)
+{
+    shitem_array *a = CoTaskMemAlloc(sizeof *a + (SIZE_T)count * sizeof a->items[0]);
+    if (!a) return 0;
+    a->iface.lpVtbl = (IShellItemArrayVtbl *)&shitem_array_vtbl;
+    a->refs = 1;
+    a->count = 0;
+    return a;
+}
+
+DLLAPI HRESULT WINAPI SHCreateShellItemArray(PCIDLIST_ABSOLUTE parent, IShellFolder *folder, UINT count,
+                                             PCUITEMID_CHILD_ARRAY pidls, IShellItemArray **out)
+{
+    shitem_array *a;
+    UINT i;
+    if (!out) return E_POINTER_;
+    *out = 0;
+    if (!count || !pidls || count > 0x10000) return E_INVALIDARG_;
+    if (folder) return E_NOTIMPL;                      /* there are no shell folder objects other than the file system */
+    a = array_alloc(count);
+    if (!a) return E_OUTOFMEMORY_;
+    for (i = 0; i < count; ++i) {
+        LPITEMIDLIST full = parent ? ILCombine(parent, (LPCITEMIDLIST)pidls[i]) : 0;
+        HRESULT hr = SHCreateItemFromIDList(full ? full : (LPCITEMIDLIST)pidls[i], &iid_shellitem, (void **)&a->items[i]);
+        CoTaskMemFree(full);
+        if (FAILED(hr)) {
+            IShellItemArray_Release(&a->iface);
+            return hr;
+        }
+        a->count = i + 1;
+    }
+    *out = &a->iface;
+    return S_OK;
+}
+
+DLLAPI HRESULT WINAPI SHCreateShellItemArrayFromDataObject(IDataObject *data, REFIID iid, void **out)
+{
+    FORMATETC fmt = { CF_HDROP, 0, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+    STGMEDIUM med;
+    shitem_array *a;
+    WCHAR path[MAX_PATH];
+    UINT i, n;
+    HRESULT hr;
+    if (!out) return E_POINTER_;
+    *out = 0;
+    if (!data || !iid) return E_INVALIDARG_;
+    hr = IDataObject_GetData(data, &fmt, &med);
+    if (FAILED(hr)) return hr;
+    n = DragQueryFileW((HDROP)med.hGlobal, 0xffffffff, 0, 0);
+    a = n && n <= 0x10000 ? array_alloc(n) : 0;
+    if (!a) hr = n ? E_OUTOFMEMORY_ : E_FAIL_;
+    for (i = 0; a && i < n; ++i) {
+        if (!DragQueryFileW((HDROP)med.hGlobal, i, path, MAX_PATH)) hr = E_FAIL_;
+        else hr = SHCreateItemFromParsingName(path, 0, &iid_shellitem, (void **)&a->items[a->count]);
+        if (FAILED(hr)) break;
+        ++a->count;
+    }
+    if (med.pUnkForRelease) IUnknown_Release(med.pUnkForRelease);
+    else GlobalFree(med.hGlobal);
+    if (a) {
+        if (SUCCEEDED(hr)) hr = IShellItemArray_QueryInterface(&a->iface, iid, out);
+        IShellItemArray_Release(&a->iface);
+    }
+    return hr;
+}
+
+DLLAPI HRESULT WINAPI SHGetItemFromObject(IUnknown *unk, REFIID iid, void **out)
+{
+    LPITEMIDLIST il = 0;
+    HRESULT hr;
+    if (!out) return E_POINTER_;
+    *out = 0;
+    if (!unk || !iid) return E_INVALIDARG_;
+    hr = SHGetIDListFromObject(unk, &il);
+    if (FAILED(hr)) return IUnknown_QueryInterface(unk, iid, out);
+    hr = SHCreateItemFromIDList(il, iid, out);
+    CoTaskMemFree(il);
+    return hr;
+}
+
 /* ================================================================ SHGetFileInfoW, HDROP */
 DLLAPI DWORD_PTR WINAPI SHGetFileInfoW(LPCWSTR path, DWORD attr, SHFILEINFOW *info, UINT size, UINT flags)
 {
@@ -950,4 +1119,28 @@ DLLAPI BOOL WINAPI ShellExecuteExW(SHELLEXECUTEINFOW *info)
     info->hInstApp = r;
     info->hProcess = proc;
     return (ULONG_PTR)r > 32;
+}
+
+/* Marks the window as accepting files. No drag source exists yet, so no WM_DROPFILES arrives. */
+DLLAPI void WINAPI DragAcceptFiles(HWND hwnd, BOOL accept)
+{
+    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, accept ? ex | WS_EX_ACCEPTFILES : ex & ~(LONG_PTR)WS_EX_ACCEPTFILES);
+}
+/* There is no recent-documents list to add to. */
+DLLAPI void WINAPI SHAddToRecentDocs(UINT flags, LPCVOID value) { (void)flags; (void)value; }
+/* No shell namespace (SHGetDesktopFolder fails too): there is no parent folder object to bind to. */
+DLLAPI HRESULT WINAPI SHBindToParent(const ITEMIDLIST *pidl, REFIID riid, void **out, const ITEMIDLIST **last)
+{
+    (void)pidl; (void)riid;
+    if (out) *out = 0;
+    if (last) *last = 0;
+    return E_FAIL;
+}
+/* The folder picker is not implemented; NULL is what a cancelled dialog returns. */
+DLLAPI PIDLIST_ABSOLUTE WINAPI SHBrowseForFolderW(LPBROWSEINFOW info)
+{
+    (void)info;
+    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    return 0;
 }

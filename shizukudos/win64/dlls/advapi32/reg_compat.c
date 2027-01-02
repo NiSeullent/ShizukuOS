@@ -225,3 +225,27 @@ DLLAPI LONG WINAPI RegQueryInfoKeyA(HKEY hkey, LPSTR cls, LPDWORD cls_len, LPDWO
     }
     return r;
 }
+
+/* ---------------------------------------------------------------- operations that need privileges or a network */
+/* Only this computer's registry exists. */
+DLLAPI LONG WINAPI RegConnectRegistryW(LPCWSTR machine, HKEY key, PHKEY out)
+{
+    WCHAR own[MAX_COMPUTERNAME_LENGTH + 1];
+    DWORD n = MAX_COMPUTERNAME_LENGTH + 1;
+    if (!out) return ERROR_INVALID_PARAMETER;
+    *out = 0;
+    if (machine && *machine) {
+        const WCHAR *m = machine[0] == '\\' && machine[1] == '\\' ? machine + 2 : machine;
+        if (!GetComputerNameW(own, &n) || CompareStringOrdinal(m, -1, own, -1, TRUE) != CSTR_EQUAL) return ERROR_BAD_NETPATH;
+    }
+    return RegOpenKeyExW(key, 0, 0, MAXIMUM_ALLOWED, out);
+}
+/* Hive files are not loaded or saved: no process holds the backup and restore privileges this needs. */
+DLLAPI LONG WINAPI RegLoadKeyW(HKEY key, LPCWSTR sub, LPCWSTR file) { (void)key; (void)sub; (void)file; return ERROR_PRIVILEGE_NOT_HELD; }
+DLLAPI LONG WINAPI RegSaveKeyW(HKEY key, LPCWSTR file, LPSECURITY_ATTRIBUTES sa) { (void)key; (void)file; (void)sa; return ERROR_PRIVILEGE_NOT_HELD; }
+/* Keys carry no security descriptor that could be changed. */
+DLLAPI LONG WINAPI RegSetKeySecurity(HKEY key, SECURITY_INFORMATION info, PSECURITY_DESCRIPTOR sd)
+{
+    (void)key; (void)info; (void)sd;
+    return ERROR_CALL_NOT_IMPLEMENTED;
+}

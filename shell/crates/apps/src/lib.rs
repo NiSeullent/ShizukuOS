@@ -1,12 +1,14 @@
 //! ShizukuOS Files and Settings. The pixels come from macrust-ui; this crate
 //! owns their windows and everything they do to the machine.
 
+pub mod bluetooth;
 pub mod clock;
 pub mod images;
 pub mod machine;
 pub mod ops;
 pub mod pages;
 pub mod store;
+pub mod theme;
 pub mod zip;
 
 pub use machine::{data_dir, settings_path};

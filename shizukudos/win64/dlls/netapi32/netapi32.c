@@ -156,3 +156,11 @@ DLLAPI DWORD WINAPI NetUserGetInfo(LPCWSTR server, LPCWSTR user, DWORD level, LP
     }
     return ERROR_INVALID_LEVEL;
 }
+
+/* There is no domain: no controller is found. */
+DLLAPI DWORD WINAPI NetGetDCName(LPCWSTR server, LPCWSTR domain, LPBYTE *out)
+{
+    (void)server; (void)domain;
+    if (out) *out = 0;
+    return 2453;                                             /* NERR_DCNotFound */
+}

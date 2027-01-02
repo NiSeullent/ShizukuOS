@@ -11,8 +11,8 @@
  * These queries read real catalog metadata; they do not load an IME, select
  * a keyboard layout, or create/associate/destroy a window's input context.
  * The existing user32 keyboard backend supports the actual US layout only.
- * Composition, IME mode/capability and context APIs are absent rather than
- * reporting fabricated active input engines or successful transformations.
+ * The context and composition calls (imm32_context.c) report that there is no
+ * context: they never pretend an input engine or a transformation.
  *
  * Registry strings up to32768 UTF16 units are supported. Callers own their
  * declared output extents; cap includes room for the terminating NUL. Query

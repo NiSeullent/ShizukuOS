@@ -72,14 +72,20 @@ impl Volume {
 }
 
 #[cfg(windows)]
+pub use crate::win::bluetooth::bluetooth;
+#[cfg(windows)]
 pub use crate::win::sys::{about, account, adapters, run, renew, screen, set_volume, volume, volumes};
 
 #[cfg(not(windows))]
 mod none {
     use super::{Account, Adapter, Volume};
+    use crate::bluetooth::{Command, Snapshot};
 
     pub fn about() -> Vec<(String, String)> {
         vec![("운영체제".to_string(), "ShizukuOS".to_string())]
+    }
+    pub fn bluetooth(_: Option<&Command>) -> (Option<Box<Snapshot>>, u32) {
+        (None, 1167)
     }
     pub fn account() -> Option<Account> {
         None

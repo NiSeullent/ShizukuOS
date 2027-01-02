@@ -5,6 +5,7 @@
 //! while it is borrowed; what would (minimize, zoom, close) is queued as a
 //! [`Chrome`] request and carried out afterwards.
 
+pub mod bluetooth;
 pub mod files;
 pub mod settings;
 mod shell;
