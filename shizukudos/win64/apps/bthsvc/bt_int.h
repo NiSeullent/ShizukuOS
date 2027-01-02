@@ -99,8 +99,12 @@ struct bt_link {
 
 enum { CH_FREE = 0, CH_WAIT_CONNECT, CH_WAIT_SECURITY, CH_CONFIG, CH_OPEN, CH_WAIT_DISCONNECT };
 enum { OWN_NONE = 0, OWN_SDP_CLIENT, OWN_SDP_SERVER, OWN_HID_CONTROL, OWN_HID_INTERRUPT, OWN_AVDTP_SIGNAL, OWN_AVDTP_MEDIA,
-       OWN_AVCTP };
+       OWN_AVCTP, OWN_RFCOMM };
 #define PSM_AVCTP 0x0017
+#define PSM_RFCOMM 0x0003
+#define BT_OPP_CHANNEL 9u                     /* our RFCOMM server channel for received files (see the SDP record) */
+#define BT_OBEX_MAX 4096u
+#define BT_FILE_BUFFER (3u * BT_OBEX_MAX)
 struct bt_chan {
     uint8_t state, owner, local_done, remote_done, ident, initiator;
     uint16_t scid, dcid, psm, remote_mtu;
@@ -112,7 +116,7 @@ struct bt_sdp {
     struct bt_link *link;
     uint16_t tid, uuid;
     uint32_t length;
-    uint8_t stage;                            /* 0 idle, 1 HID record, 2 PnP record */
+    uint8_t stage;                            /* 0 idle, 1 HID record, 2 PnP record, 3 file transfer record */
     uint8_t cont[17];
     uint8_t data[BT_SDP_MAX];
     uint32_t hid_length;
@@ -129,6 +133,25 @@ struct bt_a2dp {
     struct bt_sbc sbc;
     int16_t pcm[2 * BT_SBC_SAMPLES];
     uint8_t packet[BT_TX_PDU - 4];
+};
+
+enum { DLC_CLOSED = 0, DLC_PN, DLC_SABM, DLC_MSC, DLC_OPEN };
+struct bt_rfcomm {
+    struct bt_link *link;                     /* NULL: no session */
+    uint8_t initiator, mux, dlci, dlc, cfc, tx_credits, rx_credits;
+    uint16_t frame_size;
+};
+
+struct bt_opp {
+    uint8_t state, sending, step, waiting, final, started, reply_due;
+    int error;
+    uint32_t id, sent;
+    struct bt_addr peer;
+    uint64_t size, done, deadline;
+    uint16_t peer_max, tx_length, tx_offset, rx_length;
+    uint32_t head, count;
+    char name[BT_FILE_NAME];
+    uint8_t tx[BT_OBEX_MAX], rx[BT_OBEX_MAX], data[BT_FILE_BUFFER];
 };
 
 struct bt_cmd { uint16_t opcode, length; uint8_t data[3 + 255]; };
@@ -152,6 +175,8 @@ struct bt_stack {
     struct bt_chan chan[BT_MAX_CHANNELS];
     struct bt_sdp sdp;
     struct bt_a2dp a2dp;
+    struct bt_rfcomm rfcomm;
+    struct bt_opp opp;
     struct bt_prompt prompt;
     uint64_t prompt_deadline;
     uint32_t next_id, next_serial;
@@ -189,6 +214,7 @@ void bt_sdp_start(struct bt_stack *, struct bt_link *);
 void bt_sdp_open(struct bt_stack *, struct bt_chan *);
 void bt_sdp_data(struct bt_stack *, struct bt_chan *, const uint8_t *, uint16_t);
 void bt_sdp_closed(struct bt_stack *, struct bt_chan *);
+void bt_sdp_query_opp(struct bt_stack *, struct bt_link *);
 void bt_sdp_server_data(struct bt_stack *, struct bt_chan *, const uint8_t *, uint16_t);
 /* bt_classic.c */
 void bt_classic_event(struct bt_stack *, uint8_t code, const uint8_t *, uint8_t);
@@ -213,6 +239,22 @@ void bt_avrcp_opened(struct bt_stack *, struct bt_chan *);
 void bt_avrcp_data(struct bt_stack *, struct bt_chan *, const uint8_t *, uint16_t);
 void bt_avrcp_closed(struct bt_stack *, struct bt_chan *);
 void bt_avrcp_tick(struct bt_stack *);
+/* bt_rfcomm.c */
+int  bt_rfcomm_open(struct bt_stack *, struct bt_link *, uint8_t server_channel);
+int  bt_rfcomm_accept(struct bt_stack *, struct bt_link *);
+void bt_rfcomm_opened(struct bt_stack *, struct bt_chan *);
+void bt_rfcomm_data(struct bt_stack *, struct bt_chan *, const uint8_t *, uint16_t);
+void bt_rfcomm_closed(struct bt_stack *, struct bt_chan *);
+void bt_rfcomm_close(struct bt_stack *);
+uint16_t bt_rfcomm_write(struct bt_stack *, const uint8_t *, uint16_t);
+/* bt_obex.c */
+int  bt_obex_listening(const struct bt_stack *);
+void bt_obex_up(struct bt_stack *);
+void bt_obex_down(struct bt_stack *);
+void bt_obex_receive(struct bt_stack *, const uint8_t *, uint16_t);
+void bt_obex_channel(struct bt_stack *, struct bt_link *, uint8_t server_channel);
+void bt_obex_pump(struct bt_stack *);
+void bt_obex_tick(struct bt_stack *);
 /* bt_le.c */
 void bt_le_event(struct bt_stack *, const uint8_t *, uint8_t);
 int  bt_le_connect(struct bt_stack *, struct bt_dev *);

@@ -334,6 +334,8 @@ static void drop_everything(struct bt_stack *s)
     s->le_target = s->name_target = 0;
     s->sdp.stage = 0;
     s->sdp.link = 0;
+    (void)bt_file_cancel(s);
+    memset(&s->rfcomm, 0, sizeof s->rfcomm);
 }
 
 int bt_power(struct bt_stack *s, int on)
@@ -358,7 +360,7 @@ int bt_power(struct bt_stack *s, int on)
 static void init_after_reset(struct bt_stack *s)
 {
     static const uint8_t mask[8] = { 0xff, 0xff, 0xfb, 0xff, 0x07, 0xf8, 0xbf, 0x3d };
-    uint8_t name[248], eir[241], cod[3] = { 0x04, 0x01, 0x00 };          /* computer, desktop */
+    uint8_t name[248], eir[241], cod[3] = { 0x04, 0x01, 0x10 };          /* computer, desktop; takes files */
     size_t n = strlen(s->local_name);
     bt_cmd(s, OP_READ_LOCAL_VERSION, 0, 0);
     bt_cmd(s, OP_READ_COMMANDS, 0, 0);
@@ -754,6 +756,7 @@ void bt_tick(struct bt_stack *s)
     bt_l2cap_tick(s);
     bt_a2dp_tick(s);
     bt_avrcp_tick(s);
+    bt_obex_tick(s);
 }
 
 void bt_get_adapter(const struct bt_stack *s, struct bt_adapter_info *out)

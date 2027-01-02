@@ -254,20 +254,65 @@ static int perform(const shzbt_request *q)
     }
 }
 
+static void file_request(const shzbt_file_request *q, shzbt_file_reply *r)
+{
+    struct bt_file_info f;
+    struct bt_addr a;
+    int status = BT_OK;
+    memset(r, 0, sizeof *r);
+    r->size = sizeof *r;
+    r->protocol = SHZBT_PROTOCOL;
+    bt_get_file(stack, &f);
+    memcpy(a.b, q->address, 6);
+    a.type = q->address_type;
+    if ((q->op == SHZBT_FILE_DATA || q->op == SHZBT_FILE_READ || q->op == SHZBT_FILE_CANCEL) && q->id != f.id)
+        status = BT_E_NOT_FOUND;                            /* another program's transfer by now */
+    else if (q->op != SHZBT_FILE_STATUS && (!present || !enabled))
+        status = BT_E_NOT_READY;
+    else
+        switch (q->op) {
+        case SHZBT_FILE_STATUS: break;
+        case SHZBT_FILE_SEND:
+            status = memchr(q->name, 0, sizeof q->name) ? bt_file_send(stack, &a, q->name, q->file_size)
+                                                        : BT_E_INVALID;
+            break;
+        case SHZBT_FILE_DATA:
+            if (q->length > SHZBT_FILE_CHUNK) status = BT_E_INVALID;
+            else r->accepted = bt_file_write(stack, q->data, q->length);
+            break;
+        case SHZBT_FILE_RECEIVE: status = bt_file_receive(stack); break;
+        case SHZBT_FILE_READ: r->length = bt_file_read(stack, r->data, SHZBT_FILE_CHUNK); break;
+        case SHZBT_FILE_CANCEL: status = bt_file_cancel(stack); break;
+        default: status = BT_E_INVALID; break;
+        }
+    bt_get_file(stack, &f);
+    r->status = status;
+    r->state = f.state;
+    r->id = f.id;
+    r->error = f.error;
+    r->file_size = f.size;
+    r->done = f.done;
+    r->buffered = f.buffered;
+    r->sending = f.sending;
+    memcpy(r->address, f.peer.b, 6);
+    memcpy(r->name, f.name, sizeof r->name);
+}
+
 static DWORD WINAPI port_thread(void *arg)
 {
     const HANDLE port = arg;
     static shzbt_snapshot snapshot;         /* this thread only */
+    static union { shzbt_request simple; shzbt_file_request file; } in;
+    static shzbt_file_reply file_reply;
     for (;;) {
-        shzbt_request q;
         shz_port_msg m, r;
         unsigned i;
         int ok;
-        memset(&q, 0, sizeof q);
+        memset(&in, 0, sizeof in);
         memset(&m, 0, sizeof m);
         m.size = sizeof m;
-        m.data = (uint64_t)(uintptr_t)&q;
-        m.data_capacity = sizeof q;
+        m.data = (uint64_t)(uintptr_t)&in;
+        m.data_capacity = sizeof in;
         {
             const NTSTATUS st = NtShzPortReceive(port, &m, 0);
             if (st == (NTSTATUS)0xC0000023) {                  /* longer than any request: take it and drop it */
@@ -283,16 +328,31 @@ static DWORD WINAPI port_thread(void *arg)
         }
         for (i = 0; i < m.handle_count; ++i) CloseHandle((HANDLE)(uintptr_t)m.handles[i]);
         if (!m.reply) continue;                    /* Kernel64 saying that an adapter appeared: we are running */
-        ok = m.type == SHZBT_MSG && m.data_length == sizeof q && q.size == sizeof q && q.protocol == SHZBT_PROTOCOL;
-        /* A sandboxed or unidentified sender may look but not change anything. */
-        if (ok && q.op != SHZBT_OP_SNAPSHOT && (m.sender_flags & (SHZ_PORT_SENDER_SANDBOXED | SHZ_PORT_SENDER_UNKNOWN)))
-            ok = 0;
         memset(&r, 0, sizeof r);
         r.size = sizeof r;
+        /* A sandboxed or unidentified sender may look at the devices but not change or transfer anything. */
+        if (m.type == SHZBT_FILE_MSG) {
+            ok = m.data_length == sizeof in.file && in.file.size == sizeof in.file &&
+                 in.file.protocol == SHZBT_PROTOCOL &&
+                 !(m.sender_flags & (SHZ_PORT_SENDER_SANDBOXED | SHZ_PORT_SENDER_UNKNOWN));
+            if (ok) {
+                EnterCriticalSection(&lock);
+                file_request(&in.file, &file_reply);
+                if (keys_dirty) save_settings();
+                LeaveCriticalSection(&lock);
+                r.data = (uint64_t)(uintptr_t)&file_reply;
+                r.data_length = sizeof file_reply;
+            }
+            NtShzPortReply((HANDLE)(uintptr_t)m.reply, &r);
+            continue;
+        }
+        ok = m.type == SHZBT_MSG && m.data_length == sizeof in.simple && in.simple.size == sizeof in.simple && in.simple.protocol == SHZBT_PROTOCOL;
+        if (ok && in.simple.op != SHZBT_OP_SNAPSHOT && (m.sender_flags & (SHZ_PORT_SENDER_SANDBOXED | SHZ_PORT_SENDER_UNKNOWN)))
+            ok = 0;
         if (ok) {
             EnterCriticalSection(&lock);
             {
-                const int status = perform(&q);    /* first, so the snapshot shows its effect */
+                const int status = perform(&in.simple);    /* first, so the snapshot shows its effect */
                 fill_snapshot(&snapshot, status);
             }
             if (keys_dirty) save_settings();
