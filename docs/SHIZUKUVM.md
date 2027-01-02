@@ -38,22 +38,36 @@ i440FX/PIIX3, IDE disk and DVD drive, standard VGA, virtio-net (legacy), AC'97, 
 port. Firmware is SeaBIOS and SeaVGABIOS (LGPL-3.0, pinned in `upstream/manifest.json`), shipped in `\SHZ\VM\`
 with their source packages.
 
+## Processors
+
+AMD-V with nested paging (`kernel64/shvm_svm.c`) and Intel VT-x with EPT and unrestricted guest
+(`kernel64/shvm_vmx.c`) sit behind the same ABI. On Intel the processor is in VMX operation only while a guest runs
+(VMXON to VMXOFF around each entry, interrupts off), so the rest of the system is unaffected. A guest task switch
+(32-bit task gates, which Linux uses only for a double fault) stops the machine with an error.
+
 ## Testing
 
-QEMU 9.2 or later with `-cpu max` (TCG gives AMD SVM with nested paging):
+AMD: QEMU 9.2 or later with `-cpu max` (TCG gives AMD SVM with nested paging):
 
     python3 shizukudos/tests/run_k64_shzvm.py --qemu <qemu-system-x86_64> --iso Core-current.iso --out DIR
+
+Intel: QEMU's TCG has no VT-x, so Bochs with a Haswell CPU model is used (needs `bochs bochs-x isolinux
+syslinux-common xorriso xvfb`):
+
+    python3 shizukudos/tests/run_k64_shzvm_bochs.py --iso Core-current.iso --out DIR
 
 The window app on an installed system: `shizukudos/tests/installed_vm.py` with `QEMU=...` and
 `QEMU_ARGS="-cpu max"`.
 
 ## Evidence and limits
 
-- GUEST_RUN (QEMU 9.2 TCG, nested): Tiny Core Linux boots from its ISO to a shell; keyboard input; save to disk and
-  resume; reboot from inside the guest.
+- GUEST_RUN, AMD (QEMU 9.2 TCG, nested): Tiny Core Linux boots from its ISO to a shell; keyboard input; save to disk
+  and resume; reboot from inside the guest.
+- GUEST_RUN, Intel (Bochs 2.7, Haswell model, headless only): 32-bit Tiny Core and 64-bit CorePure64 boot from their
+  ISOs to a shell. The window app, save and resume have not been run on Intel.
 - HARDWARE: nothing has run on a real PC.
-- Intel VT-x is **not implemented**: on an Intel processor the app says virtual machines are unavailable.
 - One virtual processor per machine, no USB, no 3D acceleration, no shared folders or clipboard.
+- A state saved on AMD has not been resumed on Intel, or the other way round.
 - Without an installation, `C:` is memory and cannot hold a saved state of a large guest.
 - Seen once in eight tries on 2 Jan 2027: after resuming a machine saved at its shell prompt, typed keys did not
   show. Seven other resumes took input; cause not found.

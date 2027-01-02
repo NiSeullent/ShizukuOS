@@ -101,9 +101,11 @@ def main():
     serial = out / "serial.log"
     serial.unlink(missing_ok=True)
     rc = out / "bochsrc"
+    # ips sets how many instructions one second of the machine is. Each port access of the guest leaves the guest and
+    # goes through shzvmm; at a low ips its 300 Hz timer leaves Linux no time for anything but interrupts.
     rc.write_text(f"""display_library: x
 megs: 1024
-cpu: model={args.cpu}, count=1, ips=200000000, reset_on_triple_fault=0
+cpu: model={args.cpu}, count=1, ips=1000000000, reset_on_triple_fault=0
 romimage: file={SEABIOS if SEABIOS.exists() else BOCHS_SHARE / "BIOS-bochs-legacy"}
 vgaromimage: file={BOCHS_SHARE}/VGABIOS-lgpl-latest
 ata0-master: type=cdrom, path={iso}, status=inserted
