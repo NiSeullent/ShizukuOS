@@ -16,8 +16,8 @@ static void cwd_init(void)
     if (g_cwd_init) return;
     {
         const uint8_t *params = PEB_PARAMS(shz_peb());
-        const USHORT len = *(const USHORT *)(params + 0x38) / 2;
-        const WCHAR *buf = *(WCHAR *const *)(params + 0x40);
+        const USHORT len = *(const USHORT *)(params + PP_CWD_LENGTH) / 2;
+        const WCHAR *buf = *(WCHAR *const *)(params + PP_CWD_BUFFER);
         size_t i;
         for (i = 0; i < len && i < 258; ++i) g_cwd[i] = buf[i];
         g_cwd[i] = 0;
@@ -382,7 +382,7 @@ static int std_index(HANDLE h)
     const uint8_t *params = PEB_PARAMS(shz_peb());
     int i;
     for (i = 0; i < 3; ++i)
-        if (h == *(HANDLE *)(params + 0x20 + i * 8)) return i;
+        if (h == *(HANDLE *)(params + PP_STDIN + i * sizeof(HANDLE))) return i;
     return -1;
 }
 K32API HANDLE WINAPI GetStdHandle(DWORD which)
@@ -390,9 +390,9 @@ K32API HANDLE WINAPI GetStdHandle(DWORD which)
     const uint8_t *params = PEB_PARAMS(shz_peb());
     HANDLE h;
     switch (which) {
-    case STD_INPUT_HANDLE: h = *(HANDLE *)(params + 0x20); break;
-    case STD_OUTPUT_HANDLE: h = *(HANDLE *)(params + 0x28); break;
-    case STD_ERROR_HANDLE: h = *(HANDLE *)(params + 0x30); break;
+    case STD_INPUT_HANDLE: h = *(HANDLE *)(params + PP_STDIN); break;
+    case STD_OUTPUT_HANDLE: h = *(HANDLE *)(params + PP_STDOUT); break;
+    case STD_ERROR_HANDLE: h = *(HANDLE *)(params + PP_STDERR); break;
     default: shz_set_last_error(ERROR_INVALID_HANDLE); return INVALID_HANDLE_VALUE;
     }
     return h ? h : INVALID_HANDLE_VALUE;
@@ -401,9 +401,9 @@ K32API BOOL WINAPI SetStdHandle(DWORD which, HANDLE h)
 {
     uint8_t *params = PEB_PARAMS(shz_peb());
     switch (which) {
-    case STD_INPUT_HANDLE: *(HANDLE *)(params + 0x20) = h; return TRUE;
-    case STD_OUTPUT_HANDLE: *(HANDLE *)(params + 0x28) = h; return TRUE;
-    case STD_ERROR_HANDLE: *(HANDLE *)(params + 0x30) = h; return TRUE;
+    case STD_INPUT_HANDLE: *(HANDLE *)(params + PP_STDIN) = h; return TRUE;
+    case STD_OUTPUT_HANDLE: *(HANDLE *)(params + PP_STDOUT) = h; return TRUE;
+    case STD_ERROR_HANDLE: *(HANDLE *)(params + PP_STDERR) = h; return TRUE;
     default: shz_set_last_error(ERROR_INVALID_HANDLE); return FALSE;
     }
 }

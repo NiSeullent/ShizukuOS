@@ -165,7 +165,7 @@ K32API BOOL WINAPI ReadFile(HANDLE h, LPVOID buf, DWORD len, LPDWORD done, LPOVE
 static int is_std_output(HANDLE h)
 {
     const uint8_t *params = PEB_PARAMS(shz_peb());
-    return h == *(HANDLE *)(params + 0x28) || h == *(HANDLE *)(params + 0x30);
+    return h == *(HANDLE *)(params + PP_STDOUT) || h == *(HANDLE *)(params + PP_STDERR);
 }
 
 K32API BOOL WINAPI WriteFile(HANDLE h, LPCVOID buf, DWORD len, LPDWORD done, LPOVERLAPPED ov)

@@ -196,12 +196,12 @@ typedef struct { const uint8_t *base, *rsrc; DWORD size; } res_ctx;
 static int res_open(HMODULE m, res_ctx *c)
 {
     const IMAGE_DOS_HEADER *dos;
-    const IMAGE_NT_HEADERS64 *nt;
+    const IMAGE_NT_HEADERS *nt;
     const IMAGE_DATA_DIRECTORY *d;
     if (!m) m = PEB_IMAGE_BASE(shz_peb());
     dos = (const IMAGE_DOS_HEADER *)m;
     if (!m || dos->e_magic != IMAGE_DOS_SIGNATURE) { shz_set_last_error(ERROR_BAD_EXE_FORMAT); return 0; }
-    nt = (const IMAGE_NT_HEADERS64 *)((const uint8_t *)m + dos->e_lfanew);
+    nt = (const IMAGE_NT_HEADERS *)((const uint8_t *)m + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE) { shz_set_last_error(ERROR_BAD_EXE_FORMAT); return 0; }
     d = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_RESOURCE];
     if (!d->VirtualAddress || !d->Size) { shz_set_last_error(ERROR_RESOURCE_DATA_NOT_FOUND); return 0; }

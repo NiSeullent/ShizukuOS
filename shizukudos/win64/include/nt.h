@@ -192,7 +192,10 @@ typedef struct _SHZ_LDR_ENTRY {
     LIST_ENTRY InLoadOrderLinks, InMemoryOrderLinks, InInitializationOrderLinks;
     PVOID DllBase;
     PVOID EntryPoint;
-    ULONG SizeOfImage, pad0;
+    ULONG SizeOfImage;
+#ifndef __i386__
+    ULONG pad0;                          /* x86 has FullDllName right after SizeOfImage (0x24) */
+#endif
     SHZ_UNICODE_STRING FullDllName;
     SHZ_UNICODE_STRING BaseDllName;
     ULONG Flags;
@@ -202,6 +205,12 @@ typedef struct _SHZ_PEB_LDR_DATA {
     ULONG Length; BOOLEAN Initialized; PVOID SsHandle;
     LIST_ENTRY InLoadOrderModuleList, InMemoryOrderModuleList, InInitializationOrderModuleList;
 } SHZ_PEB_LDR_DATA;
+#ifdef __i386__
+_Static_assert(__builtin_offsetof(SHZ_LDR_ENTRY, BaseDllName) == 0x2c && __builtin_offsetof(SHZ_LDR_ENTRY, Flags) == 0x34, "x86 loader entry");
+_Static_assert(__builtin_offsetof(SHZ_PEB_LDR_DATA, InLoadOrderModuleList) == 0x0c, "x86 loader data");
+#else
+_Static_assert(__builtin_offsetof(SHZ_LDR_ENTRY, BaseDllName) == 0x58 && __builtin_offsetof(SHZ_LDR_ENTRY, Flags) == 0x68, "x64 loader entry");
+#endif
 
 /* PEB fields we use (documented offsets). */
 #define PEB_IMAGE_BASE(peb) (*(PVOID *)((uintptr_t)(peb) + SHZ_ARCH(0x10, 0x08)))
