@@ -191,6 +191,53 @@
       "version_note": "Fixed copies of what `git describe --tags --always` printed for the pinned commits (CSMWrap) and `git describe --always --tags --long` (seabios submodule, no tags fetched) on 2026-09-29; fixed so later upstream tags cannot change the binary.",
       "patches": ["shizukudos/csm/patches/0001-helper-id-with-disabled-lapic.patch"]
     },
+    "seabios": {
+      "kind": "debian-binary-packages",
+      "repository": "https://git.seabios.org/seabios.git",
+      "ref": "rel-1.16.3",
+      "commit_note": "Upstream release 1.16.3 as recorded in the package version; the pin that is checked is the sha256 of every package and source file below.",
+      "distribution": "Ubuntu 24.04 (noble) package version 1.16.3-2",
+      "license": "LGPL-3.0",
+      "license_note": "SeaBIOS and SeaVGABIOS. They run inside the virtual machine as its firmware and are not linked into any ShizukuOS program. Full per-file terms: usr/share/doc/seabios/copyright, shipped beside the binaries with the source packages.",
+      "license_files": [
+        "usr/share/doc/seabios/copyright"
+      ],
+      "packages": {
+        "seabios": {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/seabios_1.16.3-2_all.deb",
+          "file": "seabios_1.16.3-2_all.deb",
+          "sha256": "cac4e59a66c834d19cae751c22ab3a0391c22f78010fd11aa2e3fe630e6bc0e0"
+        }
+      },
+      "source": {
+        "dsc": {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/seabios_1.16.3-2.dsc",
+          "file": "seabios_1.16.3-2.dsc",
+          "sha256": "1a95960c0f7e5c5a4c04bed1b5c3359b7518099b15a4ab8e8d37f50b8c3f6b36"
+        },
+        "orig": {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/seabios_1.16.3.orig.tar.gz",
+          "file": "seabios_1.16.3.orig.tar.gz",
+          "sha256": "374dd8f6938e1673b084de4b2964514f7f9fd1b60eca1c12066c484d26286272"
+        },
+        "debian": {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/seabios_1.16.3-2.debian.tar.xz",
+          "file": "seabios_1.16.3-2.debian.tar.xz",
+          "sha256": "237583c39828f9f5f7bb6f40ba2321f632911ea9891ddc79f54d5e4f0c7b726d"
+        }
+      },
+      "files": {
+        "usr/share/seabios/bios-256k.bin": "1a9ea4f17bcfb27bda5728e2c21d9fa074cf7947b9b4910bb28213a735c96735",
+        "usr/share/seabios/vgabios-stdvga.bin": "4eecd8e752efc02c6c0fe87eb92bf66934cb9ea67b0e1bc41e86f8430c8bf8a0",
+        "usr/share/doc/seabios/copyright": "58b417317de591441140835ec61a35518441e465e2149aa8580a46e2ac6c18a7"
+      },
+      "execution_mode": "PC firmware loaded into guest memory by shzvmm.exe (\\SHZ\\VM\\BIOS.BIN and VGABIOS.BIN)",
+      "used_by": [
+        "shizukudos/win64/build.py",
+        "shizukudos/win64/apps/shzvmm"
+      ],
+      "build": "not built here: pinned distribution binaries (shizukudos/tools/shzlib.py ensure_deb_upstream); the source packages go into the system image as corresponding source"
+    },
     "syslinux": {
       "kind": "debian-binary-packages",
       "repository": "https://git.kernel.org/pub/scm/boot/syslinux/syslinux.git",
