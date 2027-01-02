@@ -535,13 +535,20 @@ static void capture_stop(void)
     cap_handle = 0;
 }
 
+static int capture_stop_if_unused(void)
+{
+    uint32_t i;
+    for (i = 0; i < SHZA_MAX_CAPTURES; ++i) if (captures[i].used) return 0;
+    capture_stop();
+    return 1;
+}
+
 /* Moves what the microphone recorded to every recording program; returns 1 while anybody records. */
 static int capture_pump(void)
 {
     static int16_t pcm[2048 * 2];
-    uint32_t i, users = 0, round;
-    for (i = 0; i < SHZA_MAX_CAPTURES; ++i) users += captures[i].used != 0;
-    if (!users) { capture_stop(); return 0; }
+    uint32_t i, round;
+    if (capture_stop_if_unused()) return 0;
     if (!cap_handle) {
         shz_snd_capture_open_in in;
         shz_snd_capture_open_out out;
@@ -648,6 +655,7 @@ static void serve_one(const shz_port_msg *m, const unsigned char *data)
         if (q->slot < SHZA_MAX_CAPTURES && captures[q->slot].used && captures[q->slot].serial == q->serial &&
             clients[captures[q->slot].client].pid == pid) {
             capture_drop(q->slot);
+            capture_stop_if_unused();              /* the microphone is off when the close call returns */
             err = 0;
         }
     } else if (m->type == SHZA_MSG_STREAM_CLOSE && m->data_length == sizeof(shza_ref)) {
