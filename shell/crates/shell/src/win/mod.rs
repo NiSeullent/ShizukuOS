@@ -85,6 +85,7 @@ fn desktop() {
     let shell = Shell::new();
     SHELL.with(|cell| *cell.borrow_mut() = Some(shell));
     with_shell(|s| s.start());
+    startup_sound();
 
     let mut msg = MSG::default();
     loop {
@@ -111,6 +112,22 @@ fn desktop() {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+        }
+    }
+}
+
+/// The sound scheme's "SystemStart" event, through winmm. A missing device or
+/// file means silence.
+fn startup_sound() {
+    const SND_ASYNC: u32 = 0x1;
+    const SND_NODEFAULT: u32 = 0x2;
+    const SND_ALIAS: u32 = 0x1_0000;
+    let event = w!("SystemStart");
+    if let Some(f) = sys::proc("winmm.dll", b"PlaySoundW\0") {
+        // SAFETY: PlaySoundW takes a name, an unused module and flags.
+        unsafe {
+            let play: unsafe extern "system" fn(PCWSTR, isize, u32) -> i32 = std::mem::transmute(f);
+            play(event, 0, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
         }
     }
 }

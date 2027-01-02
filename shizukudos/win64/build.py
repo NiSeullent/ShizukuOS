@@ -319,7 +319,8 @@ def build_setup(module_libs=(), crt_obj=None):
 
 # windowed programs: no console is created for them
 GUI_APPS = {"editor", "games", "music", "calc", "paint", "taskmgr", "clock", "archive", "sysinfo", "charmap", "snake", "reversi",
-            "sudoku", "mediacenter", "popion", "player", "snip", "shzaudio", "shzsndmgr", "lock", "camera", "sandbox"}
+            "sudoku", "mediacenter", "popion", "player", "snip", "shzaudio", "shzsndmgr", "lock", "camera", "sandbox",
+            "cmd", "ease", "shzrecovery", "events"}
 
 
 def build_sys_apps(module_libs=(), crt_obj=None):
@@ -352,6 +353,21 @@ def service_files():
     """Service declarations for shzlaunchd (docs/SERVICES.md): every win64/services/<name>.ini."""
     root = W64 / "services"
     return [(f"\\SHZ\\SERVICES\\{p.name}", p.read_bytes()) for p in sorted(root.glob("*.ini"))] if root.is_dir() else []
+
+
+def sound_files():
+    """The system sounds (original, CC0: integration/shizuku-sound) in %WINDIR%\\MEDIA, and the scheme that maps
+    Windows' sound event names to them. PlaySound(SND_ALIAS), MessageBeep and the themes use these."""
+    root = REPO / "integration" / "shizuku-sound"
+    listed = json.loads((root / "sound-runtime-assets.json").read_text())["files"]
+    listed += json.loads((root / "scheme-assets.json").read_text())["files"]
+    files = []
+    for item in listed:
+        data = (root / item["path"]).read_bytes()
+        if hashlib.sha256(data).hexdigest() != item["sha256"]:
+            raise SystemExit(f"system sound {item['path']} differs from its manifest")
+        files.append((item["media_target"], data))
+    return files
 
 
 def design_files():
@@ -631,6 +647,7 @@ def runtime_source_paths():
     return sorted({p for directory in (W64, SHZ / "install", SHZ / "abi")
                    for p in directory.rglob("*") if p.is_file() and p.suffix.lower() in suffixes}
                   | {p for p in (REPO / "integration" / "shizuku-font").glob("*.[ch]")}
+                  | {p for p in (REPO / "integration" / "shizuku-sound").rglob("*") if p.suffix in {".wav", ".json", ".INI"}}
                   | {p for p in (W64 / "design").rglob("*") if p.suffix.lower() in {".png", ".jpg", ".svg", ".rs"}}
                   | {p for sub in ("crates", ".") for p in (REPO / "shell" / sub).glob("**/*" if sub == "crates" else "*")
                      if p.is_file() and p.suffix.lower() in {".rs", ".toml", ".lock", ".ttf", ".otf", ".png"}}
@@ -691,6 +708,7 @@ def main():
     files += design_files()
     files += [(f"\\SHZ\\WIDGETS\\{p.name}", p.read_bytes()) for p in sorted((REPO / "shell" / "widgets").glob("*.widget"))]
     files += service_files()
+    files += sound_files()
     files += trust_files
     files += catalog_files
     files += __import__("runpy").run_path(str(W64 / "trident" / "build.py"))["build"](OUT)  # W2 hook: ShizukuTrident (trident/)
@@ -774,7 +792,8 @@ def main():
         "crt": {"sha256": sha256_file(crt_obj), "command": [str(x) for x in crt_cmd], "fresh_compiles": 1},
         "ntdll": {"sha256": sha256_file(ntdll), "exports": len(ntdll_names) + len(syscall_list()) * 2},
         "kernel32": {"sha256": sha256_file(k32), "exports": len(k32_names)},
-        "modules": {n: {"sha256": native_module_sha256[n], "exports": len(m["exports"]), "base": hex(m["base"])}
+        "modules": {n: {"file": m["dll"].name, "sha256": native_module_sha256[n], "exports": len(m["exports"]),
+                        "base": hex(m["base"])}
                     for n, m in modules.items() if n not in overrides},
         "native_modules_superseded": {n: {"sha256": native_module_sha256[n], "exports": len(modules[n]["exports"]),
                                          "replacement": "wineport", "packaged": False}

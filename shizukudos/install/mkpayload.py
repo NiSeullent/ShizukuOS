@@ -253,12 +253,16 @@ def check_inputs(without_dos=False):
         raise SystemExit("missing inputs: " + ", ".join(missing))
 
 
+def module_files(receipt):
+    """File name of every packaged DLL module. A module.json may set another suffix (winspool.drv)."""
+    return [info.get("file", f"{name}.dll") for name, info in sorted(receipt.get("modules", {}).items())]
+
+
 def pinned_input_hashes():
     """SHA-256 of every input file actually read (a pin of these bytes, not proof of one build cohort or acceptance)."""
     h = {k: sha256_file(v) for k, v in INPUTS.items() if v.is_file()}
     receipt = json.loads((INPUTS["win64"] / "build-result.json").read_text())
-    names = {*WIN64_FILES, "ntdll.dll", "kernel32.dll",
-             *(f"{name}.dll" for name in receipt.get("modules", {}))}
+    names = {*WIN64_FILES, "ntdll.dll", "kernel32.dll", *module_files(receipt)}
     h.update({f"win64/{n}": sha256_file(INPUTS["win64"] / n) for n in sorted(names)})
     return h
 
@@ -268,7 +272,7 @@ def runtime_files(desktop=False, native_shell=False):
     """The Win64 runtime of this build: every system DLL plus both apps used by the kernel bridge self-test."""
     w = INPUTS["win64"]
     receipt = json.loads((w / "build-result.json").read_text())
-    dlls = ["ntdll", "kernel32", *sorted(receipt.get("modules", {}))]
+    dlls = ["ntdll.dll", "kernel32.dll", *module_files(receipt)]
     if desktop or native_shell:
         from desktop_profile import desktop_runtime, SOUND_PATHS, THEME_LICENSE_PATHS
         themes = receipt.get("theme_sha256", {}) if native_shell else {}
@@ -319,13 +323,24 @@ def runtime_files(desktop=False, native_shell=False):
             if any(actual[p] != digest for p, digest in theme_licenses.items()):
                 raise ValueError("native theme notice or GPL3 license differs from stage receipt")
     else:
-        files = [(f"\\SHZ\\SYS64\\{n}.dll", (w / f"{n}.dll").read_bytes()) for n in dlls]
+        files = [(f"\\SHZ\\SYS64\\{n}", (w / n).read_bytes()) for n in dlls]
         files.append(("\\SHZ\\TESTS\\T_W64CON.EXE", (w / "t_w64con.exe").read_bytes()))
     t_hello = (w / "t_hello.exe").read_bytes()
     names = [p.upper() for p, _ in files]
     if len(names) != len(set(names)) or any(p.upper() == "\\SHZ\\TESTS\\T_HELLO.EXE" and d != t_hello for p, d in files):
         raise ValueError("ambiguous runtime paths or T_HELLO differs from the built executable")
     return files, t_hello, (w / "SHZSETUP.EXE").read_bytes()
+
+
+def update_slot_members():
+    """Empty SLOT.BIN and update slots A and B at their full capacity, so that an update never has to change the FAT
+    or a directory of the ESP (kernel64/update_slots.c writes their data sectors only)."""
+    members = [("SHZDOS/UPDATE/SLOT.BIN", bytes(1024))]
+    for slot in "AB":
+        members += [(f"SHZDOS/UPDATE/{slot}/KERNEL64S.BIN", bytes(3 * MIB)),
+                    (f"SHZDOS/UPDATE/{slot}/WIN64.IMG", bytes(128 * MIB)),
+                    (f"SHZDOS/UPDATE/{slot}/SHZBOOT.MAN", bytes(4096))]
+    return members
 
 
 def build_esp(members, size_mib):
@@ -536,7 +551,7 @@ def main():
     global OUT, PAYLOAD                 # --out rebinds the module-level output paths used by the helpers
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--build", action="store_true", help="run the input builds that have no output yet")
-    ap.add_argument("--esp-mib", type=int, default=128)
+    ap.add_argument("--esp-mib", type=int, default=512)
     ap.add_argument("--answer", default=str(HERE / "shzsetup.ini"), help="answer file to pack (default: install/shzsetup.ini)")
     ap.add_argument("--no-bios-boot", action="store_true",
                     help="do not install syslinux into the ESP (the installed disk then boots on UEFI only)")
@@ -592,7 +607,7 @@ def main():
                    ("EFI/SHIZUKU/BOOT.INI",
                     b"; ShizukuOS boot manager policy (written by the installer payload, install/mkpayload.py)\r\n"
                     b"; kernel64: start Kernel64 directly (no Supervisor, no VMX needed); see supervisor/loader/bootini.h\r\n"
-                    b"mode = kernel64\r\nmenu_timeout = 0\r\n")]
+                    b"mode = kernel64\r\nmenu_timeout = 2\r\n")]     # 2 s: the menu's R key is recovery
     csm_present = INPUTS["csmwrap"].exists()
     if csm_present:
         esp_members.append(("EFI/SHIZUKU/CSMWRAP.EFI", INPUTS["csmwrap"].read_bytes()))
@@ -611,7 +626,9 @@ def main():
     if bios_boot:
         sysl_members, installer = syslinux_members(args.desktop, args.native_shell, args.without_dos)
         esp_members += sysl_members
-    esp = build_esp(esp_members, args.esp_mib)
+    # The update slots are on the image but not in esp.files: they are empty until the first update (abi/shz_slot.h),
+    # and the installer writes every block of the image, zeros included.
+    esp = build_esp(esp_members + update_slot_members(), args.esp_mib)
     if bios_boot:
         esp = install_syslinux(esp, installer)
         (OUT / "esp.img").write_bytes(esp)

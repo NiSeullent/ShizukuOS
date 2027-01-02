@@ -114,7 +114,8 @@
 int32_t g_ptr_x, g_ptr_y;
 static int ptr_live;                                        /* a pointing event happened: the sprite is drawn */
 static uint8_t g_async[256], g_pressed[256];
-static uint32_t g_buttons;                                  /* MK_ button bits physically down */
+static uint32_t g_buttons;                                  /* MK_ button bits down, after the left-handed swap */
+static uint32_t g_physical;                                 /* ... and as the device reports them */
 static shz_rect_t g_clip;
 static int g_clip_on;
 static uint64_t g_last_input_ms;
@@ -585,6 +586,86 @@ static void post_key(uint32_t msg, uint64_t wparam, uint32_t lparam, uint32_t ex
     gq_post_input(w->q, &m, 0);
 }
 
+/* ---------------------------------------------------------------- keyboard and mouse settings (SHZ_PARAM_*) */
+static int g_key_delay = 1, g_key_speed = 31, g_mouse_speed = 10, g_swap_buttons, g_sticky;
+static int32_t g_speed_rem_x, g_speed_rem_y;
+/* Key repeat is made here, at the chosen delay and rate; a device's own repeats of the same key are dropped. */
+static uint8_t g_rep_vk;
+static uint16_t g_rep_scan;
+static int g_rep_ext, g_repeating;
+static uint64_t g_rep_at;
+/* Sticky keys: bit i of each mask is g_mod_vk[i]. */
+static const uint8_t g_mod_vk[8] = { VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN };
+static struct { uint16_t scan; uint8_t ext; } g_mod_code[8];
+static uint32_t g_latched, g_locked, g_armed, g_again;
+
+static void key_input(uint8_t vk, uint16_t scan, int ext, int up, uint32_t extra);
+static int param_read(int64_t which);                       /* below, with the settings ops */
+static int param_write(int64_t which, int64_t value);
+static void redraw_screen(void);
+
+static unsigned mod_bit(uint8_t vk)
+{
+    unsigned i;
+    for (i = 0; i < 8; ++i)
+        if (g_mod_vk[i] == vk) return 1u << i;
+    return 0;
+}
+
+/* Let go of the modifiers in `mask` as if their keys had come up. */
+static void sticky_release(uint32_t mask)
+{
+    unsigned i;
+    const int sticky = g_sticky;
+    g_sticky = 0;
+    g_latched &= ~mask;
+    g_locked &= ~mask;
+    for (i = 0; i < 8; ++i)
+        if ((mask & (1u << i)) && (g_async[g_mod_vk[i]] & 0x80)) key_input(g_mod_vk[i], g_mod_code[i].scan, g_mod_code[i].ext, 1, 0);
+    g_sticky = sticky;
+}
+
+/* 1: the event is swallowed. A modifier pressed and released alone stays down for the next key; pressed again it
+ * locks; a third press lets it go. */
+static int sticky_filter(uint8_t vk, uint16_t scan, int ext, int up)
+{
+    const uint32_t bit = mod_bit(vk);
+    unsigned i;
+    if (!bit) {
+        g_armed = 0;
+        return 0;
+    }
+    if (!up) {
+        if ((g_latched | g_locked) & bit) { g_again = bit; return 1; }
+        g_armed = bit;
+        for (i = 0; i < 8; ++i)
+            if (g_mod_vk[i] == vk) { g_mod_code[i].scan = scan; g_mod_code[i].ext = (uint8_t)ext; }
+        return 0;
+    }
+    if (g_locked & bit) {
+        if (g_again == bit) { g_locked &= ~bit; g_again = 0; return 0; }
+        return 1;
+    }
+    if (g_latched & bit) {
+        if (g_again == bit) { g_latched &= ~bit; g_locked |= bit; g_again = 0; }
+        return 1;
+    }
+    if (g_armed == bit) { g_latched |= bit; g_armed = 0; return 1; }
+    return 0;
+}
+
+static void key_repeat_tick(void)
+{
+    const uint64_t now = now_ms(), period = 400u - 367u * (unsigned)g_key_speed / 31u;
+    if (!g_rep_vk || now < g_rep_at) return;
+    if (!(g_async[g_rep_vk] & 0x80)) { g_rep_vk = 0; return; }
+    g_repeating = 1;
+    key_input(g_rep_vk, g_rep_scan, g_rep_ext, 0, 0);
+    g_repeating = 0;
+    g_rep_at += period;
+    if (g_rep_at < now) g_rep_at = now + period;
+}
+
 /* A key event: `vk` is the specific key (VK_LSHIFT, not VK_SHIFT), `scan` its set 1 code. */
 static void key_input(uint8_t vk, uint16_t scan, int ext, int up, uint32_t extra)
 {
@@ -592,6 +673,19 @@ static void key_input(uint8_t vk, uint16_t scan, int ext, int up, uint32_t extra
     const int was_down = is_down(vk), alt_before = is_down(VK_MENU);
     int alt, sys;
     uint32_t msg, lp;
+    if (!g_injecting && !g_repeating) {
+        if (!up && was_down && vk == g_rep_vk) return;             /* the device repeating by itself */
+        if (g_sticky && sticky_filter(vk, scan, ext, up)) return;
+        if (!up) {
+            g_rep_vk = 0;
+            if (!mod_bit(vk) && vk != VK_PAUSE && vk != VK_CAPITAL && vk != VK_NUMLOCK && vk != 0x91 /* scroll lock */ && vk != 0x15 /* hangul */) {
+                g_rep_vk = vk;
+                g_rep_scan = scan;
+                g_rep_ext = ext;
+                g_rep_at = now_ms() + 250u * (unsigned)(g_key_delay + 1);
+            }
+        } else if (vk == g_rep_vk) g_rep_vk = 0;
+    }
     note_input();
     if (!up) g_pressed[vk] = g_pressed[gen] = 1;
     state_key(g_async, vk, !up);
@@ -618,6 +712,7 @@ static void key_input(uint8_t vk, uint16_t scan, int ext, int up, uint32_t extra
     lp = 1u | ((uint32_t)(scan & 0xff) << 16) | ((uint32_t)(ext != 0) << 24) | ((sys && alt) ? 1u << 29 : 0) |
          ((up || was_down) ? 1u << 30 : 0) | (up ? 1u << 31 : 0);
     post_key(msg, gen, lp, extra);
+    if (up && g_latched && !mod_bit(vk) && !g_injecting) sticky_release(g_latched);   /* latched keys serve one key */
 }
 
 #ifdef SHZ_STANDALONE
@@ -759,12 +854,24 @@ static void mouse_input(int32_t dx, int32_t dy, int absolute, uint32_t buttons, 
         r.ms_x = absolute ? (int32_t)(((int64_t)dx << 16) / (int64_t)(g_fb.width ? g_fb.width : 1)) : dx;
         r.ms_y = absolute ? (int32_t)(((int64_t)dy << 16) / (int64_t)(g_fb.height ? g_fb.height : 1)) : dy;
         for (i = 0; i < 5; ++i)
-            if (((buttons ^ g_buttons) & mk[i])) r.ms_button_flags |= (buttons & mk[i]) ? rdown[i] : rup[i];
+            if (((buttons ^ g_physical) & mk[i])) r.ms_button_flags |= (buttons & mk[i]) ? rdown[i] : rup[i];
         if (wheel) { r.ms_button_flags |= 0x0400; r.ms_button_data = (int16_t)wheel; }        /* RI_MOUSE_WHEEL */
         else if (hwheel) { r.ms_button_flags |= 0x0800; r.ms_button_data = (int16_t)hwheel; } /* RI_MOUSE_HWHEEL */
         r.ms_buttons = buttons;
         r.extra = extra;
         raw_post(SHZ_RAW_MOUSE, &r);
+    }
+    g_physical = buttons;                                   /* raw input reports the device; settings apply after it */
+    if (g_swap_buttons)
+        buttons = (buttons & ~(uint32_t)(MK_LBUTTON | MK_RBUTTON)) | ((buttons & MK_LBUTTON) ? MK_RBUTTON : 0) |
+                  ((buttons & MK_RBUTTON) ? MK_LBUTTON : 0);
+    if (!absolute && g_mouse_speed != 10) {                  /* tenths, the remainder carried to the next report */
+        g_speed_rem_x += dx * g_mouse_speed;
+        g_speed_rem_y += dy * g_mouse_speed;
+        dx = g_speed_rem_x / 10;
+        dy = g_speed_rem_y / 10;
+        g_speed_rem_x -= dx * 10;
+        g_speed_rem_y -= dy * 10;
     }
     legacy = !raw_nolegacy(SHZ_RAW_MOUSE);
     if (!legacy) {                                          /* the pointer still moves; no mouse messages are posted */
@@ -1007,6 +1114,7 @@ static void track_check(void)
 void gin_tick(void)
 {
     unsigned i;
+    key_repeat_tick();
     for (i = 0; i < GFX_MAX_QUEUES; ++i) {
         gqueue_t *q = &g_queues[i];
         gwin_t *tw;
@@ -1138,12 +1246,35 @@ int32_t gfx_syscall_input(process_t *cur, uint64_t arg)
         if(!gfx_auth_desktop(cur,cur->box!=0)){st=STATUS_ACCESS_DENIED;goto out;}
         break;
     case SHZ_IN_INFO:                   /* device presence is desktop metadata: no foreground window needed */
+    case SHZ_IN_SYSPARAM:case SHZ_IN_SCREENFX:     /* desktop-wide settings: any program of the signed-in desktop */
         if(!gfx_auth_desktop(cur,0)){st=STATUS_ACCESS_DENIED;goto out;}
         break;
     }
     switch (in.op) {
     case SHZ_IN_PADGET: case SHZ_IN_PADRUMBLE: st = k64_pad_syscall(cur, &in); break;
     case SHZ_IN_GETKEYSTATE: in.out0 = q->keys[in.a & 0xff]; break;
+    case SHZ_IN_SYSPARAM:
+        if (param_read(in.a) < 0) { st = STATUS_INVALID_PARAMETER; break; }
+        in.out0 = (uint64_t)param_read(in.a);
+        if (!in.c) break;
+        if (gfx_lock_hides((uint32_t)cur->pid)) st = STATUS_ACCESS_DENIED;
+        else if (param_write(in.a, in.b)) st = STATUS_INVALID_PARAMETER;
+        break;
+    case SHZ_IN_SCREENFX: {
+        shz_screenfx_t fx;
+        if (in.buf_len < sizeof fx) { st = STATUS_INVALID_PARAMETER; break; }
+        if (in.c == SHZ_SFX_GET) {
+            gfx_screenfx_get(&fx);
+            if (copy_to_user(cur, in.buf, &fx, sizeof fx)) st = STATUS_ACCESS_VIOLATION;
+            break;
+        }
+        if (gfx_lock_hides((uint32_t)cur->pid)) { st = STATUS_ACCESS_DENIED; break; }
+        if (copy_from_user(cur, &fx, in.buf, sizeof fx)) { st = STATUS_ACCESS_VIOLATION; break; }
+        if (in.c == SHZ_SFX_SET_ZOOM) gfx_screenfx_apply_zoom(fx.zoom, fx.focus_x, fx.focus_y);
+        else if (in.c != SHZ_SFX_SET_COLOR || gfx_screenfx_apply_color(fx.color)) st = STATUS_INVALID_PARAMETER;
+        redraw_screen();
+        break;
+    }
     case SHZ_IN_GETKEYBOARDSTATE:
         if (in.buf_len < 256 || copy_to_user(cur, in.buf, q->keys, 256)) st = STATUS_ACCESS_VIOLATION;
         break;
@@ -1340,6 +1471,55 @@ void gin_lockscreen_changed(void)
             memset(g_queues[i].keys, 0, sizeof g_queues[i].keys);
         }
     memset(g_pressed, 0, sizeof g_pressed);
+    g_rep_vk = 0;
+    g_latched = g_locked = g_armed = g_again = 0;
+}
+
+static int param_read(int64_t which)
+{
+    return which == SHZ_PARAM_KEY_DELAY ? g_key_delay : which == SHZ_PARAM_KEY_SPEED ? g_key_speed :
+           which == SHZ_PARAM_MOUSE_SPEED ? g_mouse_speed : which == SHZ_PARAM_SWAP_BUTTONS ? g_swap_buttons :
+           which == SHZ_PARAM_STICKY_KEYS ? g_sticky : -1;
+}
+
+static int param_write(int64_t which, int64_t value)
+{
+    static const struct { int64_t id; int *at; int min, max; } params[] = {
+        { SHZ_PARAM_KEY_DELAY, &g_key_delay, 0, 3 }, { SHZ_PARAM_KEY_SPEED, &g_key_speed, 0, 31 },
+        { SHZ_PARAM_MOUSE_SPEED, &g_mouse_speed, 1, 20 }, { SHZ_PARAM_SWAP_BUTTONS, &g_swap_buttons, 0, 1 },
+        { SHZ_PARAM_STICKY_KEYS, &g_sticky, 0, 1 } };
+    unsigned i;
+    for (i = 0; i < sizeof params / sizeof params[0]; ++i)
+        if (params[i].id == which) {
+            if (value < params[i].min || value > params[i].max) return -1;
+            if (which == SHZ_PARAM_STICKY_KEYS && !value) sticky_release(g_latched | g_locked);
+            *params[i].at = (int)value;
+            return 0;
+        }
+    return -1;
+}
+
+static void redraw_screen(void)
+{
+    const shz_rect_t all = { 0, 0, (int32_t)g_fb.width, (int32_t)g_fb.height };
+    if (gfx_screenfx_refresh_needed()) wm_damage(&all);
+}
+
+void gin_access_reset(void)
+{
+    static const int32_t plain[3][4] = { { 0x10000, 0, 0, 0 }, { 0, 0x10000, 0, 0 }, { 0, 0, 0x10000, 0 } };
+    mutex_lock(&gfx_lock);
+    param_write(SHZ_PARAM_STICKY_KEYS, 0);
+    g_key_delay = 1;
+    g_key_speed = 31;
+    g_mouse_speed = 10;
+    g_swap_buttons = 0;
+    if (g_fb.ready) {
+        gfx_screenfx_apply_zoom(0x10000u, SHZ_SFX_FOLLOW, SHZ_SFX_FOLLOW);
+        gfx_screenfx_apply_color(plain);
+        redraw_screen();
+    }
+    mutex_unlock(&gfx_lock);
 }
 
 void gin_auth_transition(void)

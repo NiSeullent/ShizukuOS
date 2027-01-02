@@ -42,6 +42,8 @@ pub const TO_JPEG: u32 = 66;
 pub const DESKTOP_PICTURE: u32 = 67;
 pub const EJECT: u32 = 68;
 pub const WINDOWS_MENU: u32 = 69;
+pub const START_MENU: u32 = 70;
+pub const STARTUP: u32 = 71;
 /// Submenus the host fills when they are opened.
 pub const OPEN_WITH: u32 = 80;
 pub const MORE: u32 = 81;
@@ -113,6 +115,10 @@ pub fn items(b: &Browser) -> Vec<MenuEntry> {
     m.push(row(&compress, COMPRESS, Symbol::Archive));
     m.push(row(s.duplicate, DUPLICATE, Symbol::Duplicate).shortcut("Ctrl+D"));
     m.push(row(s.make_alias, ALIAS, Symbol::Alias));
+    if one.is_some_and(|e| !e.dir) {
+        m.push(row(s.add_to_start, START_MENU, Symbol::Alias));
+        m.push(row(s.add_to_startup, STARTUP, Symbol::Alias));
+    }
     if one.is_some() {
         m.push(row(s.quick_look, QUICK_LOOK, Symbol::Eye).shortcut(s.space_key));
     }

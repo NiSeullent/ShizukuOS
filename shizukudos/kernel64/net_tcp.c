@@ -987,6 +987,8 @@ void tcp_input(const ip6_t *src, const ip6_t *dst, const uint8_t *seg, uint32_t 
     if (flags & F_RST)
         return;
     l = find_listener(dst, dport);
+    if (!net_fw_tcp_in(l, src, dport))
+        return;                                             /* unsolicited: no SYN-ACK and no reset */
     if (l) {
         if ((flags & (F_SYN | F_ACK)) == F_SYN)
             passive_open(l, src, dst, sport, dport, seq, wnd, peer_mss);

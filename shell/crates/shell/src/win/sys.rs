@@ -17,6 +17,8 @@ use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CONVERTIBLESL
 use windows::Win32::System::Threading::{
     CreateProcessW, GetCurrentProcess, OpenProcessToken, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW,
 };
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR};
 
 pub fn wide(s: &str) -> Vec<u16> {
@@ -48,6 +50,43 @@ pub fn log_off() -> bool {
 
 pub fn lock_screen() -> bool {
     unsafe { LockWorkStation() != 0 }
+}
+
+/// What happened since boot, from the kernel's event log: (sequence number, SHZ_EVENT_* kind, name), oldest first, and
+/// the sequence number of the newest event. abi/shz_auth.h: SHZ_AUTH_EVENTS.
+pub fn events() -> Option<(u64, Vec<(u64, u32, String)>)> {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Event {
+        seq: u64,
+        age_ms: u64,
+        kind: u32,
+        uid: u32,
+        code: u32,
+        pid: u32,
+        address: u64,
+        name: [u8; 32],
+    }
+    #[repr(C)]
+    struct Events {
+        version: u32,
+        count: u32,
+        last_seq: u64,
+        event: [Event; 64],
+    }
+    type NtShzToken = unsafe extern "system" fn(usize, usize, usize, *mut Events) -> i32;
+    static CALL: OnceLock<Option<NtShzToken>> = OnceLock::new();
+    let call = (*CALL.get_or_init(|| proc("ntdll.dll", b"NtShzToken\0").map(|f| unsafe { std::mem::transmute::<_, NtShzToken>(f) })))?;
+    // Safety: the kernel writes at most size_of::<Events>() bytes of plain integers and bytes.
+    let mut log: Box<Events> = unsafe { Box::new(std::mem::zeroed()) };
+    if unsafe { call(0x20e, 0, size_of::<Events>(), &mut *log) } < 0 {
+        return None;
+    }
+    let list = log.event[..(log.count as usize).min(64)]
+        .iter()
+        .map(|e| (e.seq, e.kind, String::from_utf8_lossy(e.name.split(|&b| b == 0).next().unwrap_or_default()).into_owned()))
+        .collect();
+    Some((log.last_seq, list))
 }
 
 /// Milliseconds since the last key or mouse input.
@@ -93,6 +132,16 @@ pub fn spawn(exe: &str, args: &str) -> bool {
             false
         }
     }
+}
+
+/// Opens a file the way a double click would (shortcuts, documents, programs).
+pub fn shell_open(path: &str) -> bool {
+    let r = unsafe { ShellExecuteW(None, PCWSTR::null(), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    let ok = r.0 as usize > 32;
+    if !ok {
+        log(format!("open failed: {path}: {}", r.0 as usize));
+    }
+    ok
 }
 
 /// Weekday (0 = Sunday), day, month (0..11), year.

@@ -15,12 +15,14 @@
  */
 #include "fs.h"
 #include "auth_policy.h"
+#include "gfx.h"
 #include "saw.h"
 #include "net.h"
 #include "vfs_mounts.h"
 #include "sfs_mount.h"
 #include "wlan.h"
 #include "proc_internal.h"
+#include "update_slots.h"
 #include "ipc.h"
 
 extern void k64_dump_threads(process_t *p);
@@ -41,7 +43,7 @@ int k64_cmdline_has(const char *word)
 }
 
 /* Value of `key=` on the command line (up to the next space) into out; 0 = found. */
-static int cmdline_value(const char *key, char *out, size_t cap)
+int k64_cmdline_value(const char *key, char *out, size_t cap)
 {
     const char *p = k64_boot_cmdline();
     const size_t n = strlen(key);
@@ -185,6 +187,7 @@ unsigned k64_desktop(void)
             if(st){kprintf("K64 firstboot: prepared helper refused status=%x\n",(uint32_t)st);return 1;}
             process_saw_protect(p,SHZ_SAW_PROTECT_CRITICAL);
             pid=p->pid;kprintf("K64 firstboot: helper pid=%d\n",pid);
+            k64_update_desktop_started(pid);
             k64_launchd();
             if(!round&&!failed){
                 start_wlan_service();           /* after the helper: it must be prepared while no other process lives */
@@ -200,16 +203,17 @@ unsigned k64_desktop(void)
             }
             failed=0;
             kprintf("K64 desktop: authenticated session pid=%d\n",pid);
+            k64_update_session_started();
             reaped=proc_wait(pid,&code,&faulted);
             kprintf("K64 desktop: authenticated exit=%x faulted=%d reaped=%d\n",(uint32_t)code,faulted,reaped);
             session=shz_auth_logoff_take();
-            if(session){shz_auth_end_session(session);kprintf("K64 desktop: signed out session %u\n",session);}
+            if(session){shz_auth_end_session(session);gin_access_reset();kprintf("K64 desktop: signed out session %u\n",session);}
             flush=vfs_flush_all();kprintf("K64 desktop: volume flush rc %d\n",flush);
             if(!session)return helper_failure||reaped||code||faulted||flush?1:0;
             ++round;
         }
     }
-    if (!cmdline_value("shz.shell", shell, sizeof shell)) {
+    if (!k64_cmdline_value("shz.shell", shell, sizeof shell)) {
         if (!strcmp(shell, "shzdesk")) image = "C:\\SHZ\\SYS64\\SHZDESK.EXE";
         else if (!strcmp(shell, "shizuku")) image = "C:\\SHZ\\SYS64\\SHIZUKU_SHELL.EXE";
         else if (strcmp(shell, "shzshell")) { kprintf("K64 desktop: result unknown-shell %s\n", shell); return 1; }
@@ -233,6 +237,7 @@ unsigned k64_desktop(void)
     }
     pid = p->pid;
     kprintf("K64 desktop: started pid %d\n", pid);
+    k64_update_desktop_started(pid);
     reaped = proc_wait(pid, &code, &faulted);
     /* proc_wait may release the process slot; p and t are no longer usable. */
     if (reaped) {
@@ -257,7 +262,7 @@ void k64_autorun(void)
     int64_t code = -1;
     int faulted = 1, reaped = -1;
     int32_t st;
-    if (cmdline_value("shz.autorun", ctl, sizeof ctl)) return;
+    if (k64_cmdline_value("shz.autorun", ctl, sizeof ctl)) return;
     image[0] = cmdline[0] = cwd[0] = 0;
     n = fs_lookup(ctl);
     if (!n || n->is_dir || n->size == 0 || n->size > 4096) {

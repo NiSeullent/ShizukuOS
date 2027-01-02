@@ -983,6 +983,7 @@ DLLAPI int WINAPI MessageBoxExW(HWND owner, LPCWSTR text, LPCWSTR caption, UINT 
         tb_item(&b, (i == defidx ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON) | WS_TABSTOP | (i == 0 ? WS_GROUP : 0), bx + i * 56, h - 8 - 14, 50, 14,
                 sets[set].ids[i], 0x80, sets[set].names[i], 0);
     if (b.p >= b.end) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+    if (icon) MessageBeep(icon);
     return (int)DialogBoxIndirectParamW(0, (LPCDLGTEMPLATEW)buf, owner, msgbox_proc, sets[set].ids[defidx]);
 }
 
