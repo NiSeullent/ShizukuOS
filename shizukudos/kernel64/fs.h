@@ -104,6 +104,12 @@ typedef struct {
 
 void fs_init(void);
 int fs_load_archive(const uint8_t *archive, uint64_t size);          /* returns file count or -1 */
+/* The namespace lock (fs_lock.c, recursive, sleeps). FS_LOCKED() holds it to the end of the enclosing block. */
+void fs_lock(void);
+void fs_unlock(void);
+static inline void fs_unlock_scope(const int *held) { if (*held) fs_unlock(); }
+#define FS_LOCKED_IF(cond) const int fs_held __attribute__((cleanup(fs_unlock_scope), unused)) = (cond) ? (fs_lock(), 1) : 0
+#define FS_LOCKED() FS_LOCKED_IF(1)
 fsnode_t *fs_lookup(const char *path_utf8);                          /* "C:\a\b", "\??\D:\a" or "\a\b" (= C:) */
 fsnode_t *fs_lookup_parent(const char *path_utf8);                   /* the directory that would hold the last component */
 fsnode_t *fs_create(const char *path_utf8, int is_dir, int *created); /* creates parents' leaf only */
@@ -114,10 +120,9 @@ int fs_truncate(fsnode_t *n, uint64_t size);
 int fs_flush(fsnode_t *n);                                           /* disk nodes: device write cache to media */
 void fs_remove(fsnode_t *n);                                         /* disk nodes: through vol->remove when present */
 int fs_rename(fsnode_t *n, const char *newpath, int replace);        /* disk nodes with vol->rename; 0 / -1 / -3 exists */
+int fs_move(fsnode_t *n, const char *newpath, fsnode_t *replaced);   /* RAM nodes: the node moves; 0 / -1 / -4 policy */
 /* Directory change notification hooks (kernel64/ipc_notify.c). */
 void fs_notify(fsnode_t *n, uint32_t action, uint32_t what);
-void fs_notify_rename(fsnode_t *from, fsnode_t *to);
-extern int fs_notify_suppress;
 fsnode_t *fs_root(void);
 uint64_t fs_total_bytes(void);
 /* Mounted volumes: `root` becomes "<letter>:\". 'C' is the RAM root and cannot be replaced. 0 = ok. */

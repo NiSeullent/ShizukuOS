@@ -8,8 +8,10 @@
 #include "../kcommon/pma_sync.h"
 
 /* ---- virtual address descriptors ---- */
+#define MAX_PROCS 64                    /* a dead process's slot is recycled once no thread or handle refers to it (ipc_core.c) */
+#define PEB_BYTES 0x1000
 enum { VAD_FREE = 0, VAD_RESERVED = 1, VAD_COMMITTED = 2 };
-enum { VK_PRIVATE = 0, VK_IMAGE = 1, VK_STACK = 2, VK_TEB = 3, VK_VIEW = 4 };  /* VK_VIEW: section view (ipc_section.c) */
+enum { VK_PRIVATE = 0, VK_IMAGE = 1, VK_STACK = 2, VK_TEB = 3, VK_VIEW = 4, VK_VMGUEST = 5 };  /* VK_VIEW: section view (ipc_section.c); VK_VMGUEST: guest memory (shvm.c) */
 typedef struct {
     uint64_t start, end;                /* [start, end), page aligned */
     uint32_t state;                     /* VAD_RESERVED / VAD_COMMITTED */
@@ -29,6 +31,7 @@ typedef struct {
 enum { OB_NONE = 0, OB_EVENT = 1, OB_MUTANT = 2, OB_SEMAPHORE = 3, OB_THREAD = 4, OB_PROCESS = 5, OB_FILE = 6,
        OB_TIMER = 7, OB_DIRECTORY = 8 };
 enum { OB_KEY = 0x10 };                 /* registry key (registry.c); a separate enum so other subsystems can add their own types */
+#define OB_VM 0x30                      /* virtual machine (u.vm.v: shvm_t *, shvm.c) */
 #define OB_SOCKET 0x40                  /* socket handle (u.net.sock); closed through net_socket_handle_closing() */
 /* IPC object types (kernel64/ipc_*.c, npfs.c). OB_NPIPE objects use u.file (file = pipe end, io = I/O context). */
 #define OB_SECTION 0x60
@@ -69,6 +72,7 @@ struct kobject {
         struct { uint64_t due_tick, period_ms; int manual; int armed; } timer;
         struct { void *node; } key;             /* registry key node (registry.c); the node's refs count these objects */
         struct { void *t; } token;              /* OB_TOKEN: shz_token_info (sysk32_sec.c) */
+        struct { void *v; } vm;                 /* OB_VM: shvm_t (shvm.c) */
     } u;
 };
 
@@ -187,6 +191,7 @@ int user_fault_in(process_t *p, uint64_t addr, int write, int exec);   /* demand
  * (interrupts off) and the descriptor is removed only through vad_remove_view, after the view's pages were unmapped. */
 int view_fault(process_t *p, vad_t *v, uint64_t addr, int write, int exec);
 int32_t vad_remove_view(process_t *p, uint64_t base);
+int32_t vad_remove_kind(process_t *p, uint64_t base, uint32_t kind);
 int copy_from_user(process_t *p, void *dst, uint64_t uva, uint64_t n);
 int copy_to_user(process_t *p, uint64_t uva, const void *src, uint64_t n);
 int user_string_len(process_t *p, uint64_t uva, uint64_t max, uint64_t *len);

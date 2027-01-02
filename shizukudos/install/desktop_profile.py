@@ -56,8 +56,8 @@ def desktop_runtime(archive, expected_sha256, theme_paths=(), sound_paths=(), th
         # shzlaunchd starts (the audio mixer, Bluetooth); MEDIA holds the system sounds and the MIDI SoundFont.
         if key.startswith(("\\SHZ\\SYS64\\", "\\SHZ\\FONTS\\", "\\SHZ\\CERTS\\", "\\SHZ\\SYSTEM\\THEMES\\",
                            "\\SHZ\\ICONS\\", "\\SHZ\\WALL\\", "\\SHZ\\LICENSES\\", "\\SHZ\\SERVICES\\",
-                           "\\SHZ\\MEDIA\\")) or key in ("\\SHZ\\TESTS\\T_HELLO.EXE", "\\SHZ\\SHZSOUND.INI") or \
-                key in theme_paths or key in sound_paths or key in theme_license_hashes:
+                           "\\SHZ\\MEDIA\\", "\\SHZ\\VM\\")) or key in ("\\SHZ\\TESTS\\T_HELLO.EXE", "\\SHZ\\SHZSOUND.INI") or \
+                 key in theme_paths or key in sound_paths or key in theme_license_hashes:
             files.append((path, archive[offset:offset + size]))
     required = {"\\SHZ\\SYS64\\NTDLL.DLL", "\\SHZ\\SYS64\\KERNEL32.DLL",
                 "\\SHZ\\SYS64\\USER32.DLL", "\\SHZ\\SYS64\\GDI32.DLL", "\\SHZ\\SYS64\\SHZDESK.EXE",

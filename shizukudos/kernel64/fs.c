@@ -94,8 +94,12 @@ int fs_policy_denied(const fsnode_t *n, unsigned op)
     return 0;
 }
 
+__attribute__((weak)) void fs_lock(void) {}
+__attribute__((weak)) void fs_unlock(void) {}
+
 void fs_populate(fsnode_t *dir)
 {
+    FS_LOCKED();
     if (dir && dir->is_dir && dir->backing == FSB_DISK && !dir->populated && dir->vol && dir->vol->populate) {
         if (fs_policy_denied(dir, FS_OP_LIST)) return;     /* walled-off directory: stays unenumerated */
         dir->populated = 1;                     /* set first: a failed enumeration is not retried on every lookup */
@@ -194,8 +198,8 @@ static fsnode_t *resolve(const char *path, int want_parent, char *leaf, size_t l
     return cur;
 }
 
-fsnode_t *fs_lookup(const char *path) { return resolve(path, 0, 0, 0); }
-fsnode_t *fs_lookup_parent(const char *path) { return resolve(path, 1, 0, 0); }
+fsnode_t *fs_lookup(const char *path) { FS_LOCKED(); return resolve(path, 0, 0, 0); }
+fsnode_t *fs_lookup_parent(const char *path) { FS_LOCKED(); return resolve(path, 1, 0, 0); }
 
 /* Directory change notification (kernel64/ipc_notify.c; no-op when it is not linked): `n` was added (1), removed (2) or
  * modified (3); `what` holds the FILE_NOTIFY_CHANGE_* bits the change matches. */
@@ -224,6 +228,7 @@ fsnode_t *fs_new_child(fsnode_t *dir, const char *name, int is_dir)
 fsnode_t *fs_create(const char *path, int is_dir, int *created)
 {
     char leaf[FS_NAME_MAX];
+    FS_LOCKED();
     fsnode_t *dir = resolve(path, 1, leaf, sizeof leaf), *n;
     if (created) *created = 0;
     if (!dir || !dir->is_dir || !leaf[0] || dir->readonly) return 0;
@@ -240,6 +245,8 @@ fsnode_t *fs_create(const char *path, int is_dir, int *created)
     return n;
 }
 
+#define FS_COPY_STEP (64ull << 10)
+
 int fs_read(fsnode_t *n, uint64_t off, void *buf, uint64_t len, uint64_t *done)
 {
     if (n->is_dir) return -1;
@@ -248,10 +255,23 @@ int fs_read(fsnode_t *n, uint64_t off, void *buf, uint64_t len, uint64_t *done)
         if (!n->vol || !n->vol->read) { *done = 0; return -1; }
         return n->vol->read(n->vol, n, off, buf, len, done);
     }
-    if (off >= n->size) { *done = 0; return 0; }
-    if (len > n->size - off) len = n->size - off;
-    memcpy(buf, n->data + off, len);
-    *done = len;
+    /* RAM file, without the namespace lock (page faults come here): a writer swaps data/size with interrupts off, so
+     * each piece is copied with interrupts off from the storage that is current then. */
+    {
+        uint64_t total = 0;
+        while (total < len) {
+            const uint64_t f = irq_save();
+            uint64_t chunk = len - total > FS_COPY_STEP ? FS_COPY_STEP : len - total;
+            const uint64_t at = off + total;
+            if (at >= n->size) chunk = 0;
+            else if (chunk > n->size - at) chunk = n->size - at;
+            if (chunk) memcpy((uint8_t *)buf + total, n->data + at, chunk);
+            irq_restore(f);
+            if (!chunk) break;
+            total += chunk;
+        }
+        *done = total;
+    }
     return 0;
 }
 
@@ -286,16 +306,23 @@ static int reserve(fsnode_t *n, uint64_t need)
     if (!nd) return -2;
     if (n->size) memcpy(nd, n->data, n->size);
     if (cap > n->size) memset(nd + n->size, 0, cap - n->size);
-    if (n->data) ram_free(n->data, n->cap);
-    total_bytes += cap - n->cap;
-    n->data = nd;
-    n->cap = cap;
+    {
+        uint8_t *const old = n->data;
+        const uint64_t old_cap = n->cap;
+        const uint64_t f = irq_save();                  /* fs_read() sees the old storage or the new one, never a freed one */
+        n->data = nd;
+        n->cap = cap;
+        irq_restore(f);
+        if (old) ram_free(old, old_cap);
+        total_bytes += cap - old_cap;
+    }
     return 0;
 }
 
 int fs_write(fsnode_t *n, uint64_t off, const void *buf, uint64_t len)
 {
     int rc;
+    FS_LOCKED_IF(n->backing != FSB_DISK);              /* a volume serializes its own writes */
     if (n->is_dir || n->readonly) return -1;
     if (off + len < off) return -1;
     if (fs_policy_denied(n, FS_OP_WRITE)) return -1;
@@ -320,6 +347,7 @@ int fs_flush(fsnode_t *n)
 int fs_truncate(fsnode_t *n, uint64_t size)
 {
     int rc;
+    FS_LOCKED_IF(n->backing != FSB_DISK);              /* a volume serializes its own writes */
     if (n->is_dir || n->readonly) return -1;
     if (fs_policy_denied(n, FS_OP_WRITE)) return -1;
     if (n->backing == FSB_DISK) return n->vol && n->vol->truncate ? n->vol->truncate(n->vol, n, size) : -1;
@@ -349,6 +377,7 @@ static void detach(fsnode_t *n)
 int fs_remove_checked(fsnode_t *n)
 {
     int rc;
+    FS_LOCKED();
     if (!n) return -4;
     if (!n->parent || n->view || fs_policy_denied(n, FS_OP_DELETE)) { n->delete_pending = 0; return -4; }
     if (n->backing == FSB_DISK) {
@@ -371,6 +400,7 @@ void fs_remove(fsnode_t *n) { (void)fs_remove_checked(n); }
 int fs_rename(fsnode_t *n, const char *newpath, int replace)
 {
     char leaf[FS_NAME_MAX];
+    FS_LOCKED();
     fsnode_t *dir = resolve(newpath, 1, leaf, sizeof leaf), *dst, *a;
     int rc;
     if (n->backing != FSB_DISK || !n->vol || !n->vol->rename || !n->parent) return -1;
@@ -391,6 +421,34 @@ int fs_rename(fsnode_t *n, const char *newpath, int replace)
         for (pp = &dir->child; *pp; pp = &(*pp)->sibling) ;
         *pp = n;
     }
+    return 0;
+}
+
+/* Renames or moves a RAM node. The node itself moves, so handles, sections and directory watches that hold it stay
+ * valid. `replaced` is the other node that has the new name (0: none); one that is still open goes on its last close.
+ * -1: no such target directory, or into the node's own subtree; -4: policy. */
+int fs_move(fsnode_t *n, const char *newpath, fsnode_t *replaced)
+{
+    char leaf[FS_NAME_MAX];
+    FS_LOCKED();
+    fsnode_t *dir = resolve(newpath, 1, leaf, sizeof leaf), *a, **pp;
+    const uint32_t what = n->is_dir ? 0x2u : 0x1u;
+    if (n->backing == FSB_DISK || !n->parent || !dir || !dir->is_dir || !leaf[0] || dir->readonly || dir->backing != n->backing)
+        return -1;
+    for (a = dir; a; a = a->parent) if (a == n) return -1;
+    if (fs_policy_denied(n, FS_OP_DELETE) || fs_policy_denied(dir, FS_OP_CREATE)) return -4;
+    if (replaced) {
+        if (fs_policy_denied(replaced, FS_OP_DELETE)) return -4;
+        if (replaced->open_count) replaced->delete_pending = 1;
+        else if (fs_remove_checked(replaced)) return -4;
+    }
+    fs_notify(n, 4 /* FILE_ACTION_RENAMED_OLD_NAME */, what);
+    detach(n);
+    memcpy(n->name, leaf, strlen(leaf) + 1);
+    n->parent = dir;
+    for (pp = &dir->child; *pp; pp = &(*pp)->sibling) ;
+    *pp = n;
+    fs_notify(n, 5 /* FILE_ACTION_RENAMED_NEW_NAME */, what);
     return 0;
 }
 

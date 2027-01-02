@@ -288,6 +288,52 @@ static void play(uint32_t frames)
     }
 }
 
+/* The headphones' buttons arrive as reports of a consumer-control device; one bit per key. */
+static void buttons(void)
+{
+    static const uint8_t unit_info[11] = { 0x20, 0x11, 0x0e, 0x01, 0xff, 0x30, 0xff, 0xff, 0xff, 0xff, 0xff };
+    static const uint8_t vendor[10] = { 0x30, 0x11, 0x0e, 0x01, 0x48, 0x00, 0x00, 0x19, 0x58, 0x10 };
+    static const uint8_t other_profile[4] = { 0x40, 0x12, 0x34, 0x00 };
+    static const struct { uint8_t operation, report, response; } press[] = {
+        { 0x44, 0x01, 0x09 }, { 0xc4, 0x00, 0x09 }, { 0x46, 0x01, 0x09 }, { 0xc6, 0x00, 0x09 },
+        { 0x4b, 0x02, 0x09 }, { 0xcb, 0x00, 0x09 }, { 0x4c, 0x04, 0x09 }, { 0xcc, 0x00, 0x09 },
+        { 0x45, 0x08, 0x09 }, { 0x41, 0x18, 0x09 }, { 0xc5, 0x10, 0x09 }, { 0xc1, 0x00, 0x09 },
+        { 0x42, 0x20, 0x09 }, { 0xc2, 0x00, 0x09 }, { 0x43, 0x40, 0x09 }, { 0xc3, 0x00, 0x09 },
+    };
+    unsigned i;
+    int inputs;
+    CHECK(sim.hs_avctp_open && sim.attached == 1 && sim.hid_desc_len > 20);
+    for (i = 0; i < sizeof press / sizeof press[0]; ++i) {
+        sim_headset_button(&sim, press[i].operation);
+        sim_run(&sim, 1);
+        CHECK(sim.inputs == (int)i + 1 && sim.last_report_len == 1 && sim.last_report[0] == press[i].report);
+        CHECK(sim.hs_responses == i + 1 && sim.hs_response_length == 8 && sim.hs_response[0] == 0x02 &&
+              sim.hs_response[3] == press[i].response && sim.hs_response[6] == press[i].operation);
+    }
+    inputs = sim.inputs;
+    sim_headset_button(&sim, 0x30);                      /* a key we have no use for */
+    sim_run(&sim, 1);
+    CHECK(sim.inputs == inputs && sim.hs_response[3] == 0x08);
+    sim_headset_command(&sim, unit_info, sizeof unit_info);
+    sim_run(&sim, 1);
+    CHECK(sim.hs_response[0] == 0x22 && sim.hs_response[3] == 0x0c && sim.hs_response[5] == 0x30 &&
+          sim.hs_response[7] == 0x48);
+    sim_headset_command(&sim, vendor, sizeof vendor);    /* metadata: not offered */
+    sim_run(&sim, 1);
+    CHECK(sim.hs_response[0] == 0x32 && sim.hs_response[3] == 0x08);
+    sim_headset_command(&sim, other_profile, sizeof other_profile);
+    sim_run(&sim, 1);
+    CHECK(sim.hs_response_length == 3 && sim.hs_response[0] == 0x43 && sim.inputs == inputs);
+}
+
+static int contains(const uint8_t *p, uint32_t n, const uint8_t *q, uint32_t k)
+{
+    uint32_t i;
+    for (i = 0; i + k <= n; ++i)
+        if (!memcmp(p + i, q, k)) return 1;
+    return 0;
+}
+
 static void headphones(void)
 {
     struct bt_device_info d;
@@ -310,8 +356,10 @@ static void headphones(void)
     sim_headset_suspends(&sim);
     sim_run(&sim, 1);
     CHECK(sim.audio_stops == 1 && bt_audio_write(stack, sim.audio_id, silent, 1) == 0);
+    buttons();                                           /* this time the host opened the channel */
     CHECK(bt_disconnect(stack, &d.addr) == BT_OK);
     sim_run(&sim, 3);
+    CHECK(sim.detached == 1);
     /* After a restart the stored key is used and the stream comes back. */
     n = sim.blob_len;
     CHECK(n > 8);
@@ -322,11 +370,27 @@ static void headphones(void)
     power_on();
     CHECK(find("Headphones", &d) && (d.flags & BT_DEV_AUDIO) && (d.flags & BT_DEV_BONDED));
     CHECK(bt_connect(stack, &d.addr) == BT_OK);
+    for (n = 0; n < 30 && !sim.hs_started; ++n) sim_run(&sim, 1);
+    sim_headset_searches(&sim);                          /* and this time the headphones do, after looking */
+    sim_headset_opens_buttons(&sim);
     sim_run(&sim, 30);
     CHECK(sim.hs_started && sim.audio_starts == 1);
+    CHECK(sim.hs_sdp_done && sim.hs_sdp_parts > 1);
+    {
+        static const uint8_t target[] = { 0x19, 0x11, 0x0c }, psm[] = { 0x19, 0x01, 0x00, 0x09, 0x00, 0x17 };
+        static const uint8_t source[] = { 0x19, 0x11, 0x0a };
+        CHECK(contains(sim.hs_sdp, sim.hs_sdp_length, target, sizeof target));
+        CHECK(contains(sim.hs_sdp, sim.hs_sdp_length, psm, sizeof psm));
+        CHECK(!contains(sim.hs_sdp, sim.hs_sdp_length, source, sizeof source));   /* not asked for */
+        CHECK(sim.hs_sdp[0] == 0x35 && sim.hs_sdp[1] + 2u == sim.hs_sdp_length);
+    }
+    CHECK(sim.hs_avctp_open && sim.attached == 1);
+    sim_headset_button(&sim, 0x44);
+    sim_run(&sim, 1);
+    CHECK(sim.inputs == 1 && sim.last_report[0] == 1);
     CHECK(bt_power(stack, 0) == BT_OK);                  /* switching the radio off ends the stream */
     sim_run(&sim, 2);
-    CHECK(sim.audio_stops == 1);
+    CHECK(sim.audio_stops == 1 && sim.detached == 1);
 }
 
 int main(void)

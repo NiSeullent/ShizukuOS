@@ -4,6 +4,7 @@
  * unhandled exceptions when no user-mode dispatcher is registered).
  */
 #include "proc_internal.h"
+#include "vm_swap.h"
 #include "auth_policy.h"
 #include "setup_native_sys.h"
 #include "../kcommon/nt_sched_policy.h"
@@ -11,10 +12,8 @@
 extern void enter_user(uint64_t rip, uint64_t rsp, uint64_t arg, uint64_t arg2);
 extern void vm_set_demand_range(uint64_t lo, uint64_t hi);
 
-#define MAX_PROCS 64                    /* a dead process's slot is recycled once no thread or handle refers to it (ipc_core.c) */
 #define USER_STACK_BYTES (1024 * 1024)
 #define TEB_BYTES 0x2000
-#define PEB_BYTES 0x1000
 
 static process_t procs[MAX_PROCS + 1];
 static unsigned char reserved_slots[MAX_PROCS + 1];
@@ -31,6 +30,7 @@ void __attribute__((weak)) midi_process_teardown(process_t *p) { (void)p; }     
 void __attribute__((weak)) camera_process_teardown(process_t *p) { (void)p; }       /* stops its camera (camera.c) */
 void __attribute__((weak)) pad_process_teardown(process_t *p) { (void)p; }          /* stops its rumble (pad.c) */
 void __attribute__((weak)) setup_native_process_teardown(process_t *p) { (void)p; } /* no native service when not linked */
+void __attribute__((weak)) shvm_process_teardown(process_t *p) { (void)p; }         /* guest memory views (shvm.c) */
 void __attribute__((weak)) shz_box_process_teardown(process_t *p) { (void)p; }   /* ends and wipes a sandbox box (box.c) */
 static uint64_t next_cid = 4;       /* process and thread ids share one namespace (NT's client-id table): unique ids */
 static uint64_t alloc_client_id(void)
@@ -302,6 +302,7 @@ void process_teardown(process_t *p)
     camera_process_teardown(p);
     pad_process_teardown(p);
     setup_native_process_teardown(p);
+    shvm_process_teardown(p);                   /* guest pages belong to the machine, not to this address space */
     handles_close_all(p);
     shz_box_process_teardown(p);                /* after the handles: a box's files can then be wiped */
     if (p->token) {                             /* the primary token (sysk32_sec.c) */
@@ -476,6 +477,10 @@ int user_page_fault(struct regs *r, uint64_t addr)
     if (!p)
         return 0;
     ++p->page_faults;                                   /* PROCESS_MEMORY_COUNTERS.PageFaultCount */
+    const uint64_t flags = irq_save();
+    sti();                                              /* a ring-3 frame holds no kernel lock: compress preemptibly */
+    vm_keep_reserve();
+    irq_restore(flags);
     st = user_fault_in(p, addr, (r->error & 2) != 0, (r->error & 16) != 0);
     if (st == 0)
         return 1;                                       /* page populated; restart the instruction */

@@ -55,6 +55,7 @@ pub const ALL: &[Program] = &[
     p("record", "화면 녹화", "C:\\SHZ\\SYS64\\SNIP.EXE", "/record", "record video gif 녹화 화면 동영상", false),
     p("sudoku", "스도쿠", "C:\\SHZ\\SYS64\\SUDOKU.EXE", "", "sudoku puzzle 퍼즐 게임", false),
     p("cliphist", "클립보드 기록", "C:\\SHZ\\SYS64\\CLIPHIST.EXE", "", "clipboard history paste 클립보드 붙여넣기 복사 기록", false),
+    p("vm", "가상 머신", "C:\\SHZ\\SYS64\\SHZVM.EXE", "", "vm virtual machine iso linux 가상머신 가상 머신 리눅스", false),
     p("ease", "손쉬운 사용", "C:\\SHZ\\SYS64\\EASE.EXE", "", "accessibility magnifier zoom invert night light sticky keys mouse keyboard 접근성 돋보기 확대 색 반전 회색조 야간 조명 고정 키 마우스 키보드 왼손", false),
     p("events", "이벤트 뷰어", "C:\\SHZ\\SYS64\\EVENTS.EXE", "", "events eventvwr viewer log crash security 이벤트 로그 오류 충돌 문제 로그인 기록", false),
     p("terminal", "터미널", "C:\\SHZ\\SYS64\\CMD.EXE", "", "terminal cmd console 명령 콘솔", false),

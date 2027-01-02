@@ -24,6 +24,7 @@ DISK_BYTES = 2 << 30
 ESP_BYTES = 2304 << 20
 MAX_JSON = 4 << 20
 PUBLIC_ARCHIVE_MAX = 512 << 20  # the public installer bound, boot_profile/native_installer_capacity.h
+PUBLIC_ESP_MAX = 1 << 30   # expanded ESP: the factory system and two 256 MiB update slots (abi/shz_slot.h)
 # INSTALL.IMG and the archives nested in it (SYSTEM.ARC) are each inspected, so the
 # summed bytes can reach twice the installer bound.
 PUBLIC_NESTED_WORK_MAX = 2 * PUBLIC_ARCHIVE_MAX
@@ -732,7 +733,7 @@ def require_public_payload(manifest, receipt, install_bytes):
             need(not private_member(name),'private native/Windows installer member refused')
             if data.startswith(b'SHZARC01'):inspect(data,depth+1)
             elif data.startswith(b'SHZSIMG1'):
-                view=SparseView(data);need(view.size<=512<<20,'native-size sparse ESP refused by development public profile')
+                view=SparseView(data);need(view.size<=PUBLIC_ESP_MAX,'native-size sparse ESP refused by development public profile')
                 if name.endswith('/ESP.SIM'):
                     need(manifest.get('esp',{}).get('bytes')==view.size and manifest.get('esp',{}).get('sha256')==view.digest,'public sparse ESP differs from manifest')
                 public_sparse_members(view)
