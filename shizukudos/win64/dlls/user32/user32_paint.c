@@ -523,7 +523,11 @@ int u32_metric(int index)
     case SM_CMOUSEBUTTONS: return (u32_input_info() & SHZ_INFO_MOUSE) ? 3 : 0;
     case SM_MOUSEWHEELPRESENT: return (u32_input_info() & SHZ_INFO_WHEEL) != 0;
     case SM_MOUSEHORIZONTALWHEELPRESENT: return 0;
-    case SM_SWAPBUTTON: return 0;
+    case SM_SWAPBUTTON: {
+        int on = 0;
+        u32_param(SHZ_PARAM_SWAP_BUTTONS, 0, 0, &on);
+        return on;
+    }
     case SM_CXMIN: return 112;
     case SM_CYMIN: return 27;
     case SM_CXSIZE: case SM_CYSIZE: return 18;
@@ -618,8 +622,30 @@ DLLAPI BOOL WINAPI SystemParametersInfoW(UINT action, UINT param, PVOID pv, UINT
         m->iMenuWidth = 18; m->iMenuHeight = 19; m->lfMenuFont = lf; m->lfStatusFont = lf; m->lfMessageFont = lf;
         return TRUE;
     }
+    case SPI_GETKEYBOARDDELAY: case SPI_GETKEYBOARDSPEED: case SPI_GETMOUSESPEED: {
+        int v = 0;
+        if (!pv) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        if (!u32_param(action == SPI_GETKEYBOARDDELAY ? SHZ_PARAM_KEY_DELAY :
+                       action == SPI_GETKEYBOARDSPEED ? SHZ_PARAM_KEY_SPEED : SHZ_PARAM_MOUSE_SPEED, 0, 0, &v)) return FALSE;
+        if (action == SPI_GETKEYBOARDSPEED) *(DWORD *)pv = (DWORD)v;
+        else *(INT *)pv = v;
+        return TRUE;
+    }
+    case SPI_SETKEYBOARDDELAY: return u32_param(SHZ_PARAM_KEY_DELAY, (int)param, 1, 0);
+    case SPI_SETKEYBOARDSPEED: return u32_param(SHZ_PARAM_KEY_SPEED, (int)param, 1, 0);
+    case SPI_SETMOUSESPEED: return u32_param(SHZ_PARAM_MOUSE_SPEED, (int)(INT_PTR)pv, 1, 0);   /* the value itself */
+    case SPI_SETMOUSEBUTTONSWAP: return u32_param(SHZ_PARAM_SWAP_BUTTONS, param != 0, 1, 0);
+    case SPI_GETSTICKYKEYS: case SPI_SETSTICKYKEYS: {
+        STICKYKEYS *k = pv;
+        int on = 0;
+        if (!k || k->cbSize != sizeof *k) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        if (action == SPI_SETSTICKYKEYS)
+            return u32_param(SHZ_PARAM_STICKY_KEYS, (k->dwFlags & SKF_STICKYKEYSON) != 0, 1, 0);
+        if (!u32_param(SHZ_PARAM_STICKY_KEYS, 0, 0, &on)) return FALSE;
+        k->dwFlags = SKF_AVAILABLE | (on ? SKF_STICKYKEYSON : 0);
+        return TRUE;
+    }
     default:
-        (void)param;
         SetLastError(ERROR_NOT_SUPPORTED);
         return FALSE;
     }
