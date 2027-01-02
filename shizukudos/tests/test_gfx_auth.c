@@ -40,6 +40,7 @@ int k64_cmdline_has(const char *s){(void)s;return 0;}
 int32_t k64_pad_syscall(process_t *cur,shz_input_t *in){(void)cur;(void)in;return STATUS_NOT_SUPPORTED;}
 void kprintf(const char *format,...){(void)format;}
 void gfx_fb_present(int x,int y,int w,int h){(void)x;(void)y;(void)w;(void)h;}
+void gfx_fb_show(int x,int y,int w,int h){(void)x;(void)y;(void)w;(void)h;}
 void gfx_text(uint32_t *p,int stride,int w,int h,int x,int y,const uint16_t *s,unsigned n,uint32_t rgb,int a,int b,int c,int d)
 {(void)p;(void)stride;(void)w;(void)h;(void)x;(void)y;(void)s;(void)n;(void)rgb;(void)a;(void)b;(void)c;(void)d;}
 int gfx_text_width(const uint16_t *s,unsigned n){(void)s;return (int)n*8;}

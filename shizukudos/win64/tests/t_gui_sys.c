@@ -636,7 +636,16 @@ static void test_display(void)
     dm.dmSize = sizeof dm;
     CHECK(EnumDisplaySettingsW(0, ENUM_CURRENT_SETTINGS, &dm) && (int)dm.dmPelsWidth == sw && (int)dm.dmPelsHeight == sh && dm.dmBitsPerPel == 32,
           "EnumDisplaySettingsW: the current mode (the screen size), 32 bpp");
-    CHECK(!EnumDisplaySettingsW(0, 1, &dm), "exactly one mode is listed");
+    {
+        DEVMODEW m;
+        DWORD i;
+        int listed = 0;
+        memset(&m, 0, sizeof m);
+        m.dmSize = sizeof m;
+        for (i = 0; i < 64 && EnumDisplaySettingsW(0, i, &m); ++i)
+            if ((int)m.dmPelsWidth == sw && (int)m.dmPelsHeight == sh) listed = 1;
+        CHECK(listed && i > 1 && i < 64, "the mode list ends and contains the current mode");
+    }
     CHECK(ChangeDisplaySettingsW(&dm, 0) == DISP_CHANGE_SUCCESSFUL, "ChangeDisplaySettingsW to the current mode succeeds");
     dm.dmPelsWidth = (DWORD)sw + 16;
     CHECK(ChangeDisplaySettingsW(&dm, CDS_TEST) == DISP_CHANGE_BADMODE, "any other mode is DISP_CHANGE_BADMODE");

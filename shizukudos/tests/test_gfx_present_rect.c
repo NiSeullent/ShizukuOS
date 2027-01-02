@@ -20,7 +20,7 @@ static void record_present(int x, int y, int w, int h)
     ++calls;
     recorded[0] = x; recorded[1] = y; recorded[2] = w; recorded[3] = h;
 }
-static const gfx_backend_t recording_backend = {"host recording", 0, NULL, record_present};
+static const gfx_backend_t recording_backend = {"host recording", 0, NULL, record_present, NULL, NULL};
 
 static void check_rectangle(int x, int y, int w, int h, int ready)
 {

@@ -20,6 +20,9 @@ extern const uint64_t isr_stub_table[256];
 #ifdef SHZ_STANDALONE
 extern void standalone_eoi(void);
 extern void standalone_eoi_irq(unsigned vector);
+extern int standalone_irq_spurious(unsigned vector);
+static uint64_t spurious_irqs;
+uint64_t arch_spurious_irqs(void) { return spurious_irqs; }
 #endif
 
 struct __attribute__((packed)) dtr { uint16_t limit; uint64_t base; };
@@ -211,6 +214,12 @@ void isr_dispatch(struct regs *r)
     /* Emergency IST frames cannot pass through driver/user recovery hooks:
      * those hooks may wait or dispatch on a stack shared by later interrupts. */
     if (r->vector == 2 || r->vector == 8) goto fatal_exception;
+#ifdef SHZ_STANDALONE
+    if ((r->vector == VEC_TIMER + 7 || r->vector == VEC_TIMER + 15) && standalone_irq_spurious(r->vector)) {
+        ++spurious_irqs;                    /* no device asked for it: nothing to run, nothing to fail over */
+        return;
+    }
+#endif
     switch (r->vector) {
     case VEC_TIMER:
         if (pma_sched_trace_enabled) pma_sched_trace_irq(r->rip, r->rflags);
