@@ -55,3 +55,5 @@ The window app on an installed system: `shizukudos/tests/installed_vm.py` with `
 - Intel VT-x is **not implemented**: on an Intel processor the app says virtual machines are unavailable.
 - One virtual processor per machine, no USB, no 3D acceleration, no shared folders or clipboard.
 - Without an installation, `C:` is memory and cannot hold a saved state of a large guest.
+- Seen once in eight tries on 2 Jan 2027: after resuming a machine saved at its shell prompt, typed keys did not
+  show. Seven other resumes took input; cause not found.
