@@ -12,6 +12,7 @@
  * Entry: the project CRT's ShzStart (shizukudos/win64/crt/shzcrt.c) parses the command line and calls main().
  * No OS version query is made anywhere; this binary identifies itself only via ShzShellBuildId.
  */
+#include "../../../shizukudos/abi/shz_slot.h"
 #include "shzcrt.h"
 #include "shell.h"
 #include "wallpaper.h"
@@ -115,10 +116,24 @@ void ShzShellCleanup(void)
 /* The signed-in session belongs to the ShizukuOS shell (SHZSHELL.EXE, built from shell/) when the image has it. This
  * process is the one the kernel admitted as the logon child, so it stays, without windows, until that shell ends and
  * passes its exit code on. -1: there is no new shell to run and this process carries on as the desktop. */
+static int StartedForRecovery(void)
+{
+    typedef LONG (WINAPI *query_fn)(ULONG, ULONG64, void *, ULONG64);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    query_fn query = ntdll ? (query_fn)(void *)GetProcAddress(ntdll, "NtShzUpdate") : NULL;
+    shz_update_status_t s;
+    memset(&s, 0, sizeof s);
+    return query && !query(SHZ_UPDATE_QUERY, 0, &s, sizeof s) && (s.flags & SHZ_UPDATE_F_RECOVERY);
+}
+
 static int RunNewShell(void)
 {
-    static const WCHAR image[] = L"C:\\SHZ\\SYS64\\SHZSHELL.EXE";
-    WCHAR command[] = L"SHZSHELL.EXE";
+    static const WCHAR shell_image[] = L"C:\\SHZ\\SYS64\\SHZSHELL.EXE";
+    static const WCHAR recovery_image[] = L"C:\\SHZ\\SYS64\\SHZRECOVERY.EXE";
+    WCHAR shell_command[] = L"SHZSHELL.EXE", recovery_command[] = L"SHZRECOVERY.EXE recovery";
+    const int recovery = StartedForRecovery() && GetFileAttributesW(recovery_image) != INVALID_FILE_ATTRIBUTES;
+    const WCHAR *image = recovery ? recovery_image : shell_image;   /* recovery: the tools instead of the desktop */
+    WCHAR *command = recovery ? recovery_command : shell_command;
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     DWORD code = 1;

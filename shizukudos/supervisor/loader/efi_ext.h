@@ -12,6 +12,7 @@
 #define EFI_ALLOCATE_ADDRESS 2
 #define EFI_MEM_LOADER_DATA 2
 #define EFI_FILE_MODE_READ 1ull
+#define EFI_FILE_MODE_WRITE 2ull
 #define EFI_NOT_FOUND (EFI_ERROR_BIT | 14)
 
 typedef EFI_STATUS (EFIAPI *EFI_ALLOCATE_PAGES_FN)(uint32_t type, uint32_t memory_type, size_t pages, uint64_t *address);

@@ -65,7 +65,7 @@ DEFAULT_CSMWRAP = SHZ_BUILD / "csm" / "CSMWRAP.EFI"
 CSMWRAP_RECEIPT = SHZ_BUILD / "csm" / "build-result.json"
 DEFAULT_SETUP_DIR = SHZ_BUILD / "install-media"  # install/mkpayload.py --out (agent I1's payload, shipped answer file)
 SETUP_MAIN = "INSTALL.IMG"                        # initial RAM archive: Win64 runtime + SHZSETUP.EXE + answer + payload
-PUBLIC_INSTALLER_MAX = 256 << 20                   # boot_profile/native_installer_capacity.h, public loader
+PUBLIC_INSTALLER_MAX = 512 << 20                   # boot_profile/native_installer_capacity.h, public loader
 SETUP_ISO_DIR = "SHZ/SETUP"
 K64_FILES = {  # name on the media -> build output
     "BOOT.ELF": SHZ_BUILD / "kernel64s" / "boot.elf",
