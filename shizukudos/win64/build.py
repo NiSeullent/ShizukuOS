@@ -765,7 +765,8 @@ def main():
         "crt": {"sha256": sha256_file(crt_obj), "command": [str(x) for x in crt_cmd], "fresh_compiles": 1},
         "ntdll": {"sha256": sha256_file(ntdll), "exports": len(ntdll_names) + len(syscall_list()) * 2},
         "kernel32": {"sha256": sha256_file(k32), "exports": len(k32_names)},
-        "modules": {n: {"sha256": native_module_sha256[n], "exports": len(m["exports"]), "base": hex(m["base"])}
+        "modules": {n: {"file": m["dll"].name, "sha256": native_module_sha256[n], "exports": len(m["exports"]),
+                        "base": hex(m["base"])}
                     for n, m in modules.items() if n not in overrides},
         "native_modules_superseded": {n: {"sha256": native_module_sha256[n], "exports": len(modules[n]["exports"]),
                                          "replacement": "wineport", "packaged": False}
