@@ -16,7 +16,11 @@
 #include "nt.h"
 #include <delayloadhandler.h>
 
-#define IMAGE_ORDINAL_FLAG64 0x8000000000000000ull
+#ifdef __i386__
+#define SHZ_ORDINAL_FLAG 0x80000000u
+#else
+#define SHZ_ORDINAL_FLAG 0x8000000000000000ull
+#endif
 #define DL_DONT_RESOLVE_DLL_REFERENCES 0x00000001u      /* Flags bit the caller sets to skip the failure hook */
 
 NTSTATUS NTAPI LdrLoadDll(PWSTR, PULONG, SHZ_UNICODE_STRING *, PVOID *);
@@ -63,9 +67,9 @@ SHZ_EXPORT PVOID NTAPI LdrResolveDelayLoadedAPI(PVOID ParentModuleBase, PCIMAGE_
                                                 PIMAGE_THUNK_DATA thunk, ULONG flags)
 {
     const uint8_t *base = ParentModuleBase;
-    IMAGE_THUNK_DATA64 *iat = (IMAGE_THUNK_DATA64 *)(base + desc->ImportAddressTableRVA);
-    const IMAGE_THUNK_DATA64 *int_tbl = (const IMAGE_THUNK_DATA64 *)(base + desc->ImportNameTableRVA);
-    const long index = (IMAGE_THUNK_DATA64 *)thunk - iat;
+    IMAGE_THUNK_DATA *iat = (IMAGE_THUNK_DATA *)(base + desc->ImportAddressTableRVA);
+    const IMAGE_THUNK_DATA *int_tbl = (const IMAGE_THUNK_DATA *)(base + desc->ImportNameTableRVA);
+    const long index = (IMAGE_THUNK_DATA *)thunk - iat;
     NTSTATUS st;
     PVOID module, proc = 0;
     ULONGLONG want;
@@ -77,7 +81,7 @@ SHZ_EXPORT PVOID NTAPI LdrResolveDelayLoadedAPI(PVOID ParentModuleBase, PCIMAGE_
     if (!module) { ShzLoaderUnlock(); goto failed_dll; }
     if (index < 0) { ShzLoaderUnlock(); st = STATUS_INVALID_PARAMETER; goto failed; }
     want = int_tbl[index].u1.Ordinal;
-    if (want & IMAGE_ORDINAL_FLAG64) {
+    if (want & SHZ_ORDINAL_FLAG) {
         st = LdrGetProcedureAddress(module, 0, (ULONG)(want & 0xffff), &proc);
     } else {
         const IMAGE_IMPORT_BY_NAME *ibn = (const IMAGE_IMPORT_BY_NAME *)(base + (DWORD)want);
@@ -115,8 +119,8 @@ failed:
         info.TargetDllName = (LPCSTR)(base + desc->DllNameRVA);
         info.TargetModuleBase = module;
         info.LastError = (ULONG)RtlNtStatusToDosError(st);
-        want = ((const IMAGE_THUNK_DATA64 *)(base + desc->ImportNameTableRVA))[index >= 0 ? index : 0].u1.Ordinal;
-        if (want & IMAGE_ORDINAL_FLAG64) info.TargetApiDescriptor.Description.Ordinal = (ULONG)(want & 0xffff);
+        want = ((const IMAGE_THUNK_DATA *)(base + desc->ImportNameTableRVA))[index >= 0 ? index : 0].u1.Ordinal;
+        if (want & SHZ_ORDINAL_FLAG) info.TargetApiDescriptor.Description.Ordinal = (ULONG)(want & 0xffff);
         else { info.TargetApiDescriptor.ImportDescribedByName = 1;
                info.TargetApiDescriptor.Description.Name = (LPCSTR)((const IMAGE_IMPORT_BY_NAME *)(base + (DWORD)want))->Name; }
         proc = dll_hook(DELAYLOAD_GPA_FAILURE, &info);
@@ -141,12 +145,12 @@ SHZ_EXPORT NTSTATUS NTAPI LdrResolveDelayLoadsFromDll(PVOID ParentModuleBase, LP
 {
     const uint8_t *base = ParentModuleBase;
     const IMAGE_DOS_HEADER *dos = ParentModuleBase;
-    const IMAGE_NT_HEADERS64 *nt;
+    const IMAGE_NT_HEADERS *nt;
     const IMAGE_DATA_DIRECTORY *dd;
     const IMAGE_DELAYLOAD_DESCRIPTOR *d;
     (void)Flags;
     if (!base || !TargetDllName || dos->e_magic != IMAGE_DOS_SIGNATURE) return STATUS_INVALID_PARAMETER;
-    nt = (const IMAGE_NT_HEADERS64 *)(base + dos->e_lfanew);
+    nt = (const IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
     dd = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
     if (!dd->VirtualAddress || !dd->Size) return STATUS_SUCCESS;
     for (d = (const IMAGE_DELAYLOAD_DESCRIPTOR *)(base + dd->VirtualAddress); d->DllNameRVA; ++d) {
@@ -161,8 +165,8 @@ SHZ_EXPORT NTSTATUS NTAPI LdrResolveDelayLoadsFromDll(PVOID ParentModuleBase, LP
         }
         if (!match) continue;
         {
-            IMAGE_THUNK_DATA64 *iat = (IMAGE_THUNK_DATA64 *)(base + d->ImportAddressTableRVA);
-            const IMAGE_THUNK_DATA64 *intt = (const IMAGE_THUNK_DATA64 *)(base + d->ImportNameTableRVA);
+            IMAGE_THUNK_DATA *iat = (IMAGE_THUNK_DATA *)(base + d->ImportAddressTableRVA);
+            const IMAGE_THUNK_DATA *intt = (const IMAGE_THUNK_DATA *)(base + d->ImportNameTableRVA);
             unsigned k;
             for (k = 0; intt[k].u1.Ordinal; ++k)
                 if (!LdrResolveDelayLoadedAPI(ParentModuleBase, d, 0, 0, (PIMAGE_THUNK_DATA)&iat[k], Flags))

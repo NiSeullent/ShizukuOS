@@ -8,10 +8,10 @@ static int in_range(uint64_t off, uint64_t len, uint64_t limit) { return off <= 
 static int pow2(uint32_t v) { return v && !(v & (v - 1)); }
 static uint32_t align_up(uint32_t v, uint32_t a) { return (uint32_t)(((uint64_t)v + a - 1) & ~(uint64_t)(a - 1)); }
 
-int pe_parse(const uint8_t *f, uint64_t size, pe_info_t *o)
+static int parse(const uint8_t *f, uint64_t size, pe_info_t *o, int x86)
 {
     uint64_t nt, opt, sec;
-    uint32_t i, j, hdr_end, opt_size, nrva;
+    uint32_t i, j, hdr_end, opt_size, nrva, opt_fixed;
     uint16_t nsec;
     *o = (pe_info_t){0};
     if (size < 64) return PE_E_TRUNCATED;
@@ -19,17 +19,19 @@ int pe_parse(const uint8_t *f, uint64_t size, pe_info_t *o)
     nt = rd32(f + 0x3c);
     if (nt < 64 || !in_range(nt, 24, size)) return PE_E_TRUNCATED;
     if (f[nt] != 'P' || f[nt + 1] != 'E' || f[nt + 2] || f[nt + 3]) return PE_E_NT_SIG;
-    if (rd16(f + nt + 4) != 0x8664) return PE_E_MACHINE;            /* AMD64 only: not ARM64, not x86 */
+    if (rd16(f + nt + 4) != (x86 ? 0x14c : 0x8664)) return PE_E_MACHINE;  /* exactly the caller's: never ARM64 */
+    o->is32 = x86;
+    opt_fixed = x86 ? 96 : 112;                                     /* optional header up to the data directories */
     nsec = rd16(f + nt + 6);
     opt_size = rd16(f + nt + 20);
     o->characteristics = rd16(f + nt + 22);
     if (!nsec || nsec > PE_MAX_SECTIONS) return PE_E_SECTIONS;
     if (!(o->characteristics & 0x0002)) return PE_E_HEADERS;        /* not IMAGE_FILE_EXECUTABLE_IMAGE */
     opt = nt + 24;
-    if (opt_size < 112 || !in_range(opt, opt_size, size)) return PE_E_OPT_SIZE;
-    if (rd16(f + opt) != 0x20b) return PE_E_MAGIC;
+    if (opt_size < opt_fixed || !in_range(opt, opt_size, size)) return PE_E_OPT_SIZE;
+    if (rd16(f + opt) != (x86 ? 0x10b : 0x20b)) return PE_E_MAGIC;
     o->entry_rva = rd32(f + opt + 16);
-    o->image_base = rd64(f + opt + 24);
+    o->image_base = x86 ? rd32(f + opt + 28) : rd64(f + opt + 24);
     o->section_alignment = rd32(f + opt + 32);
     o->file_alignment = rd32(f + opt + 36);
     o->major_os = rd16(f + opt + 40);
@@ -39,16 +41,16 @@ int pe_parse(const uint8_t *f, uint64_t size, pe_info_t *o)
     o->checksum = rd32(f + opt + 64);
     o->subsystem = rd16(f + opt + 68);
     o->dll_characteristics = rd16(f + opt + 70);
-    o->stack_reserve = rd64(f + opt + 72);
-    o->stack_commit = rd64(f + opt + 80);
-    o->heap_reserve = rd64(f + opt + 88);
-    o->heap_commit = rd64(f + opt + 96);
-    nrva = rd32(f + opt + 108);
+    o->stack_reserve = x86 ? rd32(f + opt + 72) : rd64(f + opt + 72);
+    o->stack_commit = x86 ? rd32(f + opt + 76) : rd64(f + opt + 80);
+    o->heap_reserve = x86 ? rd32(f + opt + 80) : rd64(f + opt + 88);
+    o->heap_commit = x86 ? rd32(f + opt + 84) : rd64(f + opt + 96);
+    nrva = rd32(f + opt + opt_fixed - 4);
     if (nrva > 16) nrva = 16;
-    if (opt_size < 112 + nrva * 8) return PE_E_OPT_SIZE;
+    if (opt_size < opt_fixed + nrva * 8) return PE_E_OPT_SIZE;
     for (i = 0; i < nrva; ++i) {
-        o->dir_rva[i] = rd32(f + opt + 112 + i * 8);
-        o->dir_size[i] = rd32(f + opt + 116 + i * 8);
+        o->dir_rva[i] = rd32(f + opt + opt_fixed + i * 8);
+        o->dir_size[i] = rd32(f + opt + opt_fixed + 4 + i * 8);
     }
     if (!pow2(o->section_alignment) || !pow2(o->file_alignment) || o->file_alignment < 512 || o->file_alignment > 65536 ||
         o->section_alignment < o->file_alignment)
@@ -59,7 +61,7 @@ int pe_parse(const uint8_t *f, uint64_t size, pe_info_t *o)
         o->low_alignment = 1;
     }
     if (o->image_base & 0xffff) return PE_E_ALIGN;
-    if (o->image_base >= (1ull << 47) || o->image_base + o->size_of_image > (1ull << 47)) return PE_E_ALIGN;
+    if (o->image_base >= (1ull << (x86 ? 32 : 47)) || o->image_base + o->size_of_image > (1ull << (x86 ? 32 : 47))) return PE_E_ALIGN;
     sec = opt + opt_size;
     o->nt_offset = (uint32_t)nt;
     o->section_table_offset = (uint32_t)sec;
@@ -104,6 +106,9 @@ int pe_parse(const uint8_t *f, uint64_t size, pe_info_t *o)
     if (o->entry_rva && o->entry_rva >= o->size_of_image) return PE_E_ENTRY;
     return PE_OK;
 }
+
+int pe_parse(const uint8_t *f, uint64_t size, pe_info_t *o) { return parse(f, size, o, 0); }
+int pe_parse_x86(const uint8_t *f, uint64_t size, pe_info_t *o) { return parse(f, size, o, 1); }
 
 int pe_get_section(const uint8_t *f, const pe_info_t *o, unsigned index, pe_section_t *out)
 {
@@ -278,21 +283,22 @@ int pe_walk_imports(const uint8_t *f, uint64_t size, const pe_info_t *o, pe_impo
         if (pe_read_string(f, size, o, name_rva, dll, sizeof dll)) return PE_E_IMPORT;
         if (!ilt) ilt = iat;
         for (idx = 0;; ++idx) {
+            const uint32_t w = o->is32 ? 4 : 8;                     /* IMAGE_THUNK_DATA32 or 64 */
             uint64_t toff, tavail, thunk;
             int rc;
             if (idx > 262144) return PE_E_IMPORT;
-            if (pe_rva_to_offset(f, size, o, ilt + idx * 8, &toff, &tavail) || tavail < 8) return PE_E_IMPORT;
-            thunk = rd64(f + toff);
+            if (pe_rva_to_offset(f, size, o, ilt + idx * w, &toff, &tavail) || tavail < w) return PE_E_IMPORT;
+            thunk = o->is32 ? rd32(f + toff) : rd64(f + toff);
             if (!thunk) break;
-            if (!in_range(iat + idx * 8, 8, o->size_of_image)) return PE_E_IMPORT;
-            if (thunk >> 63) {
-                rc = fn(ctx, dll, 0, (uint16_t)(thunk & 0xffff), 1, iat + idx * 8);
+            if (!in_range(iat + idx * w, w, o->size_of_image)) return PE_E_IMPORT;
+            if (thunk >> (w * 8 - 1)) {
+                rc = fn(ctx, dll, 0, (uint16_t)(thunk & 0xffff), 1, iat + idx * w);
             } else {
                 const char *sym;
                 uint64_t hoff, havail;
                 if ((thunk >> 31) || pe_rva_to_offset(f, size, o, (uint32_t)thunk, &hoff, &havail) || havail < 3) return PE_E_IMPORT;
                 if (pe_symbol_view(f, size, o, (uint32_t)thunk + 2, &sym)) return PE_E_IMPORT;
-                rc = fn(ctx, dll, sym, rd16(f + hoff), 0, iat + idx * 8);
+                rc = fn(ctx, dll, sym, rd16(f + hoff), 0, iat + idx * w);
             }
             if (rc) return rc;
         }
@@ -447,18 +453,19 @@ int pe_walk_delay_imports(const uint8_t *f, uint64_t size, const pe_info_t *o, p
                 }
         }
         if (!dd.name_rva || !dd.iat_rva || !dd.int_rva || !dd.module_handle_rva) return PE_E_DELAY;
-        if (!in_range(dd.module_handle_rva, 8, o->size_of_image)) return PE_E_DELAY;
+        if (!in_range(dd.module_handle_rva, o->is32 ? 4 : 8, o->size_of_image)) return PE_E_DELAY;
         if (pe_read_string(f, size, o, dd.name_rva, dd.dll, sizeof dd.dll)) return PE_E_DELAY;
         for (idx = 0;; ++idx) {
             uint64_t toff, tavail, thunk;
             int rc;
+            const uint32_t w = o->is32 ? 4 : 8;
             if (idx > 65536) return PE_E_DELAY;
-            if (pe_rva_to_offset(f, size, o, dd.int_rva + idx * 8, &toff, &tavail) || tavail < 8) return PE_E_DELAY;
-            thunk = rd64(f + toff);
+            if (pe_rva_to_offset(f, size, o, dd.int_rva + idx * w, &toff, &tavail) || tavail < w) return PE_E_DELAY;
+            thunk = o->is32 ? rd32(f + toff) : rd64(f + toff);
             if (!thunk) break;
-            if (!in_range((uint64_t)dd.iat_rva + idx * 8, 8, o->size_of_image)) return PE_E_DELAY;
-            if (thunk >> 63) {
-                rc = fn(ctx, &dd, 0, (uint16_t)(thunk & 0xffff), 1, dd.iat_rva + idx * 8);
+            if (!in_range((uint64_t)dd.iat_rva + idx * w, w, o->size_of_image)) return PE_E_DELAY;
+            if (thunk >> (w * 8 - 1)) {
+                rc = fn(ctx, &dd, 0, (uint16_t)(thunk & 0xffff), 1, dd.iat_rva + idx * w);
             } else {
                 const char *sym;
                 uint64_t hoff, havail;
@@ -471,7 +478,7 @@ int pe_walk_delay_imports(const uint8_t *f, uint64_t size, const pe_info_t *o, p
                 }
                 if (pe_rva_to_offset(f, size, o, hn, &hoff, &havail) || havail < 3) return PE_E_DELAY;
                 if (pe_symbol_view(f, size, o, hn + 2, &sym)) return PE_E_DELAY;
-                rc = fn(ctx, &dd, sym, rd16(f + hoff), 0, dd.iat_rva + idx * 8);
+                rc = fn(ctx, &dd, sym, rd16(f + hoff), 0, dd.iat_rva + idx * w);
             }
             if (rc) return rc;
         }
@@ -491,43 +498,72 @@ int pe_load_config(const uint8_t *f, uint64_t size, const pe_info_t *o, pe_load_
 #define LC64(at) ((at) + 8 <= n ? rd64(f + off + (at)) : 0)
 #define LC32(at) ((at) + 4 <= n ? rd32(f + off + (at)) : 0)
 #define LC16(at) ((at) + 2 <= n ? rd16(f + off + (at)) : 0)
-    c->size = n;
-    c->dependent_load_flags = (uint16_t)LC16(0x4e);
-    c->security_cookie = LC64(0x58);
-    c->se_handler_table = LC64(0x60);
-    c->se_handler_count = LC64(0x68);
-    c->guard_cf_check_fptr = LC64(0x70);
-    c->guard_cf_dispatch_fptr = LC64(0x78);
-    c->guard_cf_function_table = LC64(0x80);
-    c->guard_cf_function_count = LC64(0x88);
-    c->guard_flags = LC32(0x90);
-    c->guard_iat_table = LC64(0xa0);
-    c->guard_iat_count = LC64(0xa8);
-    c->guard_longjump_table = LC64(0xb0);
-    c->guard_longjump_count = LC64(0xb8);
-    c->dynamic_value_reloc_table = LC64(0xc0);
-    c->guard_rf_failure_fptr = LC64(0xd8);
-    c->dynamic_value_reloc_offset = LC32(0xe0);
-    c->dynamic_value_reloc_section = (uint16_t)LC16(0xe4);
-    c->guard_rf_verify_sp_fptr = LC64(0xe8);
-    c->guard_ehcont_table = LC64(0x108);
-    c->guard_ehcont_count = LC64(0x110);
-    c->guard_xfg_check_fptr = LC64(0x118);
-    c->guard_xfg_dispatch_fptr = LC64(0x120);
-    c->guard_xfg_table_dispatch_fptr = LC64(0x128);
-    c->guard_memcpy_fptr = LC64(0x138);
-#undef LC64
-#undef LC32
-#undef LC16
+    if (o->is32) {                                                  /* IMAGE_LOAD_CONFIG_DIRECTORY32 */
+        c->size = n;
+        c->dependent_load_flags = (uint16_t)LC16(0x36);
+        c->security_cookie = LC32(0x3c);
+        c->se_handler_table = LC32(0x40);
+        c->se_handler_count = LC32(0x44);
+        c->guard_cf_check_fptr = LC32(0x48);
+        c->guard_cf_dispatch_fptr = LC32(0x4c);
+        c->guard_cf_function_table = LC32(0x50);
+        c->guard_cf_function_count = LC32(0x54);
+        c->guard_flags = LC32(0x58);
+        c->guard_iat_table = LC32(0x68);
+        c->guard_iat_count = LC32(0x6c);
+        c->guard_longjump_table = LC32(0x70);
+        c->guard_longjump_count = LC32(0x74);
+        c->dynamic_value_reloc_table = LC32(0x78);
+        c->guard_rf_failure_fptr = LC32(0x84);
+        c->dynamic_value_reloc_offset = LC32(0x88);
+        c->dynamic_value_reloc_section = (uint16_t)LC16(0x8c);
+        c->guard_rf_verify_sp_fptr = LC32(0x90);
+        c->guard_ehcont_table = LC32(0xa4);
+        c->guard_ehcont_count = LC32(0xa8);
+        c->guard_xfg_check_fptr = LC32(0xac);
+        c->guard_xfg_dispatch_fptr = LC32(0xb0);
+        c->guard_xfg_table_dispatch_fptr = LC32(0xb4);
+        c->guard_memcpy_fptr = LC32(0xbc);
+    } else {
+        c->size = n;
+        c->dependent_load_flags = (uint16_t)LC16(0x4e);
+        c->security_cookie = LC64(0x58);
+        c->se_handler_table = LC64(0x60);
+        c->se_handler_count = LC64(0x68);
+        c->guard_cf_check_fptr = LC64(0x70);
+        c->guard_cf_dispatch_fptr = LC64(0x78);
+        c->guard_cf_function_table = LC64(0x80);
+        c->guard_cf_function_count = LC64(0x88);
+        c->guard_flags = LC32(0x90);
+        c->guard_iat_table = LC64(0xa0);
+        c->guard_iat_count = LC64(0xa8);
+        c->guard_longjump_table = LC64(0xb0);
+        c->guard_longjump_count = LC64(0xb8);
+        c->dynamic_value_reloc_table = LC64(0xc0);
+        c->guard_rf_failure_fptr = LC64(0xd8);
+        c->dynamic_value_reloc_offset = LC32(0xe0);
+        c->dynamic_value_reloc_section = (uint16_t)LC16(0xe4);
+        c->guard_rf_verify_sp_fptr = LC64(0xe8);
+        c->guard_ehcont_table = LC64(0x108);
+        c->guard_ehcont_count = LC64(0x110);
+        c->guard_xfg_check_fptr = LC64(0x118);
+        c->guard_xfg_dispatch_fptr = LC64(0x120);
+        c->guard_xfg_table_dispatch_fptr = LC64(0x128);
+        c->guard_memcpy_fptr = LC64(0x138);
+    #undef LC64
+    #undef LC32
+    #undef LC16
+    }
     {
-        /* every pointer the loader may write through must be an 8-byte slot inside the image */
+        /* every pointer the loader may write through must be a pointer-sized slot inside the image */
+        const uint64_t w = o->is32 ? 4 : 8;
         const uint64_t lo = o->image_base, hi = o->image_base + o->size_of_image;
         const uint64_t slots[] = { c->security_cookie, c->guard_cf_check_fptr, c->guard_cf_dispatch_fptr,
                                    c->guard_xfg_check_fptr, c->guard_xfg_dispatch_fptr, c->guard_xfg_table_dispatch_fptr,
                                    c->guard_rf_failure_fptr, c->guard_rf_verify_sp_fptr, c->guard_memcpy_fptr };
         unsigned k;
         for (k = 0; k < sizeof slots / sizeof slots[0]; ++k)
-            if (slots[k] && (slots[k] < lo || slots[k] > hi - 8 || (slots[k] & 7))) return PE_E_LOADCFG;
+            if (slots[k] && (slots[k] < lo || slots[k] > hi - w || (slots[k] & (w - 1)))) return PE_E_LOADCFG;
         /* tables (read by the CFG/EH-continuation checks): entries of 4 bytes + the stride byte count in GuardFlags */
         {
             const uint64_t stride = 4 + ((c->guard_flags & PE_GUARD_CF_FUNCTION_TABLE_SIZE_MASK) >> PE_GUARD_CF_FUNCTION_TABLE_SIZE_SHIFT);

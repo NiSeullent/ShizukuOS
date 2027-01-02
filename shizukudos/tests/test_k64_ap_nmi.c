@@ -56,6 +56,7 @@ static void __attribute__((noreturn)) shz_exit(unsigned c) { (void)c;longjmp(ter
 #include "../kernel64/smp_boot.c"
 void load_gdt(void *p,uint16_t s) { (void)p;(void)s; }
 void load_idt(void *p) { (void)p; }
+void load_user_segments(uint16_t data,uint16_t fs) { (void)data;(void)fs; }
 void syscall_entry(void) { }
 void kprintf(const char *f,...) { (void)f; }
 void kpanic(const char *f,...) { (void)f;abort(); }

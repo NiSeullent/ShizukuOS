@@ -3,9 +3,9 @@
  * compiled into Kernel64 (freestanding) and into host tests that fuzz it with corrupted
  * images. Every offset and size is checked with overflow-safe arithmetic before use.
  *
- * Scope: Machine == AMD64 (0x8664), PE32+ optional header (0x20b). ARM64/ARM64EC and PE32
- * (x86) images are rejected here on purpose; x86 processes belong to a separate WOW64-style
- * profile.
+ * Scope: pe_parse() takes Machine == AMD64 (0x8664) with a PE32+ optional header (0x20b) and rejects
+ * ARM64/ARM64EC and PE32 (x86) images on purpose. pe_parse_x86() is its counterpart for 32-bit programs
+ * (Machine == I386, PE32 header 0x10b); the walkers below read either, by pe_info_t.is32.
  */
 #ifndef PE_PARSE_H
 #define PE_PARSE_H
@@ -46,9 +46,11 @@ typedef struct {
     /* SectionAlignment == FileAlignment < 4096 ("low alignment"): every section's RVA equals its file offset and
      * the image is mapped as one flat copy of the file (one protection for all pages). */
     int low_alignment;
+    int is32;                                   /* a PE32 (x86) image: 4-byte thunks and load-config pointers */
 } pe_info_t;
 
 int pe_parse(const uint8_t *file, uint64_t size, pe_info_t *info);
+int pe_parse_x86(const uint8_t *file, uint64_t size, pe_info_t *info);
 int pe_get_section(const uint8_t *file, const pe_info_t *info, unsigned index, pe_section_t *out);
 /* Translates an RVA to a file offset when it is backed by file data (headers or raw section
  * data). RVAs inside a section's zero-filled tail return PE_E_RVA. *avail is the number of
@@ -110,6 +112,7 @@ int pe_walk_delay_imports(const uint8_t *file, uint64_t size, const pe_info_t *i
 #define PE_GUARD_CF_FUNCTION_TABLE_SIZE_MASK 0xF0000000u
 #define PE_GUARD_CF_FUNCTION_TABLE_SIZE_SHIFT 28
 #define PE_DEFAULT_SECURITY_COOKIE_64 0x00002B992DDFA232ull
+#define PE_DEFAULT_SECURITY_COOKIE_32 0xBB40E64Eu
 
 typedef struct {
     uint32_t size;                      /* the structure's Size field (0: no load configuration) */

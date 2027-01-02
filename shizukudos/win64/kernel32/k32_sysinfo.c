@@ -281,7 +281,7 @@ K32API BOOL WINAPI VerifyVersionInfoW(LPOSVERSIONINFOEXW vi, DWORD type, DWORDLO
 {
     const uint64_t peb = shz_peb();
     const ULONG major = PEB_OS_MAJOR(peb), minor = PEB_OS_MINOR(peb), build = PEB_OS_BUILD(peb), platform = PEB_OS_PLATFORM(peb);
-    const WORD csd = *(const WORD *)(peb + 0x122);        /* PEB.OSCSDVersion: service pack major in the high byte */
+    const WORD csd = PEB_OS_CSD(peb);                     /* PEB.OSCSDVersion: service pack major in the high byte */
     const ULONG cur[4] = { major, minor, (ULONG)(csd >> 8), (ULONG)(csd & 0xff) };
     static const DWORD comp_bit[4] = { VER_MAJORVERSION, VER_MINORVERSION, VER_SERVICEPACKMAJOR, VER_SERVICEPACKMINOR };
     ULONG req[4];

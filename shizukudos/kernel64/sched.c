@@ -427,6 +427,8 @@ static void schedule(int from_tick)
         if (read_cr3() != want)
             write_cr3(want);
     }
+    if (next->wow) arch_wow_segments(next->teb);             /* 32-bit threads only ever run on the boot CPU */
+    else if (prev->wow) arch_wow_segments(0);
     if (prev->teb || next->teb || (!id && ntdrv_gs_all)) { /* AP contexts never consume BSP driver GS policy */
         prev->user_gs_base = rdmsr(MSR_GS_BASE);
         wrmsr(MSR_GS_BASE, next->user_gs_base);
@@ -576,7 +578,7 @@ void sched_user_offload_check(uint64_t rflags)
     thread_t *t = current;
     int move = 0;
     /* RFLAGS.TF single-stepping is a trap, not a fault: such a thread stays. */
-    if (!t || !t->proc || t->ap_kernel_cohort || (rflags & 0x100) || ++t->user_streak < USER_OFFLOAD_TICKS)
+    if (!t || !t->proc || t->wow || t->ap_kernel_cohort || (rflags & 0x100) || ++t->user_streak < USER_OFFLOAD_TICKS)
         return;
     const queue_guard_t g = queue_enter();
     const uint64_t aps = runqueues.online_mask & ~1ull;

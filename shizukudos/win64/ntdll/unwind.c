@@ -6,6 +6,7 @@
  * Written from Microsoft's public documentation of the x64 exception-handling data structures
  * ("x64 exception handling", UNWIND_INFO / UNWIND_CODE). It is not derived from Windows binaries.
  */
+#ifndef __i386__                 /* x64 only; the 32-bit ntdll has unwind_x86.c (frame-based handlers) */
 #include "nt.h"
 #include "unwind_internal.h"
 
@@ -861,3 +862,4 @@ EXCEPTION_DISPOSITION __C_specific_handler(PEXCEPTION_RECORD rec, PVOID frame, P
     return ExceptionContinueSearch;
 }
 #pragma GCC diagnostic pop
+#endif /* !__i386__ */

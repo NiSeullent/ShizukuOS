@@ -18,6 +18,22 @@
  */
 #include "nt.h"
 
+#ifdef __i386__
+/* x86: the check takes its target in ECX and preserves every register, and there is no dispatch form. The 32-bit check
+ * only returns: nothing is validated or counted. */
+__asm__(
+    ".text\n"
+    ".globl _ShzGuardCheckICall@0\n"
+    "_ShzGuardCheckICall@0:\n"
+    ".globl _ShzGuardDispatchICall@0\n"
+    "_ShzGuardDispatchICall@0:\n"
+    "    ret\n");
+SHZ_EXPORT void NTAPI ShzGuardCheckICall(void);
+SHZ_EXPORT void NTAPI ShzGuardDispatchICall(void);
+volatile LONG ShzGuardViolationCount;
+volatile LONG ShzGuardCheckCount;
+#else
+
 #define IMAGE_GUARD_CF_INSTRUMENTED 0x00000100u
 #define IMAGE_GUARD_CF_FUNCTION_TABLE_PRESENT 0x00000400u
 #define IMAGE_GUARD_CF_FUNCTION_TABLE_SIZE_MASK 0xF0000000u
@@ -152,3 +168,4 @@ __asm__(
 /* Declarations of the two exported trampolines (so the export scanner lists them; the bodies are the asm above). */
 SHZ_EXPORT void NTAPI ShzGuardCheckICall(void);
 SHZ_EXPORT void NTAPI ShzGuardDispatchICall(void);
+#endif /* !__i386__ */

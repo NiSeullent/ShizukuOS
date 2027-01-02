@@ -11,6 +11,12 @@ extern void process_thread_gone(process_t *p);
 
 int64_t stack_arg(process_t *p, struct regs *r, unsigned n)   /* n >= 5: 5th, 6th ... */
 {
+    const uint64_t wow = thread_current()->wow_args;
+    if (wow) {                                          /* int 0x3e: argument n of the program's array (abi/wow64.h) */
+        uint64_t w = 0;
+        if (n > SHZ_WOW_MAX_ARGS || copy_from_user(p, &w, wow + (uint64_t)(n - 1) * 8, 8)) return 0;
+        return (int64_t)w;
+    }
     uint64_t v = 0;
     if (copy_from_user(p, &v, r->rsp + 0x28 + (uint64_t)(n - 5) * 8, 8))
         return 0;

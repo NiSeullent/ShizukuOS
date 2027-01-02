@@ -44,6 +44,8 @@ static void mutex_unlock(kmutex_t *m) { CHECK(m==expected_lock && m->locked); m-
 static int copy_to_user(process_t *p,uint64_t dst,const void *src,uint64_t bytes) {
     (void)p; ++copies; memcpy((void *)(uintptr_t)dst,src,(size_t)bytes); return 0;
 }
+static int proc_put_iosb(process_t *p,uint64_t uva,int64_t status,uint64_t info) {   /* proc_internal.h, 64-bit layout */
+    const uint64_t v[2]={(uint64_t)status,info};return copy_to_user(p,uva,v,sizeof v); }
 static kobject_t *handle_lookup(process_t *p,uint64_t h,int type) { (void)p;(void)type;return h==1?&obj:0; }
 static int64_t stack_arg(process_t *p,struct regs *r,unsigned n) { (void)p;(void)r;CHECK(n==5);return info_class; }
 static uint64_t ticks_now(void) { return 10; }

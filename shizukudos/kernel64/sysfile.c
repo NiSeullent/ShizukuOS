@@ -113,11 +113,7 @@ static uint64_t node_file_id(const fsnode_t *n)
 
 static int set_iosb(process_t *p, uint64_t user, int32_t status, uint64_t info)
 {
-    struct iosb v;
-    if (!user) return 0;
-    v.status = (uint64_t)(int64_t)status;
-    v.information = info;
-    return copy_to_user(p, user, &v, sizeof v);
+    return user ? proc_put_iosb(p, user, status, info) : 0;
 }
 
 static int32_t read_ustr(process_t *p, uint64_t uva, char *out, size_t cap)

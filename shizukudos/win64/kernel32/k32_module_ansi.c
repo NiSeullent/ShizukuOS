@@ -11,8 +11,8 @@
 #endif
 #include <tlhelp32.h>
 
-_Static_assert(sizeof(MODULEENTRY32) == 568 && sizeof(MODULEENTRY32W) == 1080, "AMD64 Toolhelp module ABI");
-_Static_assert(offsetof(MODULEENTRY32, szModule) == 48 && offsetof(MODULEENTRY32, szExePath) == 304,
+_Static_assert(sizeof(MODULEENTRY32) == SHZ_ARCH(568, 548) && sizeof(MODULEENTRY32W) == SHZ_ARCH(1080, 1064), "Toolhelp module ABI");
+_Static_assert(offsetof(MODULEENTRY32, szModule) == SHZ_ARCH(48, 32) && offsetof(MODULEENTRY32, szExePath) == SHZ_ARCH(304, 288),
                "ANSI module string offsets");
 
 static BOOL module_ansi_string(const WCHAR *wide, size_t wide_capacity, char *ansi, int ansi_capacity)

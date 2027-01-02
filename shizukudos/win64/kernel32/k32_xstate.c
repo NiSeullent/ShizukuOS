@@ -20,8 +20,17 @@
 #define XSTATE_MASK_LEGACY_SSE 2ull
 #define XSTATE_MASK_LEGACY 3ull
 #endif
+#ifdef __i386__
+#define CONTEXT_ARCH CONTEXT_i386
+#define FXSAVE_OF(ctx) ((XSAVE_FORMAT *)(ctx)->ExtendedRegisters)
+#define SSE_FLAGS (CONTEXT_FLOATING_POINT | CONTEXT_EXTENDED_REGISTERS)
+#else
+#define CONTEXT_ARCH CONTEXT_AMD64
+#define FXSAVE_OF(ctx) (&(ctx)->FltSave)
+#define SSE_FLAGS CONTEXT_FLOATING_POINT
+#endif
 #ifndef CONTEXT_XSTATE
-#define CONTEXT_XSTATE (CONTEXT_AMD64 | 0x40)
+#define CONTEXT_XSTATE (CONTEXT_ARCH | 0x40)
 #endif
 #define XSTATE_LEGACY_FLOATING_POINT_ 0
 #define XSTATE_LEGACY_SSE_ 1
@@ -46,15 +55,15 @@ K32API DWORD64 WINAPI GetEnabledXStateFeatures(void)
 K32API BOOL WINAPI GetXStateFeaturesMask(PCONTEXT ctx, PDWORD64 mask)
 {
     if (!ctx || !mask) { shz_set_last_error(ERROR_INVALID_PARAMETER); return FALSE; }
-    *mask = (ctx->ContextFlags & CONTEXT_FLOATING_POINT) == CONTEXT_FLOATING_POINT ? XSTATE_MASK_LEGACY : 0;
+    *mask = (ctx->ContextFlags & SSE_FLAGS) == SSE_FLAGS ? XSTATE_MASK_LEGACY : 0;
     return TRUE;
 }
 
 K32API BOOL WINAPI SetXStateFeaturesMask(PCONTEXT ctx, DWORD64 mask)
 {
     if (!ctx || (mask & ~enabled_features())) { shz_set_last_error(ERROR_INVALID_PARAMETER); return FALSE; }
-    if (mask & XSTATE_MASK_LEGACY) ctx->ContextFlags |= CONTEXT_FLOATING_POINT;
-    else ctx->ContextFlags &= ~(CONTEXT_FLOATING_POINT & ~CONTEXT_AMD64);
+    if (mask & XSTATE_MASK_LEGACY) ctx->ContextFlags |= SSE_FLAGS;
+    else ctx->ContextFlags &= ~(SSE_FLAGS & ~CONTEXT_ARCH);
     return TRUE;
 }
 
@@ -62,7 +71,7 @@ static BOOL init_context(PVOID buffer, DWORD flags, DWORD64 xstate_mask, PCONTEX
 {
     const DWORD need = sizeof(CONTEXT) + 15;                        /* room to align the CONTEXT to 16 inside the buffer */
     ULONG_PTR p;
-    if (!length || (flags & CONTEXT_AMD64) != CONTEXT_AMD64) { shz_set_last_error(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!length || (flags & CONTEXT_ARCH) != CONTEXT_ARCH) { shz_set_last_error(ERROR_INVALID_PARAMETER); return FALSE; }
     if (xstate_mask & ~enabled_features()) { shz_set_last_error(ERROR_INVALID_PARAMETER); return FALSE; }
     if (!buffer || *length < need) {
         *length = need;
@@ -74,7 +83,7 @@ static BOOL init_context(PVOID buffer, DWORD flags, DWORD64 xstate_mask, PCONTEX
     memset((void *)p, 0, sizeof(CONTEXT));
     *ctx = (PCONTEXT)p;
     (*ctx)->ContextFlags = flags;
-    if (xstate_mask & XSTATE_MASK_LEGACY) (*ctx)->ContextFlags |= CONTEXT_FLOATING_POINT;
+    if (xstate_mask & XSTATE_MASK_LEGACY) (*ctx)->ContextFlags |= SSE_FLAGS;
     return TRUE;
 }
 
@@ -93,11 +102,11 @@ K32API PVOID WINAPI LocateXStateFeature(PCONTEXT ctx, DWORD feature, PDWORD leng
     if (!ctx) { shz_set_last_error(ERROR_INVALID_PARAMETER); return 0; }
     if (feature == XSTATE_LEGACY_FLOATING_POINT_) {
         if (length) *length = sizeof(XSAVE_FORMAT);                 /* the 512-byte FXSAVE image */
-        return &ctx->FltSave;
+        return FXSAVE_OF(ctx);
     }
     if (feature == XSTATE_LEGACY_SSE_) {
         if (length) *length = 16 * sizeof(M128A);                   /* XMM0..XMM15 */
-        return ctx->FltSave.XmmRegisters;
+        return FXSAVE_OF(ctx)->XmmRegisters;
     }
     if (feature < 64 && ((1ull << feature) & enabled_features()))   /* an XSAVE feature the kernel enabled: not the case today */
         shz_set_last_error(ERROR_NOT_SUPPORTED);
@@ -109,9 +118,24 @@ K32API PVOID WINAPI LocateXStateFeature(PCONTEXT ctx, DWORD feature, PDWORD leng
 K32API BOOL WINAPI CopyContext(PCONTEXT dst, DWORD flags, PCONTEXT src)
 {
     DWORD both;
-    if (!dst || !src || (flags & CONTEXT_AMD64) != CONTEXT_AMD64) { shz_set_last_error(ERROR_INVALID_PARAMETER); return FALSE; }
-    if (flags & (CONTEXT_XSTATE & ~CONTEXT_AMD64)) { shz_set_last_error(ERROR_NOT_SUPPORTED); return FALSE; }   /* no extended state exists */
+    if (!dst || !src || (flags & CONTEXT_ARCH) != CONTEXT_ARCH) { shz_set_last_error(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (flags & (CONTEXT_XSTATE & ~CONTEXT_ARCH)) { shz_set_last_error(ERROR_NOT_SUPPORTED); return FALSE; }   /* no extended state exists */
     both = flags & src->ContextFlags;
+#ifdef __i386__
+    if ((both & CONTEXT_CONTROL) == CONTEXT_CONTROL) {
+        dst->SegSs = src->SegSs; dst->SegCs = src->SegCs; dst->EFlags = src->EFlags;
+        dst->Esp = src->Esp; dst->Eip = src->Eip; dst->Ebp = src->Ebp;
+    }
+    if ((both & CONTEXT_INTEGER) == CONTEXT_INTEGER) {
+        dst->Eax = src->Eax; dst->Ecx = src->Ecx; dst->Edx = src->Edx; dst->Ebx = src->Ebx; dst->Esi = src->Esi; dst->Edi = src->Edi;
+    }
+    if ((both & CONTEXT_SEGMENTS) == CONTEXT_SEGMENTS) {
+        dst->SegDs = src->SegDs; dst->SegEs = src->SegEs; dst->SegFs = src->SegFs; dst->SegGs = src->SegGs;
+    }
+    if ((both & CONTEXT_FLOATING_POINT) == CONTEXT_FLOATING_POINT) dst->FloatSave = src->FloatSave;
+    if ((both & CONTEXT_EXTENDED_REGISTERS) == CONTEXT_EXTENDED_REGISTERS)
+        memcpy(dst->ExtendedRegisters, src->ExtendedRegisters, sizeof dst->ExtendedRegisters);
+#else
     if ((both & CONTEXT_CONTROL) == CONTEXT_CONTROL) {
         dst->SegSs = src->SegSs; dst->SegCs = src->SegCs; dst->EFlags = src->EFlags;
         dst->Rsp = src->Rsp; dst->Rip = src->Rip;
@@ -128,9 +152,10 @@ K32API BOOL WINAPI CopyContext(PCONTEXT dst, DWORD flags, PCONTEXT src)
         dst->FltSave = src->FltSave;
         dst->MxCsr = src->MxCsr;
     }
+#endif
     if ((both & CONTEXT_DEBUG_REGISTERS) == CONTEXT_DEBUG_REGISTERS) {
         dst->Dr0 = src->Dr0; dst->Dr1 = src->Dr1; dst->Dr2 = src->Dr2; dst->Dr3 = src->Dr3; dst->Dr6 = src->Dr6; dst->Dr7 = src->Dr7;
     }
-    dst->ContextFlags = (dst->ContextFlags & ~(flags & ~CONTEXT_AMD64)) | both;
+    dst->ContextFlags = (dst->ContextFlags & ~(flags & ~CONTEXT_ARCH)) | both;
     return TRUE;
 }

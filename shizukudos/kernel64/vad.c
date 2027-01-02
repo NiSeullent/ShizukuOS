@@ -16,6 +16,9 @@
 #include "vm_swap.h"
 
 #define PAGE_MASK (~(PAGE_SIZE - 1))
+/* The end of the range a process may allocate in: below 4 GiB for a 32-bit program. */
+static inline uint64_t user_top(const process_t *p) { return p->user_top ? p->user_top : USER_TOP; }
+
 static inline uint64_t up(uint64_t v) { return (v + PAGE_SIZE - 1) & PAGE_MASK; }
 
 /* pma_ticket_lock() that answers TLB requests while it waits: the holder may be waiting for this CPU. */
@@ -211,14 +214,14 @@ static int32_t vad_alloc_locked(process_t *p, uint64_t *base, uint64_t *size, ui
     if ((type & ~(uint32_t)(MEM_COMMIT | MEM_RESERVE | MEM_TOP_DOWN)))
         return STATUS_INVALID_PARAMETER;
     len = up(*size + (*base & (PAGE_SIZE - 1)));
-    if (len == 0 || len > USER_TOP)
+    if (len == 0 || len > user_top(p))
         return STATUS_INVALID_PARAMETER;
     if (*base) {
         start = reserve ? (*base & PAGE_MASK) : (*base & PAGE_MASK);
         if (reserve && (start & 0xffff))
             start &= ~0xffffull;                        /* reservations are 64 KiB granular */
         end = start + len;
-        if (start < USER_MIN || end > USER_TOP || end < start)
+        if (start < USER_MIN || end > user_top(p) || end < start)
             return STATUS_INVALID_PARAMETER;
         if (reserve) {
             vad_t n;
@@ -249,13 +252,13 @@ static int32_t vad_alloc_locked(process_t *p, uint64_t *base, uint64_t *size, ui
         }
     } else {
         /* choose an address: top-down or first-fit from the mmap hint, 64 KiB aligned */
-        uint64_t cand = (type & MEM_TOP_DOWN) ? (USER_TOP - len) & ~0xffffull : (p->mmap_hint + 0xffff) & ~0xffffull;
+        uint64_t cand = (type & MEM_TOP_DOWN) ? (user_top(p) - len) & ~0xffffull : (p->mmap_hint + 0xffff) & ~0xffffull;
         unsigned tries = 0;
         if (!reserve)
             return STATUS_INVALID_PARAMETER;
         for (;;) {
             unsigned i;
-            if (cand < USER_MIN || cand + len > USER_TOP)
+            if (cand < USER_MIN || cand + len > user_top(p))
                 return STATUS_NO_MEMORY;
             i = vad_lower(p, cand);
             if (!(i < p->vads.count && p->vads.v[i].start < cand + len))
@@ -290,7 +293,7 @@ static int32_t vad_insert_fixed_locked(process_t *p, uint64_t start, uint64_t si
 {
     vad_t n;
     const uint64_t end = start + up(size);
-    if ((start & (PAGE_SIZE - 1)) || start < USER_MIN || end > USER_TOP || end <= start)
+    if ((start & (PAGE_SIZE - 1)) || start < USER_MIN || end > user_top(p) || end <= start)
         return STATUS_INVALID_PARAMETER;
     if (!range_free(p, start, end))
         return STATUS_CONFLICTING_ADDRESSES;
