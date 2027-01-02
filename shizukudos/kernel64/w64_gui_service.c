@@ -89,7 +89,7 @@ static int hosted_probe(gfx_fb_t *fb)
     return 0;
 }
 static void hosted_present(int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; ++hosted_presents; }
-const gfx_backend_t gfx_backend_w64_hosted = { "w64-hosted", SHZ_GPU_BACKEND_NONE, hosted_probe, hosted_present };
+const gfx_backend_t gfx_backend_w64_hosted = { "w64-hosted", SHZ_GPU_BACKEND_NONE, hosted_probe, hosted_present, 0, 0 };
 
 /* 0 when no real display exists (gfx_fb_init failed / NO_SUCH_DEVICE): the GUI route then refuses, no fallback. */
 static uint32_t display_backend(void)
