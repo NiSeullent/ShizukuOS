@@ -50,6 +50,7 @@ typedef int (*fat32_write_fn)(void *ctx, uint64_t lba, const void *buf512);  /* 
 typedef void *(*fat32_alloc_fn)(void *ctx, uint64_t bytes);                  /* zeroed small allocation, NULL = none */
 typedef void (*fat32_free_fn)(void *ctx, void *p, uint64_t bytes);
 typedef void *(*fat32_page_fn)(void *ctx);                                   /* zeroed 4 KiB block for the FAT copy */
+typedef void (*fat32_page_free_fn)(void *ctx, void *page);                   /* returns an alloc_page block */
 struct fat32_undo;
 
 typedef struct {
@@ -59,6 +60,7 @@ typedef struct {
     fat32_alloc_fn alloc;
     fat32_free_fn free;
     fat32_page_fn alloc_page;
+    fat32_page_free_fn free_page;               /* optional: NULL when free() takes alloc_page blocks too */
     fat32_write_fn write;                       /* optional; cleared by fat32_mount when the volume cannot be written */
     void *ctx;
     uint64_t disk_sectors;
