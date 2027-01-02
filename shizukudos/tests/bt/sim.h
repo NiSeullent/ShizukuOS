@@ -23,6 +23,15 @@ struct sim {
     int headset;
     int hs_has_key, hs_configured, hs_started, hs_cids;
     uint16_t hs_cid[2], hs_peer[2];              /* AVDTP signalling and media channels */
+    /* The buttons: the AVCTP channel (either end opens it) and the SDP query that precedes it on real headphones. */
+    uint16_t hs_avctp_peer, hs_sdp_peer;
+    int hs_avctp_open;
+    uint32_t hs_responses;                       /* AVCTP responses from the host */
+    uint8_t hs_response[80];
+    uint32_t hs_response_length;
+    uint8_t hs_sdp[200];                         /* attribute lists of the search, reassembled */
+    uint32_t hs_sdp_length, hs_sdp_parts;
+    int hs_sdp_done;
     uint32_t media_packets, sbc_frames;
     uint16_t media_sequence;
     void (*media)(struct sim *, const uint8_t *sbc, uint32_t length);
@@ -65,4 +74,10 @@ void sim_mouse_advertises(struct sim *);
 void sim_mouse_disconnects(struct sim *);
 /* The headphones end the stream (SUSPEND), as when they are taken off. */
 void sim_headset_suspends(struct sim *);
+/* The headphones look up the remote-control service, and open the channel for their buttons. */
+void sim_headset_searches(struct sim *);
+void sim_headset_opens_buttons(struct sim *);
+void sim_headset_command(struct sim *, const uint8_t *frame, uint16_t length);
+/* AV/C pass-through: operation 0x44 play, 0x46 pause, 0x4B next; 0x80 set means released. */
+void sim_headset_button(struct sim *, uint8_t operation);
 #endif

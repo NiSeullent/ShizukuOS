@@ -93,10 +93,14 @@ struct bt_link {
     struct bt_smp smp;
     struct bt_gatt gatt;
     uint64_t audio_at;                        /* classic audio device: when to set up its stream */
+    uint64_t avrcp_at;                        /* when to open the buttons' channel */
+    uint8_t avrcp_attached, avrcp_keys;       /* the virtual consumer device and the keys held on it */
 };
 
 enum { CH_FREE = 0, CH_WAIT_CONNECT, CH_WAIT_SECURITY, CH_CONFIG, CH_OPEN, CH_WAIT_DISCONNECT };
-enum { OWN_NONE = 0, OWN_SDP_CLIENT, OWN_SDP_SERVER, OWN_HID_CONTROL, OWN_HID_INTERRUPT, OWN_AVDTP_SIGNAL, OWN_AVDTP_MEDIA };
+enum { OWN_NONE = 0, OWN_SDP_CLIENT, OWN_SDP_SERVER, OWN_HID_CONTROL, OWN_HID_INTERRUPT, OWN_AVDTP_SIGNAL, OWN_AVDTP_MEDIA,
+       OWN_AVCTP };
+#define PSM_AVCTP 0x0017
 struct bt_chan {
     uint8_t state, owner, local_done, remote_done, ident, initiator;
     uint16_t scid, dcid, psm, remote_mtu;
@@ -203,6 +207,12 @@ void bt_a2dp_opened(struct bt_stack *, struct bt_chan *);
 void bt_a2dp_signal(struct bt_stack *, struct bt_chan *, const uint8_t *, uint16_t);
 void bt_a2dp_closed(struct bt_stack *, struct bt_chan *);
 void bt_a2dp_tick(struct bt_stack *);
+/* bt_avrcp.c */
+void bt_avrcp_expect(struct bt_stack *, struct bt_link *);
+void bt_avrcp_opened(struct bt_stack *, struct bt_chan *);
+void bt_avrcp_data(struct bt_stack *, struct bt_chan *, const uint8_t *, uint16_t);
+void bt_avrcp_closed(struct bt_stack *, struct bt_chan *);
+void bt_avrcp_tick(struct bt_stack *);
 /* bt_le.c */
 void bt_le_event(struct bt_stack *, const uint8_t *, uint8_t);
 int  bt_le_connect(struct bt_stack *, struct bt_dev *);
