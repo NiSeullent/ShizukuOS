@@ -58,6 +58,12 @@ static uint64_t *nested_entry(shvm_t *vm, uint64_t gpa, int make)
     return (uint64_t *)p2v(table) + ((gpa >> 12) & 511);
 }
 
+const void *shvm_guest_ptr(shvm_t *vm, uint64_t gpa)
+{
+    const uint64_t *e = gpa < SHVM_MAX_GPA ? nested_entry(vm, gpa, 0) : 0;
+    return e && *e ? (const uint8_t *)p2v(*e & 0x000ffffffffff000ull) + (gpa & (PAGE_SIZE - 1)) : 0;
+}
+
 static void nested_free(uint64_t table, int level)
 {
     uint64_t *t = (uint64_t *)p2v(table);
@@ -368,6 +374,17 @@ static int32_t vm_create(process_t *p, uint64_t uhandle)
     return STATUS_SUCCESS;
 }
 
+/* Registers a backend may load with WRMSR or MOV in ring 0: a value the processor refuses would fault the kernel. */
+static void sanitize(shz_vm_state *st)
+{
+    uint64_t *const address[] = { &st->lstar, &st->cstar, &st->kernel_gs_base, &st->sysenter_esp, &st->sysenter_eip };
+    for (unsigned i = 0; i < sizeof address / sizeof address[0]; ++i)
+        if ((uint64_t)((int64_t)(*address[i] << 16) >> 16) != *address[i]) *address[i] = 0;
+    st->sfmask &= 0xffffffffu;
+    st->dr6 &= 0xffffffffu;
+    st->dr7 &= 0xffffffffu;
+}
+
 static int32_t vm_run(shvm_t *vm, process_t *p, uint64_t urun)
 {
     shz_vm_run *run = kmalloc(sizeof *run);
@@ -377,6 +394,7 @@ static int32_t vm_run(shvm_t *vm, process_t *p, uint64_t urun)
     else if (run->size != sizeof *run) st = STATUS_INVALID_PARAMETER;
     else {
         run->injected = 0; run->exit_reason = 0; run->hw_reason = 0; run->hw_info = 0;
+        sanitize(&run->st);
         backend->run(vm, run);
         if (copy_to_user(p, urun, run, sizeof *run)) st = STATUS_ACCESS_VIOLATION;
     }
