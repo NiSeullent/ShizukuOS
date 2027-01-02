@@ -253,12 +253,16 @@ def check_inputs(without_dos=False):
         raise SystemExit("missing inputs: " + ", ".join(missing))
 
 
+def module_files(receipt):
+    """File name of every packaged DLL module. A module.json may set another suffix (winspool.drv)."""
+    return [info.get("file", f"{name}.dll") for name, info in sorted(receipt.get("modules", {}).items())]
+
+
 def pinned_input_hashes():
     """SHA-256 of every input file actually read (a pin of these bytes, not proof of one build cohort or acceptance)."""
     h = {k: sha256_file(v) for k, v in INPUTS.items() if v.is_file()}
     receipt = json.loads((INPUTS["win64"] / "build-result.json").read_text())
-    names = {*WIN64_FILES, "ntdll.dll", "kernel32.dll",
-             *(f"{name}.dll" for name in receipt.get("modules", {}))}
+    names = {*WIN64_FILES, "ntdll.dll", "kernel32.dll", *module_files(receipt)}
     h.update({f"win64/{n}": sha256_file(INPUTS["win64"] / n) for n in sorted(names)})
     return h
 
@@ -268,7 +272,7 @@ def runtime_files(desktop=False, native_shell=False):
     """The Win64 runtime of this build: every system DLL plus both apps used by the kernel bridge self-test."""
     w = INPUTS["win64"]
     receipt = json.loads((w / "build-result.json").read_text())
-    dlls = ["ntdll", "kernel32", *sorted(receipt.get("modules", {}))]
+    dlls = ["ntdll.dll", "kernel32.dll", *module_files(receipt)]
     if desktop or native_shell:
         from desktop_profile import desktop_runtime, SOUND_PATHS, THEME_LICENSE_PATHS
         themes = receipt.get("theme_sha256", {}) if native_shell else {}
@@ -319,7 +323,7 @@ def runtime_files(desktop=False, native_shell=False):
             if any(actual[p] != digest for p, digest in theme_licenses.items()):
                 raise ValueError("native theme notice or GPL3 license differs from stage receipt")
     else:
-        files = [(f"\\SHZ\\SYS64\\{n}.dll", (w / f"{n}.dll").read_bytes()) for n in dlls]
+        files = [(f"\\SHZ\\SYS64\\{n}", (w / n).read_bytes()) for n in dlls]
         files.append(("\\SHZ\\TESTS\\T_W64CON.EXE", (w / "t_w64con.exe").read_bytes()))
     t_hello = (w / "t_hello.exe").read_bytes()
     names = [p.upper() for p, _ in files]

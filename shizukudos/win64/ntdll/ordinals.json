@@ -554,13 +554,15 @@
     "ZwShzBox": 543,
     "NtShzUpdate": 544,
     "ZwShzUpdate": 545,
-    "NtShzVmQuery": 546,
-    "ZwShzVmQuery": 547,
-    "NtShzVmCreate": 548,
-    "ZwShzVmCreate": 549,
-    "NtShzVmMap": 550,
-    "ZwShzVmMap": 551,
-    "NtShzVmRun": 552,
-    "ZwShzVmRun": 553
+    "NtShzFirewall": 546,
+    "ZwShzFirewall": 547,
+    "NtShzVmQuery": 548,
+    "ZwShzVmQuery": 549,
+    "NtShzVmCreate": 550,
+    "ZwShzVmCreate": 551,
+    "NtShzVmMap": 552,
+    "ZwShzVmMap": 553,
+    "NtShzVmRun": 554,
+    "ZwShzVmRun": 555
   }
 }
