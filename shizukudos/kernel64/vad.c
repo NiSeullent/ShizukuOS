@@ -13,6 +13,7 @@
  */
 #include "proc_internal.h"
 #include "tlb_stubs.h"
+#include "vm_swap.h"
 
 #define PAGE_MASK (~(PAGE_SIZE - 1))
 static inline uint64_t up(uint64_t v) { return (v + PAGE_SIZE - 1) & PAGE_MASK; }
@@ -189,7 +190,12 @@ static void unmap_pages(process_t *p, uint64_t start, uint64_t end)
 void vad_discard(process_t *p, uint64_t start, uint64_t end)
 {
     const vad_guard_t g = vad_lock(p);
-    unmap_free(p->pml4, start, end);
+    const unsigned i = vad_lower(p, start);
+    unsigned j;
+    for (j = i; j < p->vads.count && p->vads.v[j].start < end; ++j)
+        if (p->vads.v[j].kind == VK_VMGUEST) break;             /* never free a page a machine still maps */
+    if (j == p->vads.count || p->vads.v[j].start >= end)
+        unmap_free(p->pml4, start, end);
     vad_unlock(p, g);
 }
 
@@ -319,6 +325,8 @@ static int32_t vad_free_locked(process_t *p, uint64_t *base, uint64_t *size, uin
     v = vad_find(p, *base);
     if (v && v->kind == VK_VIEW)
         return (int32_t)0xC000001B;                     /* STATUS_UNABLE_TO_DELETE_SECTION: a view is unmapped, not freed */
+    if (v && v->kind == VK_VMGUEST)
+        return STATUS_ACCESS_DENIED;                    /* guest memory leaves only with its machine (shvm.c) */
     if (type == MEM_RELEASE) {
         if (!v)
             return STATUS_UNABLE_TO_FREE_VM;
@@ -342,9 +350,12 @@ static int32_t vad_free_locked(process_t *p, uint64_t *base, uint64_t *size, uin
         end = up(*base + *size);
         if (!*size || end <= start)
             return STATUS_INVALID_PARAMETER;
-        for (a = start; a < end; a = vad_find(p, a)->end)
+        for (a = start; a < end; a = vad_find(p, a)->end) {
             if (!vad_find(p, a))
                 return STATUS_INVALID_PARAMETER;
+            if (vad_find(p, a)->kind == VK_VMGUEST)
+                return STATUS_ACCESS_DENIED;
+        }
         if (vad_split(p, start) || vad_split(p, end))
             return STATUS_NO_MEMORY;
         for (a = start; a < end; a = vad_find(p, a)->end) {
@@ -370,6 +381,8 @@ static int32_t vad_free_locked(process_t *p, uint64_t *base, uint64_t *size, uin
 static void vad_apply_prot(process_t *p, vad_t *w, uint32_t new_prot)
 {
     uint64_t va;
+    if (w->kind == VK_VMGUEST)
+        return;                                 /* stays read/write: the nested tables map the same pages */
     w->prot = new_prot;
     if (w->kind == VK_VIEW) {
         for (va = w->start; va < w->end; va += PAGE_SIZE)
@@ -524,6 +537,8 @@ static int user_fault_in_locked(process_t *p, uint64_t addr, int write, int exec
         return STATUS_ACCESS_VIOLATION;         /* the address space is being (or has been) released */
     if (addr < USER_MIN || addr >= USER_TOP || !v || v->state != VAD_COMMITTED)
         return STATUS_ACCESS_VIOLATION;
+    if (v->kind == VK_VMGUEST && !vm_lookup(p->pml4, addr, 0))
+        return STATUS_ACCESS_VIOLATION;         /* every guest page is present; never demand-allocate here */
     if (v->kind == VK_VIEW) {                   /* may read the file: the descriptor pointer is stale afterwards */
         vad_drop_ticket(p, g);
         const int st = view_fault(p, v, addr, write, exec);
@@ -541,6 +556,8 @@ static int user_fault_in_locked(process_t *p, uint64_t addr, int write, int exec
         return STATUS_ACCESS_VIOLATION;
     if (exec && !(base >= PAGE_EXECUTE))
         return STATUS_ACCESS_VIOLATION;
+    if (vm_swapped(p->pml4, addr))
+        return vm_swap_in(p->pml4, addr & PAGE_MASK, prot_to_ptflags(v->prot)) ? STATUS_NO_MEMORY : 0;
     if ((pa = vm_lookup(p->pml4, addr, &flags))) {
         /* Already present: a racing fault, or an entry that disagrees with the descriptor. The access was judged legal by the
          * descriptor above, so when the entry lacks what the descriptor grants (write, execute, user access) bring it in line
@@ -578,7 +595,14 @@ static int user_page(process_t *p, uint64_t uva, int write, uint64_t *kva, vad_g
     /* Two passes: the first touch of an image page maps it shared and read-only, and a write needs a second fault to get
      * its own copy. The CPU does that by faulting again; the kernel has to ask twice. */
     for (int pass = 0; pass < 2 && (!pa || !(flags & PT_U) || (write && !(flags & PT_W))); ++pass) {
-        if (user_fault_in_locked(p, uva, write, 0, g) || p->teardown)
+        int st = user_fault_in_locked(p, uva, write, 0, g);
+        if (st == STATUS_NO_MEMORY && !p->teardown) {          /* make room, then try once more */
+            vad_drop_ticket(p, g);
+            const uint64_t got = vm_reclaim(256);
+            vad_retake_ticket(p, g);
+            if (got && !p->teardown) st = user_fault_in_locked(p, uva, write, 0, g);
+        }
+        if (st || p->teardown)
             return -1;
         flags = 0;
         pa = vm_lookup(p->pml4, uva, &flags);
@@ -596,59 +620,66 @@ static int user_page(process_t *p, uint64_t uva, int write, uint64_t *kva, vad_g
  * temporary unprotect (an IAT inside read-only .rdata is normal for MSVC-linked images). A NOACCESS page is populated
  * without user access, so a later VirtualProtect finds its content. Returns the kernel address of the page, or NULL
  * when `va` is not committed memory of the process. */
-static uint8_t *loader_page(process_t *p, uint64_t va, int write)
+/* vad_lock held (it is dropped while an image page is read). */
+static uint8_t *loader_page(process_t *p, uint64_t va, int write, vad_guard_t *g)
 {
     const uint64_t page = va & PAGE_MASK;
     uint64_t pa;
     if (va < USER_MIN || va >= USER_TOP) return 0;
-    vad_guard_t g = vad_lock(p);
     pa = vm_lookup(p->pml4, page, 0);
     if (!pa) {
         vad_t *v = vad_find(p, page);
-        if (!v || v->state != VAD_COMMITTED) goto none;
-        if (v->img) {
-            vad_drop_ticket(p, &g);
+        if (!v || v->state != VAD_COMMITTED) return 0;
+        if (vm_swapped(p->pml4, page)) {
+            if (vm_swap_in(p->pml4, page, (v->prot & 0xff) == PAGE_NOACCESS ? 0 : prot_to_ptflags(v->prot))) return 0;
+        } else if (v->img) {
+            vad_drop_ticket(p, g);
             const int st = ldr_image_fault(p, v, page);
-            vad_retake_ticket(p, &g);
-            if (st) goto none;
+            vad_retake_ticket(p, g);
+            if (st) return 0;
         } else {
             pa = pmm_alloc();                                   /* zeroed */
-            if (!pa) goto none;
+            if (!pa) return 0;
             if (vm_map(p->pml4, page, pa, (v->prot & 0xff) == PAGE_NOACCESS ? 0 : prot_to_ptflags(v->prot))) {
                 pmm_free(pa);
-                goto none;
+                return 0;
             }
         }
         pa = vm_lookup(p->pml4, page, 0);
-        if (!pa) goto none;
+        if (!pa) return 0;
     }
     if (write && pmm_frame_cow(pa & PAGE_MASK)) {
         uint64_t flags = 0;
         vm_lookup(p->pml4, page, &flags);
-        if (unshare_page(p, page, pa & PAGE_MASK, flags)) goto none;
+        if (unshare_page(p, page, pa & PAGE_MASK, flags)) return 0;
         pa = vm_lookup(p->pml4, page, 0);
-        if (!pa) goto none;
+        if (!pa) return 0;
     }
-    vad_unlock(p, g);
     return (uint8_t *)p2v(pa & PAGE_MASK);
-none:
-    vad_unlock(p, g);
-    return 0;
 }
 
-uint8_t *image_kpage(process_t *p, uint64_t va) { return loader_page(p, va, 1); }
+/* For relocating image pages: they are never compressed, so the pointer stays valid after the lock is dropped. */
+uint8_t *image_kpage(process_t *p, uint64_t va)
+{
+    vad_guard_t g = vad_lock(p);
+    uint8_t *page = loader_page(p, va, 1, &g);
+    vad_unlock(p, g);
+    return page;
+}
 
 static int image_access(process_t *p, uint64_t va, void *buf, uint64_t n, int write)
 {
     uint8_t *b = buf;
     if (va + n < va) return -1;
     while (n) {
-        uint8_t *pg = loader_page(p, va, write);
         uint64_t chunk = PAGE_SIZE - (va & 0xfff);
-        if (!pg) return -1;
         if (chunk > n) chunk = n;
+        vad_guard_t g = vad_lock(p);                    /* held across the copy: the page cannot be compressed away */
+        uint8_t *pg = loader_page(p, va, write, &g);
+        if (!pg) { vad_unlock(p, g); return -1; }
         if (write) memcpy(pg + (va & 0xfff), b, chunk);
         else memcpy(b, pg + (va & 0xfff), chunk);
+        vad_unlock(p, g);
         b += chunk; va += chunk; n -= chunk;
     }
     return 0;
@@ -755,25 +786,32 @@ int32_t vad_query(process_t *p, uint64_t addr, uint64_t *base, uint64_t *alloc_b
 
 int user_fault_in(process_t *p, uint64_t addr, int write, int exec)
 {
-    vad_guard_t g = vad_lock(p);
-    const int st = user_fault_in_locked(p, addr, write, exec, &g);
-    vad_unlock(p, g);
-    return st;
+    unsigned tries = 0;
+    for (;;) {
+        vad_guard_t g = vad_lock(p);
+        const int st = user_fault_in_locked(p, addr, write, exec, &g);
+        vad_unlock(p, g);
+        /* Out of memory: compress idle pages (without holding any address space lock) and take the fault again. */
+        if (st != STATUS_NO_MEMORY || ++tries > 4 || !vm_reclaim(256))
+            return st;
+    }
 }
 
 /* Removes the descriptors of the view mapped at `base` (its pages must already be unmapped: they belong to the section). */
-int32_t vad_remove_view(process_t *p, uint64_t base)
+int32_t vad_remove_kind(process_t *p, uint64_t base, uint32_t kind)
 {
     const vad_guard_t g = vad_lock(p);
     unsigned i = vad_lower(p, base);
     int found = 0;
-    while (i < p->vads.count && p->vads.v[i].alloc_base == base && p->vads.v[i].kind == VK_VIEW) {
+    while (i < p->vads.count && p->vads.v[i].alloc_base == base && p->vads.v[i].kind == kind) {
         vad_remove_at(p, i);
         found = 1;
     }
     vad_unlock(p, g);
     return found ? STATUS_SUCCESS : (int32_t)0xC0000019;   /* STATUS_NOT_MAPPED_VIEW */
 }
+
+int32_t vad_remove_view(process_t *p, uint64_t base) { return vad_remove_kind(p, base, VK_VIEW); }
 
 /* No section support linked in: a view descriptor cannot exist, but fail safely. */
 int __attribute__((weak)) view_fault(process_t *p, vad_t *v, uint64_t addr, int write, int exec)

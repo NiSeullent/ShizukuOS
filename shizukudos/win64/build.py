@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import shzlib  # noqa: E402
-from shzlib import BUILD, REPO, SHZ, run, sha256_file  # noqa: E402
+from shzlib import BUILD, REPO, SHZ, ensure_deb_upstream, run, sha256_file  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
 import verres  # noqa: E402  (VS_VERSIONINFO resource of every built image)
 import public_trust_fixtures  # noqa: E402  (pinned public CA/chain inputs; never modifies host trust)
@@ -320,7 +320,7 @@ def build_setup(module_libs=(), crt_obj=None):
 # windowed programs: no console is created for them
 GUI_APPS = {"editor", "games", "music", "calc", "paint", "taskmgr", "clock", "archive", "sysinfo", "charmap", "snake", "reversi",
             "sudoku", "mediacenter", "popion", "player", "snip", "shzaudio", "shzsndmgr", "lock", "camera", "sandbox",
-            "cmd", "ease", "shzrecovery", "events", "shzdisks"}
+            "cmd", "ease", "shzrecovery", "events", "shzvm", "shzdisks"}
 
 
 def build_sys_apps(module_libs=(), crt_obj=None):
@@ -353,6 +353,18 @@ def service_files():
     """Service declarations for shzlaunchd (docs/SERVICES.md): every win64/services/<name>.ini."""
     root = W64 / "services"
     return [(f"\\SHZ\\SERVICES\\{p.name}", p.read_bytes()) for p in sorted(root.glob("*.ini"))] if root.is_dir() else []
+
+
+def vm_firmware():
+    """ShizukuVM's guest firmware (pinned SeaBIOS and SeaVGABIOS, LGPL-3.0) with its terms and corresponding source."""
+    up = ensure_deb_upstream("seabios")
+    root = up["root"] / "usr/share"
+    files = [("\\SHZ\\VM\\BIOS.BIN", (root / "seabios/bios-256k.bin").read_bytes()),
+             ("\\SHZ\\VM\\VGABIOS.BIN", (root / "seabios/vgabios-stdvga.bin").read_bytes()),
+             ("\\SHZ\\VM\\COPYRIGHT.TXT", (root / "doc/seabios/copyright").read_bytes())]
+    files += [(f"\\SHZ\\VM\\SOURCE\\{up['spec']['source'][k]['file']}",
+               (up["downloads"] / up["spec"]["source"][k]["file"]).read_bytes()) for k in ("dsc", "orig", "debian")]
+    return files
 
 
 def sound_files():
@@ -699,6 +711,7 @@ def main():
     packed = {path.upper() for path, _ in files}     # wineport may already pack NotoSans.ttf (same pinned file)
     files += [f for f in load_gfxlibs().font_files(gfx.tree) if f[0].upper() not in packed]
     files += design_files()
+    files += vm_firmware()
     files += service_files()
     files += sound_files()
     files += trust_files
